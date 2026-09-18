@@ -26,6 +26,7 @@ static void *kCtxCellPillKey = &kCtxCellPillKey;
 static void *kCtxProbePendingKey = &kCtxProbePendingKey;
 static void *kCtxGlassProbeKey = &kCtxGlassProbeKey;
 static void *kCtxHierarchyProbeKey = &kCtxHierarchyProbeKey;
+static void *kCtxOpenProbeKey = &kCtxOpenProbeKey;
 
 @interface _UIContextMenuListView : UIView
 @property (nonatomic, readonly) UICollectionView *collectionView;
@@ -192,26 +193,26 @@ static BOOL contextMenuNeedsLegacyInsetWorkaround(void) {
 
 static CGRect contextMenuVisualBounds(UIView *listView) {
     CGRect bounds = listView.bounds;
-    if (!contextMenuNeedsLegacyInsetWorkaround()) return bounds;
     UICollectionView *collection = (UICollectionView *)findDescendantMatching(listView, ^BOOL(UIView *view) {
         return [view isKindOfClass:UICollectionView.class];
     });
-    if (collection) {
-        CGRect frame = [collection.superview convertRect:collection.frame toView:listView];
-        bounds.size.height = MAX(CGRectGetHeight(bounds), CGRectGetMaxY(frame) + kCtxContentInset);
-    }
+    if (collection && collection.contentSize.height <= CGRectGetHeight(bounds) + 1.0)
+        bounds.size.height += kCtxContentInset * 2.0;
     return bounds;
+}
+
+static NSUInteger ctxGlassCount(UIView *root) {
+    NSUInteger count = [root isKindOfClass:LGLiveBackdropView.class] ? 1 : 0;
+    for (UIView *subview in root.subviews) count += ctxGlassCount(subview);
+    return count;
 }
 
 static void injectGlassIntoContextEffectView(UIVisualEffectView *fx, int attempt) {
     if (!lgHostEnabled(@"ContextMenu")) return;
     if (isExactClass(fx.superview, @"_UIContextMenuHeaderView")) return;
-    UIView *container = fx.contentView;
-    if (contextMenuNeedsLegacyInsetWorkaround()) {
-        container = fx;
-        while (container && !isExactClass(container, @"_UIContextMenuListView")) container = container.superview;
-        if (!container) return;
-    }
+    UIView *container = fx;
+    while (container && !isExactClass(container, @"_UIContextMenuListView")) container = container.superview;
+    if (!container) return;
     // springboard sometimes gives us zero-ish bounds for a bit
     if (CGRectGetWidth(container.bounds) < 10.0 || CGRectGetHeight(container.bounds) < 10.0) {
         if (attempt >= 10) return;
@@ -222,37 +223,38 @@ static void injectGlassIntoContextEffectView(UIVisualEffectView *fx, int attempt
         return;
     }
 
-    LGLiveBackdropView *glass = objc_getAssociatedObject(fx, kCtxGlassKey);
+    LGLiveBackdropView *glass = objc_getAssociatedObject(container, kCtxGlassKey);
+    BOOL created = !glass;
     if (!glass) {
         glass = LGCreateRegisteredGlass(container.bounds, nil, @"ContextMenu");
         if (!glass) return;
         glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         [container insertSubview:glass atIndex:0];
-        objc_setAssociatedObject(fx, kCtxGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(container, kCtxGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (glass.superview != container) [container insertSubview:glass atIndex:0];
     glass.frame                = contextMenuVisualBounds(container);
     glass.layer.cornerRadius   = contextMenuCornerRadius();
     glass.layer.cornerCurve    = kCACornerCurveContinuous;
     glass.layer.masksToBounds  = YES;
-    [glass applyFilters];
+    if (created) [glass applyFilters];
     if (LGDebugLoggingEnabled() && ![objc_getAssociatedObject(fx, kCtxGlassProbeKey) boolValue]) {
         objc_setAssociatedObject(fx, kCtxGlassProbeKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             objc_setAssociatedObject(fx, kCtxGlassProbeKey, nil, OBJC_ASSOCIATION_ASSIGN);
-            LGLog(@"[ContextMenu glass probe] fx=%@ frame=%@ bounds=%@ content=%@ glass=%@ container=%@ containerBounds=%@",
-                  NSStringFromClass(fx.class), NSStringFromCGRect(fx.frame), NSStringFromCGRect(fx.bounds),
-                  NSStringFromCGRect(container.frame), NSStringFromCGRect(glass.frame),
-                  NSStringFromClass(container.superview.class), NSStringFromCGRect(container.superview.bounds));
+            LGLog(@"[ContextMenu glass] fx=%p %@ created=%d host=%p %@ hostFrame=%@ hostBounds=%@ glass=%p glassFrame=%@ glassCount=%lu",
+                  fx, NSStringFromClass(fx.class), created, container, NSStringFromClass(container.class),
+                  NSStringFromCGRect(container.frame), NSStringFromCGRect(container.bounds), glass,
+                  NSStringFromCGRect(glass.frame), (unsigned long)ctxGlassCount(container));
         });
     }
 }
 
-static void removeGlassFromContextEffectView(UIVisualEffectView *fx) {
-    LGLiveBackdropView *glass = objc_getAssociatedObject(fx, kCtxGlassKey);
+static void removeGlassFromContextListView(UIView *listView) {
+    LGLiveBackdropView *glass = objc_getAssociatedObject(listView, kCtxGlassKey);
     if (!glass) return;
     [glass removeFromSuperview];
-    objc_setAssociatedObject(fx, kCtxGlassKey, nil, OBJC_ASSOCIATION_ASSIGN);
+    objc_setAssociatedObject(listView, kCtxGlassKey, nil, OBJC_ASSOCIATION_ASSIGN);
 }
 
 static void relayoutContextMenuCellContent(UIView *contentView) {
@@ -535,6 +537,43 @@ static void ctxScheduleLayoutProbe(UIView *listView) {
     });
 }
 
+static void ctxLogOpenSnapshot(UIView *listView, NSString *phase) {
+    UICollectionView *collection = (UICollectionView *)findDescendantMatching(listView, ^BOOL(UIView *view) {
+        return [view isKindOfClass:UICollectionView.class];
+    });
+    if (!collection.window) return;
+    NSArray<UICollectionViewCell *> *cells = collection.visibleCells;
+    CGRect cellUnion = CGRectNull;
+    for (UICollectionViewCell *cell in cells)
+        cellUnion = CGRectIsNull(cellUnion) ? cell.frame : CGRectUnion(cellUnion, cell.frame);
+    LGLog(@"[ContextMenu open %@] list=%p frame=%@ bounds=%@ safe=%@ margins=%@ glassCount=%lu collection=%p frame=%@ bounds=%@ content=%@ layoutContent=%@ inset=%@ adjusted=%@ safe=%@ cells=%lu cellUnion=%@ super=%p %@ superFrame=%@ superBounds=%@",
+          phase, listView, NSStringFromCGRect(listView.frame), NSStringFromCGRect(listView.bounds),
+          NSStringFromUIEdgeInsets(listView.safeAreaInsets), NSStringFromUIEdgeInsets(listView.layoutMargins),
+          (unsigned long)ctxGlassCount(listView), collection, NSStringFromCGRect(collection.frame),
+          NSStringFromCGRect(collection.bounds), NSStringFromCGSize(collection.contentSize),
+          NSStringFromCGSize(collection.collectionViewLayout.collectionViewContentSize),
+          NSStringFromUIEdgeInsets(collection.contentInset),
+          NSStringFromUIEdgeInsets(collection.adjustedContentInset),
+          NSStringFromUIEdgeInsets(collection.safeAreaInsets), (unsigned long)cells.count,
+          NSStringFromCGRect(cellUnion), collection.superview, NSStringFromClass(collection.superview.class),
+          NSStringFromCGRect(collection.superview.frame), NSStringFromCGRect(collection.superview.bounds));
+}
+
+static void ctxProbeMenuOpen(UIView *listView) {
+    if (!LGDebugLoggingEnabled() || objc_getAssociatedObject(listView, kCtxOpenProbeKey)) return;
+    objc_setAssociatedObject(listView, kCtxOpenProbeKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    LGLog(@"[ContextMenu open] list=%p window=%p frame=%@", listView, listView.window,
+          NSStringFromCGRect(listView.frame));
+    ctxLogOpenSnapshot(listView, @"now");
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        ctxLogOpenSnapshot(listView, @"100ms");
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        ctxLogOpenSnapshot(listView, @"300ms");
+        ctxDumpHierarchy(listView);
+    });
+}
+
 #pragma mark - hooks
 
 %group LGContextMenuHooks
@@ -543,7 +582,7 @@ static void ctxScheduleLayoutProbe(UIView *listView) {
 - (void)didMoveToWindow {
     %orig;
     UIView *self_ = (UIView *)self;
-    if (!self_.window) { removeGlassFromContextEffectView((UIVisualEffectView *)self_); return; }
+    if (!self_.window) return;
     if (!isInsideContextMenu(self_)) return;
     if (!lgHostEnabled(@"ContextMenu")) { restoreContextMenuSubtree(self_); return; }
     setBackdropHiddenInEffectView(self_);
@@ -600,13 +639,14 @@ static void ctxScheduleLayoutProbe(UIView *listView) {
 %end
 
 %hook _UIContextMenuListView
-- (CGSize)preferredContentSizeWithinContainerSize:(CGSize)containerSize {
-    CGSize size = %orig;
-    if (lgHostEnabled(@"ContextMenu")) {
-        size.width = MIN(containerSize.width, size.width + kCtxContentInset * 2.0);
-        size.height = MIN(containerSize.height, size.height + kCtxContentInset * 2.0);
+- (void)didMoveToWindow {
+    %orig;
+    UIView *self_ = (UIView *)self;
+    if (!self_.window) {
+        removeGlassFromContextListView(self_);
+        return;
     }
-    return size;
+    if (lgHostEnabled(@"ContextMenu")) ctxProbeMenuOpen(self_);
 }
 - (void)didAddSubview:(UIView *)subview {
     %orig;
@@ -625,10 +665,16 @@ static void ctxScheduleLayoutProbe(UIView *listView) {
         });
         if (collection) {
             CGRect frame = collection.frame;
+            BOOL scrolling = collection.contentSize.height > CGRectGetHeight(collection.superview.bounds) + 1.0;
             frame.origin.x = kCtxContentInset;
             frame.origin.y = kCtxContentInset;
             frame.size.width = MAX(0.0, CGRectGetWidth(collection.superview.bounds) -
                                          kCtxContentInset * 2.0);
+            if (scrolling) {
+                UIEdgeInsets adjusted = collection.adjustedContentInset;
+                frame.size.height = MAX(0.0, CGRectGetHeight(collection.superview.bounds) -
+                                             kCtxContentInset * 2.0 + adjusted.top + adjusted.bottom);
+            }
             collection.frame = frame;
             if (contextMenuNeedsLegacyInsetWorkaround()) {
                 for (UIView *view = collection.superview; view && view != (UIView *)self; view = view.superview) {

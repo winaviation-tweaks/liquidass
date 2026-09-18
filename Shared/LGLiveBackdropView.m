@@ -162,8 +162,6 @@ static CGFloat LGNativeBlurRadiusForFilterType(NSString *filterType) {
 static const CGFloat kLGScaleMax    = 0.75;
 static const CGFloat kLGScaleMin    = 0.25;
 
-static const CGFloat kLGClockCaptureScale = 0.50;
-
 static const CGFloat kLGPrefsControlScale = 1.50;
 static const CGFloat kLGDefaultScaleBudget = 8000.0;
 static CGFloat LGQualityValue(void) {
@@ -610,11 +608,10 @@ static const CGFloat kLGGlassEdgeWidth = 1.0;
         CGFloat wantScale;
         enum LGHostIdentifier hostIdentifier =
             LGHostIdentifierForFilterType(_lgFilterType.UTF8String);
-        if (hostIdentifier == LGHostIdentifierClock) {
-            wantScale = kLGClockCaptureScale;
-        } else if (hostIdentifier == LGHostIdentifierCoverSheet ||
-                   hostIdentifier == LGHostIdentifierTabBar ||
-                   hostIdentifier == LGHostIdentifierTabBarSelection) {
+        if (hostIdentifier == LGHostIdentifierClock ||
+            hostIdentifier == LGHostIdentifierCoverSheet ||
+            hostIdentifier == LGHostIdentifierTabBar ||
+            hostIdentifier == LGHostIdentifierTabBarSelection) {
             wantScale = 1.0;
         } else {
             wantScale = LGUsesPrefsControlCaptureScale(_lgFilterType)

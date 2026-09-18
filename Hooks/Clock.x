@@ -139,7 +139,7 @@ static BOOL LGClockPublishPath(CGPathRef path, CGSize size, CGFloat scale) {
     }
     memset(alpha, 0, bytes);
     CGContextRef context = CGBitmapContextCreate(alpha, width, height, 8, width,
-                                                  NULL, kCGImageAlphaOnly);
+                                                  NULL, (CGBitmapInfo)kCGImageAlphaOnly);
     if (!context) {
         LGClockLog(@"mask bitmap context failed dims=%ux%u", width, height);
         return NO;
@@ -830,6 +830,31 @@ static NSHashTable<LGClockState *> *LGClockStates(void) {
     return states;
 }
 
+static NSHashTable<UIView *> *LGClockPosterFloatingViews(void) {
+    static NSHashTable<UIView *> *views;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ views = [NSHashTable weakObjectsHashTable]; });
+    return views;
+}
+
+static void LGClockRefreshPosterFloatingViews(void) {
+    CGFloat clockZ = 0.0;
+    for (LGClockState *state in LGClockStates().allObjects)
+        if (state.glassView.window) clockZ = MAX(clockZ, state.glassView.layer.zPosition);
+    for (UIView *view in LGClockPosterFloatingViews().allObjects)
+        view.layer.zPosition = LGClockEnabled() ? clockZ + 1.0 : 0.0;
+}
+
+static void LGClockRaisePosterFloatingView(UIView *view) {
+    UIView *ancestor = view;
+    while (ancestor && ![NSStringFromClass(ancestor.nextResponder.class)
+                          isEqualToString:@"PBUIPosterLockViewController"])
+        ancestor = ancestor.superview;
+    if (!ancestor) return;
+    [LGClockPosterFloatingViews() addObject:view];
+    LGClockRefreshPosterFloatingViews();
+}
+
 @interface LGClockMotionTracker : NSObject
 @property (nonatomic, strong) CADisplayLink *displayLink;
 @property (nonatomic) CFTimeInterval deadline;
@@ -1277,6 +1302,7 @@ static UIColor *LGClockPullTint(UITraitCollection *traits) {
             self.pullBlurKnown = NO;
             [self updatePullBlur];
             [renderContainer bringSubviewToFront:glass];
+            LGClockRefreshPosterFloatingViews();
             if (LGDebugLoggingEnabled()) {
             CGRect glassWindowFrame = glass.window
                 ? [glass convertRect:glass.bounds toView:glass.window] : CGRectNull;
@@ -1556,6 +1582,7 @@ static void LGClockReconcilePreferenceReload(void) {
         [state restore];
         if (LGClockIsLegacyHost(host)) LGClockPositionLegacyDateSubtitle(host);
     }
+    LGClockRefreshPosterFloatingViews();
 }
 
 static void LGClockObstacleDidChange(UIView *view) {
@@ -1696,6 +1723,17 @@ static void LGPublishArtworkRect(UIView *artworkView) {
 %hook CSProminentTimeView
 - (void)didMoveToWindow { %orig; LGClockHostDidMove((UIView *)self); }
 - (void)layoutSubviews { %orig; LGClockHostDidLayout((UIView *)self); }
+%end
+
+%hook PBUIPosterFloatingView
+- (void)didMoveToWindow {
+    %orig;
+    LGClockRaisePosterFloatingView((UIView *)self);
+}
+- (void)layoutSubviews {
+    %orig;
+    LGClockRaisePosterFloatingView((UIView *)self);
+}
 %end
 
 %hook SBFLockScreenDateView

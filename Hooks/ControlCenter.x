@@ -996,7 +996,8 @@ static void ccRefreshContentContainerGlass(UIView *container) {
     NSNumber *desired = objc_getAssociatedObject(self, kCCRoundDesiredRadiusKey);
     NSString *keyPath = [animation respondsToSelector:@selector(keyPath)]
         ? [(id)animation keyPath] : nil;
-    if (desired && [keyPath isEqualToString:@"cornerRadius"]) {
+    UIView *owner = [self.delegate isKindOfClass:UIView.class] ? (UIView *)self.delegate : nil;
+    if (desired && !ccSliderAncestor(owner) && [keyPath isEqualToString:@"cornerRadius"]) {
         if ([animation isKindOfClass:CABasicAnimation.class]) {
             CABasicAnimation *basic = (CABasicAnimation *)animation;
             basic.fromValue = desired;

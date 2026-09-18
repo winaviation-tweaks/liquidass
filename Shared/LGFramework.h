@@ -22,12 +22,9 @@
 @interface LGButtonView : UIControl
 
 @property (nonatomic, strong) UIView *backgroundContainer;
-@property (nonatomic, strong) LGAdjustableBlurView *blurView;
 @property (nonatomic, strong) LGLiveBackdropView *lgView;
 @property (nonatomic, strong) UIView *darkTintView;
 @property (nonatomic, strong) UIImageView *innerGlowView;
-@property (nonatomic, strong) CAGradientLayer *specularRimLayer;
-@property (nonatomic, strong) CAShapeLayer *specularMaskLayer;
 @property (nonatomic, strong) UIImageView *glyphImageView;
 @property (nonatomic, strong) UILabel *titleLabel;
 
@@ -60,4 +57,3 @@
 
 @interface LGLiquidBlockerGesture : UIPanGestureRecognizer <UIGestureRecognizerDelegate>
 @end
-

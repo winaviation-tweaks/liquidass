@@ -92,10 +92,10 @@ static UIImage *CreateRadialGlowImage(CGFloat diameter) {
     if (!ctx) return nil;
 
     CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
-    NSArray *colors = @[(id)[UIColor colorWithWhite:1.0 alpha:0.95].CGColor,
-                        (id)[UIColor colorWithWhite:1.0 alpha:0.60].CGColor,
+    NSArray *colors = @[(id)[UIColor colorWithWhite:1.0 alpha:0.34].CGColor,
+                        (id)[UIColor colorWithWhite:1.0 alpha:0.12].CGColor,
                         (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor];
-    CGFloat locations[] = {0.0, 0.35, 1.0};
+    CGFloat locations[] = {0.0, 0.55, 1.0};
     CGGradientRef gradient = CGGradientCreateWithColors(colorSpace, (__bridge CFArrayRef)colors, locations);
 
     CGPoint center = CGPointMake(diameter / 2.0, diameter / 2.0);
@@ -194,14 +194,6 @@ static UIImage *CreateRadialGlowImage(CGFloat diameter) {
     containerMask.path = maskPath.CGPath;
     self.backgroundContainer.layer.mask = containerMask;
 
-    self.blurView = [[LGAdjustableBlurView alloc] initWithFrame:self.backgroundContainer.bounds blurRadius:blurRadius];
-    self.blurView.qualityScale = 0.35;
-    self.blurView.clipsToBounds = NO;
-    self.blurView.layer.cornerRadius = radius;
-    self.blurView.layer.cornerCurve = curve;
-    self.blurView.tag = 996;
-    [self.backgroundContainer addSubview:self.blurView];
-
     self.lgView = [[LGLiveBackdropView alloc] initWithFrame:self.backgroundContainer.bounds
                                                   groupName:nil
                                                  filterType:LGFilterTypeForHostPrefix(@"PrefsButton")];
@@ -222,33 +214,14 @@ static UIImage *CreateRadialGlowImage(CGFloat diameter) {
     }];
     [self.backgroundContainer addSubview:self.darkTintView];
 
-    CGFloat glowDiameter = MAX(self.bounds.size.width, self.bounds.size.height) * 2.2;
+    CGFloat glowDiameter = MAX(self.bounds.size.width, self.bounds.size.height) * 3.2;
     self.innerGlowView = [[UIImageView alloc] initWithImage:CreateRadialGlowImage(glowDiameter)];
     self.innerGlowView.frame = CGRectMake(0, 0, glowDiameter, glowDiameter);
     self.innerGlowView.center = CGPointMake(self.bounds.size.width / 2.0, self.bounds.size.height / 2.0);
     self.innerGlowView.alpha = 0.0;
+    self.innerGlowView.layer.compositingFilter = @"plusL";
     [self.backgroundContainer addSubview:self.innerGlowView];
 
-    self.specularRimLayer = [CAGradientLayer layer];
-    self.specularRimLayer.frame = self.backgroundContainer.bounds;
-    self.specularRimLayer.startPoint = CGPointMake(0, 0);
-    self.specularRimLayer.endPoint = CGPointMake(1, 1);
-    self.specularRimLayer.colors = @[(id)[UIColor colorWithWhite:1.0 alpha:0.75].CGColor,
-                                     (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor,
-                                     (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor,
-                                     (id)[UIColor colorWithWhite:1.0 alpha:0.75].CGColor];
-    self.specularRimLayer.locations = @[@0.0, @0.28, @0.72, @1.0];
-
-    self.specularMaskLayer = [CAShapeLayer layer];
-    UIBezierPath *rimPath = isCircular ?
-        [UIBezierPath bezierPathWithOvalInRect:self.backgroundContainer.bounds] :
-        [UIBezierPath bezierPathWithRoundedRect:self.backgroundContainer.bounds cornerRadius:radius];
-    self.specularMaskLayer.path = rimPath.CGPath;
-    self.specularMaskLayer.fillColor = [UIColor clearColor].CGColor;
-    self.specularMaskLayer.strokeColor = [UIColor whiteColor].CGColor;
-    self.specularMaskLayer.lineWidth = 1.2;
-    self.specularRimLayer.mask = self.specularMaskLayer;
-    [self.backgroundContainer.layer addSublayer:self.specularRimLayer];
 }
 
 - (instancetype)initWithFrame:(CGRect)frame symbolName:(NSString *)symbolName blurRadius:(CGFloat)blurRadius {
@@ -296,7 +269,6 @@ static UIImage *CreateRadialGlowImage(CGFloat diameter) {
 
 - (void)refreshGlass {
     [self.lgView applyFilters];
-    [self.blurView applyFilters];
 }
 
 - (void)didMoveToSuperview {
@@ -319,15 +291,10 @@ static UIImage *CreateRadialGlowImage(CGFloat diameter) {
 
     if (self.backgroundContainer && !CGSizeEqualToSize(self.backgroundContainer.bounds.size, self.bounds.size)) {
         self.backgroundContainer.frame = self.bounds;
-        self.blurView.frame = self.backgroundContainer.bounds;
         self.lgView.frame = self.backgroundContainer.bounds;
         self.darkTintView.frame = self.backgroundContainer.bounds;
-        self.specularRimLayer.frame = self.backgroundContainer.bounds;
-
         self.backgroundContainer.layer.cornerRadius = radius;
         self.backgroundContainer.layer.cornerCurve = curve;
-        self.blurView.layer.cornerRadius = radius;
-        self.blurView.layer.cornerCurve = curve;
         self.lgView.layer.cornerRadius = radius;
         self.lgView.layer.cornerCurve = curve;
         self.darkTintView.layer.cornerRadius = radius;
@@ -340,9 +307,6 @@ static UIImage *CreateRadialGlowImage(CGFloat diameter) {
 
     if (self.backgroundContainer.layer.mask && [self.backgroundContainer.layer.mask isKindOfClass:[CAShapeLayer class]]) {
         ((CAShapeLayer *)self.backgroundContainer.layer.mask).path = path.CGPath;
-    }
-    if (self.specularMaskLayer) {
-        self.specularMaskLayer.path = path.CGPath;
     }
     if (self.menuAnchorButton) {
         self.menuAnchorButton.frame = self.bounds;
@@ -578,7 +542,7 @@ static void LGDumpButtonHierarchy(UIView *view) {
         CGAffineTransform pressTransform = CGAffineTransformMakeScale(1.10, 1.10);
         [self updateShapeWithTransform:pressTransform shiftX:0 shiftY:0];
         self.innerGlowView.transform = CGAffineTransformIdentity;
-        self.innerGlowView.alpha = 0.90;
+        self.innerGlowView.alpha = 0.22;
     } completion:nil];
 }
 
@@ -626,7 +590,7 @@ static void LGDumpButtonHierarchy(UIView *view) {
 
     CGFloat scaleSpread = 1.0 + MIN(dist * 0.006, 0.45);
     self.innerGlowView.transform = CGAffineTransformMakeScale(scaleSpread, scaleSpread);
-    self.innerGlowView.alpha = MIN(0.90 + (dist * 0.003), 1.0);
+    self.innerGlowView.alpha = MIN(0.22 + (dist * 0.0004), 0.30);
 }
 
 - (void)handleTouchEnded {
