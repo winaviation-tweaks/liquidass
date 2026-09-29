@@ -70,14 +70,41 @@ static CFStringRef const kLGParametersReloadedNotification =
     CFSTR("dylv.liquidglass/ParametersReloaded");
 static NSHashTable<LGLiveBackdropView *> *sLGAllGlasses;
 static BOOL sLGFilterRefreshSetup;
-static BOOL LGSpecularEnabledForFilterType(NSString *type) {
+LGGlassRimMode LGGlassRimModeForFilterType(NSString *type) {
     const LGHostDefinition *host = LGHostDefinitionForFilterType(type.UTF8String);
-    if (host == &kLGHostRegistry[LGHostIdentifierCoverSheet]) return NO;
-    if (host && host->specularOpacity <= 0.001f) return NO;
     NSString *prefix = host ? [NSString stringWithUTF8String:host->preferencePrefix] : nil;
-    if (!prefix.length) return YES;
-    id value = LGGlassPreferenceValue([prefix stringByAppendingString:@".SpecularEnabled"]);
-    return [value isKindOfClass:[NSNumber class]] ? [value boolValue] : YES;
+    if (!prefix.length) return LGGlassRimModeGlass;
+
+    NSString *modeKey = [prefix stringByAppendingString:@".SpecularMode"];
+    NSString *legacyKey = [prefix stringByAppendingString:@".SpecularEnabled"];
+    NSString *customPrefix = @"dylv.liquidglass.custom.";
+    if ([type hasPrefix:customPrefix]) {
+        NSString *ruleID = [type substringFromIndex:customPrefix.length];
+        if (ruleID.length) {
+            modeKey = [NSString stringWithFormat:@"CustomViews.Rule.%@.SpecularMode", ruleID];
+            legacyKey = [NSString stringWithFormat:@"CustomViews.Rule.%@.SpecularEnabled", ruleID];
+        }
+    }
+
+    id mode = LGGlassPreferenceValue(modeKey);
+    if ([mode isKindOfClass:NSString.class]) {
+        if ([mode isEqualToString:@"none"]) return LGGlassRimModeNone;
+        if ([mode isEqualToString:@"border"]) return LGGlassRimModeBorder;
+        if ([mode isEqualToString:@"glass"]) return LGGlassRimModeGlass;
+    }
+
+    id legacy = LGGlassPreferenceValue(legacyKey);
+    if ([legacy isKindOfClass:NSNumber.class] && ![legacy boolValue]) {
+        return LGGlassRimModeNone;
+    }
+    return host && host->specularOpacity <= 0.001f
+        ? LGGlassRimModeBorder : LGGlassRimModeGlass;
+}
+
+static BOOL LGUsesExternalBorderForFilterType(NSString *type) {
+    enum LGHostIdentifier identifier = LGHostIdentifierForFilterType(type.UTF8String);
+    return identifier == LGHostIdentifierKeyboard ||
+           identifier == LGHostIdentifierCoverSheet;
 }
 
 static NSHashTable<LGLiveBackdropView *> *sLGMotionGlasses;
@@ -138,18 +165,6 @@ static BOOL LGUsesDynamicRadiusType(NSString *filterType) {
            LGHostIdentifierForFilterType(filterType.UTF8String) != LGHostIdentifierClock;
 }
 
-static BOOL LGUsesPrefsControlCaptureScale(NSString *filterType) {
-    switch (LGHostIdentifierForFilterType(filterType.UTF8String)) {
-        case LGHostIdentifierPrefsSlider:
-        case LGHostIdentifierPrefsSwitch:
-        case LGHostIdentifierPrefsButton:
-        case LGHostIdentifierPrefsSegment:
-            return YES;
-        default:
-            return NO;
-    }
-}
-
 static CGFloat LGNativeBlurRadiusForFilterType(NSString *filterType) {
     const LGHostDefinition *host = LGHostDefinitionForFilterType(filterType.UTF8String);
     if (!host) return 0.0;
@@ -161,19 +176,50 @@ static CGFloat LGNativeBlurRadiusForFilterType(NSString *filterType) {
 
 static const CGFloat kLGScaleMax    = 0.75;
 static const CGFloat kLGScaleMin    = 0.25;
+static const CGFloat kLGCustomScaleMin = 0.10;
+static const CGFloat kLGCustomScaleMax = 1.50;
 
-static const CGFloat kLGPrefsControlScale = 1.50;
 static const CGFloat kLGDefaultScaleBudget = 8000.0;
-static CGFloat LGQualityValue(void) {
-    id value = LGGlassPreferenceValue(@"Global.Quality");
-    CGFloat quality = [value respondsToSelector:@selector(doubleValue)]
-        ? (CGFloat)[value doubleValue] : 1.0;
-    if (!isfinite(quality)) quality = 1.0;
-    return fmin(1.0, fmax(0.1, quality));
+static CGFloat LGScaleBudget(void) {
+    id value = LGGlassPreferenceValue(@"Global.ScaleBudget");
+    CGFloat budget = [value respondsToSelector:@selector(doubleValue)]
+        ? (CGFloat)[value doubleValue] : kLGDefaultScaleBudget;
+    if (!isfinite(budget)) budget = kLGDefaultScaleBudget;
+    return fmin(32000.0, fmax(1000.0, budget));
 }
 
-static CGFloat LGScaleBudget(void) {
-    return kLGDefaultScaleBudget * LGQualityValue();
+static NSNumber *LGCustomScaleForFilterType(NSString *filterType) {
+    const LGHostDefinition *host = LGHostDefinitionForFilterType(filterType.UTF8String);
+    if (!host) return nil;
+    NSString *prefix = [NSString stringWithUTF8String:host->preferencePrefix];
+    NSString *customPrefix = @"dylv.liquidglass.custom.";
+    if ([filterType hasPrefix:customPrefix]) {
+        NSString *ruleID = [filterType substringFromIndex:customPrefix.length];
+        if (ruleID.length)
+            prefix = [NSString stringWithFormat:@"CustomViews.Rule.%@", ruleID];
+    }
+    id enabled = LGGlassPreferenceValue([prefix stringByAppendingString:@".CustomScaleEnabled"]);
+    enum LGHostIdentifier identifier = LGHostIdentifierForDefinition(host);
+    BOOL enabledByDefault = identifier == LGHostIdentifierClock ||
+        identifier == LGHostIdentifierCoverSheet ||
+        identifier == LGHostIdentifierTabBar ||
+        identifier == LGHostIdentifierTabBarSelection ||
+        identifier == LGHostIdentifierPrefsSlider ||
+        identifier == LGHostIdentifierPrefsSwitch ||
+        identifier == LGHostIdentifierPrefsButton ||
+        identifier == LGHostIdentifierPrefsSegment;
+    BOOL customScaleEnabled = [enabled respondsToSelector:@selector(boolValue)]
+        ? [enabled boolValue] : enabledByDefault;
+    if (!customScaleEnabled) return nil;
+    id value = LGGlassPreferenceValue([prefix stringByAppendingString:@".CustomScale"]);
+    BOOL prefsControl = identifier == LGHostIdentifierPrefsSlider ||
+        identifier == LGHostIdentifierPrefsSwitch ||
+        identifier == LGHostIdentifierPrefsButton ||
+        identifier == LGHostIdentifierPrefsSegment;
+    CGFloat fallback = prefsControl ? 1.50 : 1.00;
+    CGFloat scale = [value respondsToSelector:@selector(doubleValue)] ? [value doubleValue] : fallback;
+    if (!isfinite(scale)) scale = fallback;
+    return @(fmin(kLGCustomScaleMax, fmax(kLGCustomScaleMin, scale)));
 }
 
 static CGFloat LGScaleForSize(CGSize s) {
@@ -445,6 +491,31 @@ static const CGFloat kLGGlassEdgeWidth = 1.0;
     [self updateSpecular];
 }
 
+- (void)setLgSpecularOpacityOverride:(NSNumber *)override {
+    NSNumber *previous = self.lgSpecularOpacityOverride;
+    if ((previous == override) || [previous isEqualToNumber:override]) return;
+    objc_setAssociatedObject(self, @selector(lgSpecularOpacityOverride), override,
+                             OBJC_ASSOCIATION_COPY_NONATOMIC);
+    _appliedSpecularOpacity = -1.0;
+    [self updateSpecular];
+}
+
+- (NSNumber *)lgSpecularOpacityOverride {
+    return objc_getAssociatedObject(self, _cmd);
+}
+
+- (void)setLgNativeBlurRadiusOverride:(NSNumber *)override {
+    NSNumber *previous = self.lgNativeBlurRadiusOverride;
+    if ((previous == override) || [previous isEqualToNumber:override]) return;
+    objc_setAssociatedObject(self, @selector(lgNativeBlurRadiusOverride), override,
+                             OBJC_ASSOCIATION_COPY_NONATOMIC);
+    [self applyFilters];
+}
+
+- (NSNumber *)lgNativeBlurRadiusOverride {
+    return objc_getAssociatedObject(self, _cmd);
+}
+
 - (void)layoutSubviews  { [super layoutSubviews];  [self applyFilters]; [self updateSpecular]; }
 
 - (void)updateNativeBlurOverlayWithRadius:(CGFloat)radius {
@@ -456,9 +527,11 @@ static const CGFloat kLGGlassEdgeWidth = 1.0;
     }
 
     if (!_nativeBlurView) {
-        Class blurClass = NSClassFromString(@"LGSettingsLowBlurView");
+        Class blurClass = NSClassFromString(@"LGAdjustableBlurView");
         if (!blurClass) return;
-        _nativeBlurView = [[blurClass alloc] initWithFrame:self.bounds];
+        _nativeBlurView = ((id (*)(id, SEL, CGRect, CGFloat))objc_msgSend)(
+            [blurClass alloc], NSSelectorFromString(@"initWithFrame:blurRadius:"),
+            self.bounds, radius);
         _nativeBlurView.userInteractionEnabled = NO;
         [self insertSubview:_nativeBlurView atIndex:0];
     }
@@ -470,7 +543,7 @@ static const CGFloat kLGGlassEdgeWidth = 1.0;
     _nativeBlurView.layer.cornerCurve = self.layer.cornerCurve;
     _nativeBlurView.clipsToBounds = YES;
     if (fabs(_nativeBlurRadius - radius) > 0.001) {
-        @try { [_nativeBlurView setValue:@(radius) forKey:@"lgBlurRadius"]; }
+        @try { [_nativeBlurView setValue:@(radius) forKey:@"blurRadius"]; }
         @catch (__unused NSException *exception) {}
         _nativeBlurRadius = radius;
     }
@@ -508,11 +581,19 @@ static const CGFloat kLGGlassEdgeWidth = 1.0;
                                    : self.layer.cornerRadius;
 
     NSNumber *override = self.lgSpecularEnabledOverride;
-    BOOL enabled = override ? override.boolValue
-                            : LGSpecularEnabledForFilterType(_lgFilterType);
+    LGGlassRimMode mode = override
+        ? (override.boolValue ? LGGlassRimModeGlass : LGGlassRimModeNone)
+        : LGGlassRimModeForFilterType(_lgFilterType);
     const LGHostDefinition *host = LGHostDefinitionForFilterType(_lgFilterType.UTF8String);
     if (host == &kLGHostRegistry[LGHostIdentifierClock]) return;
-    if (!enabled && !_specularLayer) return;
+
+    if (_specularLayer) _specularLayer.hidden = mode != LGGlassRimModeGlass;
+    if (_edge) _edge.hidden = mode == LGGlassRimModeNone ||
+        (mode == LGGlassRimModeBorder && LGUsesExternalBorderForFilterType(_lgFilterType));
+    if (mode == LGGlassRimModeNone ||
+        (mode == LGGlassRimModeBorder && LGUsesExternalBorderForFilterType(_lgFilterType))) {
+        return;
+    }
 
     if (!_edge) {
         _edge = [CAShapeLayer layer];
@@ -521,8 +602,25 @@ static const CGFloat kLGGlassEdgeWidth = 1.0;
         [self.layer addSublayer:_edge];
     }
 
-    CGFloat maxAlpha = 0.35;
-    if (host) {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _edge.hidden = NO;
+    _edge.frame = shapeRect;
+    _edge.cornerRadius = shapeRadius;
+    _edge.cornerCurve = self.layer.cornerCurve;
+
+    if (mode == LGGlassRimModeBorder) {
+        CGFloat scale = self.window.screen.scale;
+        if (scale <= 0.0) scale = UIScreen.mainScreen.scale;
+        _edge.borderWidth = 1.0 / MAX(scale, 1.0);
+        _edge.borderColor = [UIColor colorWithWhite:1.0 alpha:0.42].CGColor;
+        [CATransaction commit];
+        return;
+    }
+
+    CGFloat maxAlpha = self.lgSpecularOpacityOverride
+        ? self.lgSpecularOpacityOverride.doubleValue : 0.35;
+    if (!self.lgSpecularOpacityOverride && host) {
         NSString *prefix = [NSString stringWithUTF8String:host->preferencePrefix];
         id value = prefix.length
             ? LGGlassPreferenceValue([prefix stringByAppendingString:@".SpecularOpacity"])
@@ -556,17 +654,11 @@ static const CGFloat kLGGlassEdgeWidth = 1.0;
         _appliedSpecularOpacity = maxAlpha;
     }
 
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    _specularLayer.hidden = !enabled;
+    _specularLayer.hidden = NO;
     _specularLayer.frame = shapeRect;
     UIColor *edgeColor = [UIColor.separatorColor colorWithAlphaComponent:0.16];
     if (@available(iOS 13.0, *))
         edgeColor = [edgeColor resolvedColorWithTraitCollection:self.traitCollection];
-    _edge.hidden = NO;
-    _edge.frame = shapeRect;
-    _edge.cornerRadius = shapeRadius;
-    _edge.cornerCurve = self.layer.cornerCurve;
     _edge.borderWidth = kLGGlassEdgeWidth;
     _edge.borderColor = edgeColor.CGColor;
 
@@ -606,16 +698,11 @@ static const CGFloat kLGGlassEdgeWidth = 1.0;
         }
 
         CGFloat wantScale;
-        enum LGHostIdentifier hostIdentifier =
-            LGHostIdentifierForFilterType(_lgFilterType.UTF8String);
-        if (hostIdentifier == LGHostIdentifierClock ||
-            hostIdentifier == LGHostIdentifierCoverSheet ||
-            hostIdentifier == LGHostIdentifierTabBar ||
-            hostIdentifier == LGHostIdentifierTabBarSelection) {
-            wantScale = 1.0;
+        NSNumber *customScale = LGCustomScaleForFilterType(_lgFilterType);
+        if (customScale) {
+            wantScale = customScale.doubleValue;
         } else {
-            wantScale = LGUsesPrefsControlCaptureScale(_lgFilterType)
-                ? kLGPrefsControlScale : LGScaleForSize(self.bounds.size);
+            wantScale = LGScaleForSize(self.bounds.size);
         }
         CGFloat wantZoom = _lgBackdropZoom > 0.0 ? _lgBackdropZoom : 1.0;
         BOOL zoomRelevant = fabs(wantZoom - 1.0) > 0.001 || _appliedBackdropZoom > 0.0;
@@ -636,8 +723,10 @@ static const CGFloat kLGGlassEdgeWidth = 1.0;
         NSString *wantType = [self lgEffectiveFilterType];
         NSArray *existing = layer.filters;
         Class filterCls = NSClassFromString(@"CAFilter");
-        [self updateNativeBlurOverlayWithRadius:
-            LGNativeBlurRadiusForFilterType(_lgFilterType ?: wantType)];
+        CGFloat blurRadius = self.lgNativeBlurRadiusOverride
+            ? self.lgNativeBlurRadiusOverride.doubleValue
+            : LGNativeBlurRadiusForFilterType(_lgFilterType ?: wantType);
+        [self updateNativeBlurOverlayWithRadius:blurRadius];
 
         if (_filterAttached && existing.count == 1) {
             NSString *type = nil;
@@ -694,8 +783,6 @@ static const CGFloat kLGGlassEdgeWidth = 1.0;
 }
 
 @end
-
-#pragma mark - generic host injection
 
 static CGRect LGOutsetFrame(CGRect mf, UIEdgeInsets outset) {
     return CGRectMake(mf.origin.x - outset.left,

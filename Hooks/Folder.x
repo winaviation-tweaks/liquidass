@@ -24,8 +24,6 @@ static BOOL isOpenFolderMaterial(UIView *mat) {
     return CGRectGetWidth(b) >= 200.0 && CGRectGetHeight(b) >= 200.0;
 }
 
-#pragma mark - folder-open coordination
-
 static NSHashTable<UIView *> *sFolderIconGlasses;
 static NSHashTable<UIView *> *sFolderIconMaterials;
 static NSHashTable<UIView *> *sOpenFolderMaterials;
@@ -101,8 +99,6 @@ static void fadeInFolderIconGlasses(void) {
                          sActiveFolderIconCenterKnown = NO;
                      }];
 }
-
-#pragma mark - inject
 
 static void injectFolderIcon(UIView *mat) {
     if (!sFolderIconMaterials) sFolderIconMaterials = [NSHashTable weakObjectsHashTable];

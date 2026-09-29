@@ -1163,6 +1163,10 @@ struct LGRadiusRoute { int host; float radiusRatio; bool dark; };
 static std::unordered_map<uint32_t, LGRadiusRoute> g_radiusRoutes;
 struct LGHostRoute { int host; bool dark; };
 static std::unordered_map<uint32_t, LGHostRoute> g_refreshRoutes;
+struct LGDynamicRoute { LGHostParams params; float radiusRatio; bool dark; };
+static std::unordered_map<uint32_t, LGDynamicRoute> g_dynamicRoutes;
+static os_unfair_lock g_dynamicRoutesLock = OS_UNFAIR_LOCK_INIT;
+static void *g_registrationDescriptor;
 static const int kDynamicRadiusSteps = 32;
 
 static bool lgUsesDynamicRadiusRoute(int host) {
@@ -1172,6 +1176,17 @@ static bool lgUsesDynamicRadiusRoute(int host) {
 
 static const LGHostParams *lgHostParamsForAtom(uint32_t atom, bool *dark) {
     if (dark) *dark = false;
+    os_unfair_lock_lock(&g_dynamicRoutesLock);
+    auto dynamicRoute = g_dynamicRoutes.find(atom);
+    if (dynamicRoute != g_dynamicRoutes.end()) {
+        static thread_local LGHostParams routed;
+        routed = dynamicRoute->second.params;
+        routed.radiusRatio = dynamicRoute->second.radiusRatio;
+        if (dark) *dark = dynamicRoute->second.dark;
+        os_unfair_lock_unlock(&g_dynamicRoutesLock);
+        return &routed;
+    }
+    os_unfair_lock_unlock(&g_dynamicRoutesLock);
     auto route = g_radiusRoutes.find(atom);
     if (route != g_radiusRoutes.end()) {
         static thread_local LGHostParams routed;
@@ -1289,16 +1304,19 @@ static void lgReloadHostPrefs(void) {
         }
     }
     g_hostParamsInit = true;
-
     lglog("lgReloadHostPrefs: %s (%d hosts, %d overrides) banner.bezel=%.3f refr=%.2f",
           prefs ? "loaded prefs" : "defaults", kHostCount, overrides,
           g_hostParams[4].bezelWidthPoints, g_hostParams[4].refractionScale);
 }
 
+static void lgRegisterCustomRuleAtomsFromPrefs(void *descriptor);
+
 static void lgPrefsReloadCallback(CFNotificationCenterRef c, void *o, CFStringRef n,
                                    const void *obj, CFDictionaryRef info) {
     lglog("prefs Reload received; re-reading %s", lgPrefsPath().UTF8String);
     lgReloadHostPrefs();
+    if (g_registrationDescriptor)
+        lgRegisterCustomRuleAtomsFromPrefs(g_registrationDescriptor);
 
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
         kLGParametersReloadedNote, NULL, NULL, true);
@@ -1899,6 +1917,105 @@ static void lgRegisterCustomAtom(uint32_t atom, void *descriptor) {
     if (inserted) g_addFilter(atom, descriptor);
 }
 
+static NSString *lgCustomRuleFilterID(NSString *ruleID) {
+    NSMutableString *safeID = [NSMutableString stringWithCapacity:ruleID.length];
+    NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:
+        @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"];
+    for (NSUInteger index = 0; index < ruleID.length; index++) {
+        unichar character = [ruleID characterAtIndex:index];
+        unichar safeCharacter = [allowed characterIsMember:character] ? character : (unichar)'_';
+        [safeID appendFormat:@"%C", safeCharacter];
+    }
+    return safeID;
+}
+
+static LGHostParams lgCustomRuleParams(NSDictionary *prefs, NSString *ruleID) {
+    const LGHostDefinition *defaults = &kLGHostRegistry[LGHostIdentifierCustomViews];
+    LGHostParams params = {
+        defaults->filterType, defaults->preferencePrefix, 0,
+        defaults->cornerRadiusRatio, defaults->bezelWidthPoints,
+        defaults->glassThickness, defaults->refractionScale,
+        defaults->refractiveIndex, defaults->dispersionStrength,
+        0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f
+    };
+    simd_float4 tint;
+    if (lgDecodeTintColor([NSString stringWithUTF8String:defaults->lightTintHex], &tint)) {
+        params.tintR = tint.x; params.tintG = tint.y;
+        params.tintB = tint.z; params.tintStrength = tint.w;
+    }
+    if (lgDecodeTintColor([NSString stringWithUTF8String:defaults->darkTintHex], &tint)) {
+        params.darkTintR = tint.x; params.darkTintG = tint.y;
+        params.darkTintB = tint.z; params.darkTintStrength = tint.w;
+    }
+    NSString *prefix = [NSString stringWithFormat:@"CustomViews.Rule.%@.", ruleID];
+    NSNumber *value;
+#define LG_CUSTOM_FLOAT(field, suffix) \
+    value = prefs[[prefix stringByAppendingString:@suffix]]; \
+    if ([value isKindOfClass:NSNumber.class]) params.field = value.floatValue
+    LG_CUSTOM_FLOAT(bezelWidthPoints, "BezelWidth");
+    LG_CUSTOM_FLOAT(glassThickness, "GlassThickness");
+    LG_CUSTOM_FLOAT(refractionScale, "RefractionScale");
+    LG_CUSTOM_FLOAT(refractiveIndex, "RefractiveIndex");
+    LG_CUSTOM_FLOAT(dispersionStrength, "DispersionStrength");
+#undef LG_CUSTOM_FLOAT
+    value = prefs[[prefix stringByAppendingString:@"DispersionEnabled"]];
+    if ([value isKindOfClass:NSNumber.class] && !value.boolValue)
+        params.dispersionStrength = 0.0f;
+    if (lgDecodeTintColor(prefs[[prefix stringByAppendingString:@"LightTintColor"]], &tint)) {
+        params.tintR = tint.x; params.tintG = tint.y;
+        params.tintB = tint.z; params.tintStrength = tint.w;
+    }
+    if (lgDecodeTintColor(prefs[[prefix stringByAppendingString:@"DarkTintColor"]], &tint)) {
+        params.darkTintR = tint.x; params.darkTintG = tint.y;
+        params.darkTintB = tint.z; params.darkTintStrength = tint.w;
+    }
+    return params;
+}
+
+static void lgRegisterDynamicRoute(NSString *name, LGHostParams params,
+                                   float radiusRatio, bool dark, void *descriptor) {
+    uint32_t atom = g_internAtom(name.UTF8String);
+    if (!atom) return;
+    os_unfair_lock_lock(&g_dynamicRoutesLock);
+    g_dynamicRoutes[atom] = { params, radiusRatio, dark };
+    os_unfair_lock_unlock(&g_dynamicRoutesLock);
+    lgRegisterCustomAtom(atom, descriptor);
+}
+
+static void lgRegisterCustomRuleAtomsFromPrefs(void *descriptor) {
+    if (!descriptor) return;
+    NSDictionary *prefs = [NSDictionary dictionaryWithContentsOfFile:lgPrefsPath()];
+    NSArray *ruleIDs = prefs[@"CustomViews.RuleIDs"];
+    if (![ruleIDs isKindOfClass:NSArray.class]) return;
+    int rules = 0;
+    for (id value in ruleIDs) {
+        if (![value isKindOfClass:NSString.class] || ![value length]) continue;
+        NSString *ruleID = value;
+        NSString *safeID = lgCustomRuleFilterID(ruleID);
+        if (!safeID.length) continue;
+        LGHostParams params = lgCustomRuleParams(prefs, ruleID);
+        NSString *base = [@"dylv.liquidglass.custom." stringByAppendingString:safeID];
+        for (NSString *suffix in @[@"", @".refresh", @".dark", @".dark.refresh"])
+            lgRegisterDynamicRoute([base stringByAppendingString:suffix], params,
+                                   params.radiusRatio, [suffix containsString:@".dark"], descriptor);
+        for (int step = 0; step <= kDynamicRadiusSteps / 2; step++) {
+            NSString *radius = [base stringByAppendingFormat:@".r%d", step];
+            for (NSNumber *darkValue in @[@NO, @YES]) {
+                NSString *name = darkValue.boolValue
+                    ? [radius stringByAppendingString:@".dark"] : radius;
+                lgRegisterDynamicRoute(name, params,
+                                       (float)step / (float)kDynamicRadiusSteps,
+                                       darkValue.boolValue, descriptor);
+                lgRegisterDynamicRoute([name stringByAppendingString:@".refresh"], params,
+                                       (float)step / (float)kDynamicRadiusSteps,
+                                       darkValue.boolValue, descriptor);
+            }
+        }
+        rules++;
+    }
+    lglog("custom view filters ready: %d rules", rules);
+}
+
 // registering before filter table exists breaks system blur, this became a tweak btw check out https://github.com/winaviation-tweaks/Blurless
 static bool registerCustomFilter(void) {
     void **filterTableSlot = (void **)LGResolve_FilterTableSlot();
@@ -2030,6 +2147,7 @@ static bool registerCustomFilter(void) {
         registrationDescriptor = g_customCtx;
     }
 
+    g_registrationDescriptor = registrationDescriptor;
     lgStartPrefsObserver();
 
     g_hostParams[0].atom = atomId;
@@ -2096,6 +2214,7 @@ static bool registerCustomFilter(void) {
             }
         }
     }
+    lgRegisterCustomRuleAtomsFromPrefs(registrationDescriptor);
 
     g_filterRegistered = true;
     lglog("registerCustomFilter: done mode=%s descriptor=%p renderSlot=%d atom=0x%x hosts=%d",

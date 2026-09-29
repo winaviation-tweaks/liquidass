@@ -26,4 +26,5 @@ endif
 
 include $(THEOS)/makefiles/tweak.mk
 SUBPROJECTS += LiquidAssBackboardd LiquidAssRWB LiquidAssPrefs
+SUBPROJECTS += LiquidAssSettings
 include $(THEOS_MAKE_PATH)/aggregate.mk

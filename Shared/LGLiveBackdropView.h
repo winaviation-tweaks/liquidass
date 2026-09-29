@@ -15,11 +15,21 @@ id LGGlassPreferenceValue(NSString *key);
 void LGInvalidateGlassPreferenceCache(void);
 NSString *LGFilterTypeForHostPrefix(NSString *prefix);
 
+typedef NS_ENUM(NSInteger, LGGlassRimMode) {
+    LGGlassRimModeNone,
+    LGGlassRimModeBorder,
+    LGGlassRimModeGlass,
+};
+
+LGGlassRimMode LGGlassRimModeForFilterType(NSString *filterType);
+
 @interface LGLiveBackdropView : UIView
 
 @property (nonatomic, copy) NSString *lgFilterType;
 
 @property (nonatomic, copy) NSNumber *lgSpecularEnabledOverride;
+@property (nonatomic, copy) NSNumber *lgSpecularOpacityOverride;
+@property (nonatomic, copy) NSNumber *lgNativeBlurRadiusOverride;
 
 - (instancetype)initWithFrame:(CGRect)frame groupName:(NSString *)groupName;
 

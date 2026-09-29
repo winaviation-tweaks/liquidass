@@ -3,8 +3,6 @@
 #import "../Shared/LGGlassKit.h"
 #import <objc/runtime.h>
 
-#pragma mark - search pill
-
 static BOOL isAppLibrarySearchMaterial(UIView *material) {
     if (!hasAncestorOfClassName(material, @"SBHSearchTextField")) return NO;
     Class materialClass = NSClassFromString(@"MTMaterialView");
@@ -15,8 +13,6 @@ static BOOL isAppLibrarySearchMaterial(UIView *material) {
     }
     return YES;
 }
-
-#pragma mark - category pods
 
 static void injectAppLibraryPod(UIView *pod) {
     CGRect bounds = pod.bounds;

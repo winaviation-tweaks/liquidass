@@ -5,8 +5,6 @@
 #import "../Shared/LGSharedSupport.h"
 #import <objc/runtime.h>
 
-#pragma mark - taxonomy
-
 static CGFloat sCCSmallModuleRadius = 0.0;
 
 typedef NS_ENUM(NSUInteger, CCProfileBucket) {
@@ -151,8 +149,6 @@ static CGFloat ccGlassRadiusForMaterial(UIView *mat) {
     if (h > 100.0 && w < 100.0) return w * 0.5;
     return ccPillRadius(mat);
 }
-
-#pragma mark - fullscreen backdrop styling
 
 static void *kCCFullscreenBlurCapKey = &kCCFullscreenBlurCapKey;
 static void *kCCFullscreenDimViewKey = &kCCFullscreenDimViewKey;
@@ -403,8 +399,6 @@ static UIView *ccFullscreenDimView(UIView *backdropMaterial, BOOL create) {
     return dimView;
 }
 
-#pragma mark - fullscreen backdrop diagnostics
-
 static void ccApplyFullscreenBackdropStyleImpl(UIView *overlayRoot) {
     if (!overlayRoot) return;
     [ccOverlayRoots() addObject:overlayRoot];
@@ -607,8 +601,6 @@ static void ccScheduleFullscreenBackdropStyle(UIView *overlayRoot) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{ ccApplyFullscreenBackdropStyle(weakRoot); });
 }
-
-#pragma mark - round-only fills
 
 static void *kCCRoundOriginalRadiusKey = &kCCRoundOriginalRadiusKey;
 static void *kCCRoundOriginalCurveKey = &kCCRoundOriginalCurveKey;
@@ -831,8 +823,6 @@ static void ccRefreshContentContainerGlass(UIView *container) {
     ccRefreshContentContainerGlassImpl(container);
     ccProfileRecord(CCProfileGlassRefresh, started);
 }
-
-#pragma mark - hooks
 
 %hook CCUIContentModuleContainerView
 - (void)layoutSubviews { %orig; roundModuleContainer((UIView *)self); }

@@ -44,41 +44,26 @@
 }
 
 - (void)applyFilters {
-    CALayer *layer = self.layer;
-    Class backdropClass = NSClassFromString(@"CABackdropLayer");
-    if (!backdropClass || ![layer isKindOfClass:backdropClass]) return;
-
+    Class backdrop = NSClassFromString(@"CABackdropLayer");
+    if (!backdrop || ![self.layer isKindOfClass:backdrop]) return;
     @try {
         if (self.blurRadius <= 0.0) {
-            layer.filters = nil;
+            self.layer.filters = nil;
             return;
         }
-        [layer setValue:@NO forKey:@"layerUsesCoreImageFilters"];
-        [layer setValue:@(!self.capturesAppIcon) forKey:@"windowServerAware"];
-        if (self.capturesAppIcon) {
-            [layer setValue:[NSString stringWithFormat:@"dylv.liquidglass.blur.%p", self]
-                     forKey:@"groupName"];
-        }
-        [layer setValue:@(self.qualityScale) forKey:@"scale"];
-
-        NSArray *existing = layer.filters;
-        if (existing.count == 1) {
-            NSString *type = nil;
-            @try { type = [existing.firstObject valueForKey:@"type"]; } @catch (...) {}
-            if ([type isEqualToString:@"gaussianBlur"]) {
-                NSNumber *radius = nil;
-                @try { radius = [existing.firstObject valueForKey:@"inputRadius"]; } @catch (...) {}
-                if (radius && fabs(radius.doubleValue - self.blurRadius) < 0.01) return;
-            }
-        }
-
+        [self.layer setValue:@NO forKey:@"layerUsesCoreImageFilters"];
+        [self.layer setValue:@YES forKey:@"windowServerAware"];
+        if (![self.layer valueForKey:@"groupName"])
+            [self.layer setValue:NSUUID.UUID.UUIDString forKey:@"groupName"];
         Class filterClass = NSClassFromString(@"CAFilter");
-        if (!filterClass) return;
-        id filter = ((id (*)(Class, SEL, NSString *))objc_msgSend)(
-            filterClass, NSSelectorFromString(@"filterWithType:"), @"gaussianBlur");
+        SEL selector = NSSelectorFromString(@"filterWithName:");
+        id filter = filterClass && [filterClass respondsToSelector:selector]
+            ? ((id (*)(Class, SEL, NSString *))objc_msgSend)
+                (filterClass, selector, @"gaussianBlur") : nil;
         if (filter) {
             [filter setValue:@(self.blurRadius) forKey:@"inputRadius"];
-            layer.filters = @[filter];
+            [filter setValue:@YES forKey:@"inputNormalizeEdges"];
+            self.layer.filters = @[ filter ];
         }
     } @catch (__unused NSException *exception) {}
 }

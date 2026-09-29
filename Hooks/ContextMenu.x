@@ -10,7 +10,6 @@ static const CGFloat   kCtxCornerRadiusOffset = 5.0;
 static const CGFloat   kCtxRowInset      = 16.0;
 static const CGFloat   kCtxIconSize      = 20.0;
 static const CGFloat   kCtxIconSpacing   = 12.0;
-static const CGFloat   kCtxContentInset  = 8.0;
 static const CGFloat   kCtxRowHeight     = 40.0;
 static void *kCtxGlassKey         = &kCtxGlassKey;
 static void *kCtxGapOriginalBgKey = &kCtxGapOriginalBgKey;
@@ -187,20 +186,6 @@ static void setBackdropHiddenInEffectView(UIView *effectView) {
     }
 }
 
-static BOOL contextMenuNeedsLegacyInsetWorkaround(void) {
-    return NSProcessInfo.processInfo.operatingSystemVersion.majorVersion < 16;
-}
-
-static CGRect contextMenuVisualBounds(UIView *listView) {
-    CGRect bounds = listView.bounds;
-    UICollectionView *collection = (UICollectionView *)findDescendantMatching(listView, ^BOOL(UIView *view) {
-        return [view isKindOfClass:UICollectionView.class];
-    });
-    if (collection && collection.contentSize.height <= CGRectGetHeight(bounds) + 1.0)
-        bounds.size.height += kCtxContentInset * 2.0;
-    return bounds;
-}
-
 static NSUInteger ctxGlassCount(UIView *root) {
     NSUInteger count = [root isKindOfClass:LGLiveBackdropView.class] ? 1 : 0;
     for (UIView *subview in root.subviews) count += ctxGlassCount(subview);
@@ -233,7 +218,7 @@ static void injectGlassIntoContextEffectView(UIVisualEffectView *fx, int attempt
         objc_setAssociatedObject(container, kCtxGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (glass.superview != container) [container insertSubview:glass atIndex:0];
-    glass.frame                = contextMenuVisualBounds(container);
+    glass.frame                = container.bounds;
     glass.layer.cornerRadius   = contextMenuCornerRadius();
     glass.layer.cornerCurve    = kCACornerCurveContinuous;
     glass.layer.masksToBounds  = YES;
@@ -416,7 +401,7 @@ static LGCtxMenuGlowView *contextMenuGlowView(UIView *listView) {
         if (background && background.superview == listView) [listView insertSubview:glow aboveSubview:background];
         else [listView insertSubview:glow atIndex:0];
     }
-    glow.frame = contextMenuVisualBounds(listView);
+    glow.frame = listView.bounds;
     glow.layer.cornerRadius = contextMenuCornerRadius();
     return glow;
 }
@@ -574,8 +559,6 @@ static void ctxProbeMenuOpen(UIView *listView) {
     });
 }
 
-#pragma mark - hooks
-
 %group LGContextMenuHooks
 
 %hook UIVisualEffectView
@@ -659,30 +642,6 @@ static void ctxProbeMenuOpen(UIView *listView) {
 - (void)layoutSubviews {
     %orig;
     if (lgHostEnabled(@"ContextMenu")) {
-        UICollectionView *collection = (UICollectionView *)findDescendantMatching(
-            (UIView *)self, ^BOOL(UIView *view) {
-                return [view isKindOfClass:UICollectionView.class];
-        });
-        if (collection) {
-            CGRect frame = collection.frame;
-            BOOL scrolling = collection.contentSize.height > CGRectGetHeight(collection.superview.bounds) + 1.0;
-            frame.origin.x = kCtxContentInset;
-            frame.origin.y = kCtxContentInset;
-            frame.size.width = MAX(0.0, CGRectGetWidth(collection.superview.bounds) -
-                                         kCtxContentInset * 2.0);
-            if (scrolling) {
-                UIEdgeInsets adjusted = collection.adjustedContentInset;
-                frame.size.height = MAX(0.0, CGRectGetHeight(collection.superview.bounds) -
-                                             kCtxContentInset * 2.0 + adjusted.top + adjusted.bottom);
-            }
-            collection.frame = frame;
-            if (contextMenuNeedsLegacyInsetWorkaround()) {
-                for (UIView *view = collection.superview; view && view != (UIView *)self; view = view.superview) {
-                    ctxRememberVisualState(view);
-                    view.clipsToBounds = NO;
-                }
-            }
-        }
         styleContextMenuListSubviews((UIView *)self);
         contextMenuGlowView((UIView *)self);
         ctxScheduleLayoutProbe((UIView *)self);

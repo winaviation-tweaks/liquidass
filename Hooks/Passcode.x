@@ -26,8 +26,6 @@ static void *kPCBgOpaqueKey       = &kPCBgOpaqueKey;
 
 static BOOL sPasscodeVisible = NO;
 
-#pragma mark - fullscreen backdrop: remove the blur, add a subtle dark tint
-
 static BOOL isPasscodeBackgroundMaterial(UIView *mat) {
     return isExactClass(mat, @"MTMaterialView") &&
            isExactClass(mat.superview, @"CSPasscodeBackgroundView");
@@ -52,8 +50,6 @@ static void handlePasscodeBackgroundMaterial(UIView *mat) {
     lgSuppressStock(mat, @"Passcode", YES);
     lgTrackGlass(tint, @"Passcode", nil);
 }
-
-#pragma mark - button host discovery + glass
 
 static UIView *pcButtonHost(UIView *button) {
     UIView *best = nil; CGFloat bestScore = CGFLOAT_MAX;
@@ -257,8 +253,6 @@ static void setPasscodeButtonHighlighted(UIView *button, BOOL highlighted) {
     });
 }
 
-#pragma mark - suppress other lockscreen chrome while the passcode is up
-
 static BOOL isPasscodeSuppressibleRoot(UIView *v) {
     NSString *c = NSStringFromClass(v.class);
     return [c isEqualToString:@"CSQuickActionsButton"]
@@ -341,8 +335,6 @@ static void restorePasscodeForDisable(void) {
     for (UIWindow *window in UIApplication.sharedApplication.windows)
         restorePasscodeSubtree(window);
 }
-
-#pragma mark - hooks
 
 %hook MTMaterialView
 - (void)didMoveToWindow {

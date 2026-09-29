@@ -114,8 +114,6 @@ static void injectWidgetGlass(UIView *container) {
     lgTrackGlass(glass, @"Widgets", nil);
 }
 
-#pragma mark - hooks
-
 %hook MTMaterialView
 - (void)didMoveToWindow {
     %orig;

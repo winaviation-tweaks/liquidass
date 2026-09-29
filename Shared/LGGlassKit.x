@@ -3,8 +3,6 @@
 #import "LGHostRegistry.h"
 #import <objc/runtime.h>
 
-#pragma mark - class / ancestry helpers
-
 BOOL hasAncestorOfClassName(UIView *v, NSString *clsName) {
     Class cls = NSClassFromString(clsName);
     if (!cls) return NO;
@@ -22,8 +20,6 @@ BOOL ancestorNameContains(UIView *v, NSString *sub) {
 BOOL isExactClass(UIView *v, NSString *name) {
     return v && [NSStringFromClass(v.class) isEqualToString:name];
 }
-
-#pragma mark - per-host enable prefs
 
 BOOL LGProcessMatchesExclusionList(id list) {
     NSString *bundleID = NSBundle.mainBundle.bundleIdentifier.lowercaseString ?: @"";
@@ -55,7 +51,18 @@ BOOL lgHostEnabled(NSString *prefix) {
     id global = LGGlassPreferenceValue(@"Global.Enabled");
     if (![prefix isEqualToString:@"Global"] && [global isKindOfClass:[NSNumber class]] && ![global boolValue])
         return NO;
-    id v = LGGlassPreferenceValue([prefix stringByAppendingString:@".Enabled"]);
+    static NSDictionary<NSString *, NSString *> *controlKeys;
+    static dispatch_once_t controlKeysOnce;
+    dispatch_once(&controlKeysOnce, ^{
+        controlKeys = @{
+            @"PrefsSwitch":  @"GlobalControls.Switches.Enabled",
+            @"PrefsSlider":  @"GlobalControls.Sliders.Enabled",
+            @"PrefsSegment": @"GlobalControls.Segmented.Enabled",
+        };
+    });
+    NSString *enabledKey = controlKeys[prefix] ?:
+        [prefix stringByAppendingString:@".Enabled"];
+    id v = LGGlassPreferenceValue(enabledKey);
 
     if (!v) {
         static NSDictionary<NSString *, NSString *> *legacyPrefixes;
@@ -77,8 +84,6 @@ BOOL lgHostEnabled(NSString *prefix) {
     if ([prefix isEqualToString:@"AppIcons"]) return NO;
     return YES;
 }
-
-#pragma mark - uniform injection registry
 
 @interface LGGlassRec : NSObject
 @property (nonatomic, copy) NSString *prefix;
@@ -132,21 +137,22 @@ void lgSuppressStock(UIView *v, NSString *prefix, BOOL setHidden) {
     [sSuppressed setObject:prefix forKey:v];
 }
 
-#pragma mark - registered material lifecycle
-
 LGLiveBackdropView *LGCreateRegisteredGlass(CGRect frame,
                                              NSString *groupName,
                                              NSString *prefix) {
     if (!prefix.length) return nil;
+    if (!lgHostEnabled(prefix)) return nil;
     NSString *filterType = LGFilterTypeForHostPrefix(prefix);
     if (!filterType) {
         LGLog(@"lifecycle rejected unknown host prefix=%@", prefix);
         return nil;
     }
-    return [[LGLiveBackdropView alloc]
+    LGLiveBackdropView *glass = [[LGLiveBackdropView alloc]
         initWithFrame:frame
             groupName:groupName
            filterType:filterType];
+    if (glass) lgTrackGlass(glass, prefix, nil);
+    return glass;
 }
 
 LGLiveBackdropView *LGInstallRegisteredGlassInMaterial(UIView *material,
@@ -261,8 +267,6 @@ __attribute__((constructor)) static void lgGlassInitEnableObserver(void) {
         NULL, lgEnablePrefsReloadCallback, CFSTR("dylv.liquidassprefs/Reload"),
         NULL, CFNotificationSuspensionBehaviorCoalesce);
 }
-
-#pragma mark - shared material lifecycle
 
 %hook MTMaterialView
 

@@ -11,6 +11,7 @@
 #include <unistd.h>
 #import "../Shared/LGGlassKit.h"
 #import "../Shared/LGHostRegistry.h"
+#import "../Shared/LGFramework.h"
 #import "../Shared/LGLensRectState.h"
 #import "../Shared/LGLiveBackdropView.h"
 
@@ -987,10 +988,9 @@ static UIColor *LGClockPullTint(UITraitCollection *traits) {
     self.pullBlurView.backgroundColor = active
         ? LGClockPullTint(self.glassView.traitCollection) : UIColor.clearColor;
     if (active) {
-        @try {
-            [self.pullBlurView setValue:@(MAX(0.0, LG_prefFloat(@"Clock.Blur",
-                kLGHostRegistry[LGHostIdentifierClock].blur))) forKey:@"lgBlurRadius"];
-        } @catch (__unused NSException *exception) {}
+        ((LGAdjustableBlurView *)self.pullBlurView).blurRadius =
+            MAX(0.0, LG_prefFloat(@"Clock.Blur",
+                kLGHostRegistry[LGHostIdentifierClock].blur));
     }
     self.glassView.maskView = nil;
     self.pullBlurView.maskView = nil;
@@ -1226,7 +1226,10 @@ static UIColor *LGClockPullTint(UITraitCollection *traits) {
             }
             UIView *pullBlur = self.pullBlurView;
             if (!pullBlur) {
-                pullBlur = [[NSClassFromString(@"LGSettingsLowBlurView") alloc] initWithFrame:labelFrame];
+                pullBlur = [[LGAdjustableBlurView alloc]
+                    initWithFrame:labelFrame
+                       blurRadius:MAX(0.0, LG_prefFloat(@"Clock.Blur",
+                           kLGHostRegistry[LGHostIdentifierClock].blur))];
                 pullBlur.userInteractionEnabled = NO;
                 pullBlur.hidden = YES;
                 self.pullBlurView = pullBlur;
