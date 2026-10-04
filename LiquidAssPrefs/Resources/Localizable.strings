@@ -97,8 +97,8 @@
 "prefs.export_prefs.error" = "Could not build a shareable preferences export.";
 "prefs.reopen_settings.title" = "Reopen Settings";
 "prefs.reopen_settings.body" = "This change applies the next time Settings starts. Reopen Settings now?";
-"prefs.respring_bar.title" = "Respring Recommended";
-"prefs.respring_bar.subtitle" = "It is recommended to respring with the changes you made.";
+"prefs.respring_bar.title" = "Respring?";
+"prefs.respring_bar.subtitle" = "Wanna restart SpringBoard?";
 "prefs.info.title" = "Info";
 "prefs.jump_to.title" = "Jump To";
 "prefs.value_prompt.title" = "Set Value";

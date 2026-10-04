@@ -7,12 +7,14 @@ Nightly builds that contains the bleeding edge changes are available [here](http
 
 ## Localization
 
+```
 Usage: tools/localizations.rb COMMAND [PATH]
 
   validate                 see if stuff are correct
   clean                    remove unused english keys and translated keys
   sync                     add missing locale keys using english values
   export-template [PATH]   export active english strings to PATH, or stdout
+```
 
 ## donation
 i only accept crypto for now, wallet addreses:

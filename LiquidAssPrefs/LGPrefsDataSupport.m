@@ -846,7 +846,7 @@ static NSArray<NSDictionary *> *LGControlCenterFullscreenBackdropItems(BOOL incl
         @"key": @"ControlCenter.FullscreenBackdropDimColor",
         @"title": LGLocalized(@"prefs.control_center.fullscreen_backdrop_dim_color.title"),
         @"subtitle": LGLocalized(@"prefs.control_center.fullscreen_backdrop_dim_color.subtitle"),
-        @"default": @"#00000033"
+        @"default": @"#00000099"
     }, @"ControlCenter.Enabled", @YES)];
     return [items copy];
 }

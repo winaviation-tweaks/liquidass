@@ -173,7 +173,7 @@ static UIColor *ccColorFromRGBAHex(NSString *hex, NSString *fallback) {
     NSString *value = [[[source ?: @"" stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]
         stringByReplacingOccurrencesOfString:@"#" withString:@""] uppercaseString];
     if (value.length != 6 && value.length != 8) {
-        NSString *fallbackSource = fallback.length ? fallback : @"#00000033";
+        NSString *fallbackSource = fallback.length ? fallback : @"#00000099";
         value = [[[fallbackSource stringByReplacingOccurrencesOfString:@"#" withString:@""] uppercaseString] copy];
     }
     if (value.length != 6 && value.length != 8) return [UIColor colorWithWhite:0.0 alpha:0.20];
@@ -197,7 +197,7 @@ static UIColor *ccColorFromRGBAHex(NSString *hex, NSString *fallback) {
 }
 
 static UIColor *ccFullscreenDimColor(void) {
-    NSString *fallback = @"#00000033";
+    NSString *fallback = @"#00000099";
     return ccColorFromRGBAHex(LG_prefString(@"ControlCenter.FullscreenBackdropDimColor", fallback), fallback);
 }
 

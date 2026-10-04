@@ -1360,6 +1360,11 @@ static BOOL LGBarButtonContainsText(UIView *view) {
     while (views.count) {
         UIView *view = views.lastObject;
         [views removeLastObject];
+        if (self.iconOnly &&
+            [NSStringFromClass(view.class) isEqualToString:@"_UIModernBarButton"]) {
+            view.transform = transform;
+            continue;
+        }
         if ([view isKindOfClass:UILabel.class] || [view isKindOfClass:UIImageView.class])
             view.transform = transform;
         else
@@ -1449,25 +1454,52 @@ static BOOL LGBarButtonContainsText(UIView *view) {
 static CGRect LGSettingsBarButtonGlassFrame(UIView *button, CGRect content,
                                             BOOL iconOnly) {
     CGFloat height = 44.0;
-    if (iconOnly)
-        return CGRectMake(round(CGRectGetMidX(content) - height * 0.5),
-                          round(CGRectGetMidY(content) - height * 0.5),
-                          height, height);
-    CGFloat padding = 16.0;
-    BOOL onLeft = CGRectGetMidX([button convertRect:button.bounds toView:button.window]) <
-                  CGRectGetMidX(button.window.bounds);
-    UINavigationBar *bar = nil;
-    for (UIView *view = button.superview; view; view = view.superview)
-        if ([view isKindOfClass:UINavigationBar.class]) {
-            bar = (UINavigationBar *)view;
-            break;
+    CGRect bounds = button.bounds;
+    if (iconOnly) {
+        CGFloat originX = round(CGRectGetMidX(bounds) - height * 0.5);
+        if ([button.superview isKindOfClass:NSClassFromString(@"_UINavigationBarContentView")]) {
+            BOOL onLeft = CGRectGetMidX([button convertRect:bounds toView:button.window]) <
+                          CGRectGetMidX(button.window.bounds);
+            BOOL isLeading = button.effectiveUserInterfaceLayoutDirection ==
+                UIUserInterfaceLayoutDirectionRightToLeft ? !onLeft : onLeft;
+            if (isLeading) originX = 8.0;
+            else originX = CGRectGetWidth(bounds) - height - 8.0;
         }
-    CGRect margins = bar ? [bar convertRect:bar.layoutMarginsGuide.layoutFrame toView:button]
-                         : button.bounds;
-    CGFloat width = CGRectGetWidth(button.bounds) + padding;
-    CGFloat originX = onLeft ? CGRectGetMinX(margins) : CGRectGetMaxX(margins) - width;
+        return CGRectMake(originX,
+                          round(CGRectGetMidY(bounds) - height * 0.5),
+                          height, height);
+    }
+
+    CGFloat width = MAX(CGRectGetWidth(bounds) + 16.0,
+                        CGRectGetWidth(content) + 16.0);
+    CGFloat originX = round(CGRectGetMidX(content) - width * 0.5);
+    UIView *container = button.superview;
+    Class buttonClass = NSClassFromString(@"_UIButtonBarButton");
+    if (container && buttonClass) {
+        CGRect buttonFrame = [button convertRect:bounds toView:container];
+        CGFloat minimumOrigin = -CGFLOAT_MAX;
+        CGFloat maximumOrigin = CGFLOAT_MAX;
+        for (UIView *sibling in container.subviews) {
+            if (sibling == button || ![sibling isKindOfClass:buttonClass]) continue;
+            CGRect siblingFrame = [sibling convertRect:sibling.bounds toView:container];
+            LGSettingsBarButtonPhysicsView *siblingGlass =
+                objc_getAssociatedObject(sibling, kLGSettingsBarButtonGlassKey);
+            CGRect neighborFrame = siblingGlass
+                ? [sibling convertRect:siblingGlass.frame toView:container]
+                : siblingFrame;
+            if (CGRectGetMidX(siblingFrame) < CGRectGetMidX(buttonFrame)) {
+                minimumOrigin = MAX(minimumOrigin,
+                    CGRectGetMaxX(neighborFrame) + 4.0 - CGRectGetMinX(buttonFrame));
+            } else {
+                maximumOrigin = MIN(maximumOrigin,
+                    CGRectGetMinX(neighborFrame) - 4.0 - width - CGRectGetMinX(buttonFrame));
+            }
+        }
+        if (minimumOrigin <= maximumOrigin)
+            originX = MAX(minimumOrigin, MIN(originX, maximumOrigin));
+    }
     return CGRectMake(originX,
-                      (CGRectGetHeight(button.bounds) - height) * 0.5,
+                      round((CGRectGetHeight(bounds) - height) * 0.5),
                       width, height);
 }
 
@@ -1484,6 +1516,8 @@ static CGRect LGSettingsBarButtonContentFrame(UIView *button) {
     CGRect content = CGRectNull;
     for (UIView *view in button.subviews)
         if ([NSStringFromClass(view.class) isEqualToString:@"_UIModernBarButton"]) {
+            if (view.hidden || CGRectGetWidth(view.bounds) < 4.0 ||
+                CGRectGetHeight(view.bounds) < 4.0) continue;
             CGRect stableFrame = CGRectMake(view.center.x - CGRectGetWidth(view.bounds) * 0.5,
                                             view.center.y - CGRectGetHeight(view.bounds) * 0.5,
                                             CGRectGetWidth(view.bounds),
