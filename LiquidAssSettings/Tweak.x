@@ -25,7 +25,6 @@ static BOOL gLGSwitchControlsEnabled = NO;
 static BOOL gLGSliderControlsEnabled = NO;
 static BOOL gLGSegmentControlsEnabled = NO;
 static BOOL gLGControlsDiagnosticsEnabled = NO;
-
 static id LGPreferenceSpecifierProperty(id specifier, NSString *key) {
     SEL selector = NSSelectorFromString(@"propertyForKey:");
     if (!specifier || ![specifier respondsToSelector:selector]) return nil;

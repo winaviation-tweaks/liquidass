@@ -2,7 +2,6 @@
 
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
-#import <dlfcn.h>
 #import <fcntl.h>
 #import <unistd.h>
 #import <errno.h>
@@ -23,22 +22,6 @@
 
 extern int proc_listpids(uint32_t type, uint32_t typeinfo, void *buffer, int buffersize);
 extern int proc_name(int pid, void *buffer, uint32_t buffersize);
-
-typedef NS_OPTIONS(NSUInteger, SBSRelaunchActionOptions) {
-    SBSRelaunchActionOptionsNone                   = 0,
-    SBSRelaunchActionOptionsRestartRenderServer    = 1 << 0,
-    SBSRelaunchActionOptionsSnapshotTransition     = 1 << 1,
-    SBSRelaunchActionOptionsFadeToBlackTransition  = 1 << 2,
-};
-
-@interface SBSRelaunchAction : NSObject
-+ (instancetype)actionWithReason:(NSString *)reason options:(SBSRelaunchActionOptions)options targetURL:(NSURL *)targetURL;
-@end
-
-@interface FBSSystemService : NSObject
-+ (instancetype)sharedService;
-- (void)sendActions:(NSSet *)actions withResult:(id)result;
-@end
 
 static NSString * const kLGRespringNote = @"dylv.liquidassprefs/Respring";
 static NSString * const kLGSafeModeNote = @"dylv.liquidass/BackboarddSafeMode";
@@ -135,6 +118,8 @@ static NSString *LG_latestBackboardCrashPath(void) {
 static NSURL *LG_createDiagnosticsArchive(void) {
     NSMutableArray<NSDictionary *> *files = [NSMutableArray array];
     NSArray<NSString *> *logPaths = @[
+        @"/var/mobile/Library/Accessibility/lg-backboardd.log",
+        @"/var/mobile/Library/Accessibility/lg-springboard.log",
         @"/var/mobile/Library/Accessibility/liquidglass.log",
         @"/var/mobile/Library/Accessibility/liquidass-safemode.log"
     ];
@@ -220,6 +205,7 @@ static void LG_requestRespring(void) {
         "WidgetRenderer_Default",
         "WidgetRenderer_CarPlay",
         "backboardd",
+        "SpringBoard",
         NULL,
     };
 
@@ -233,7 +219,7 @@ static void LG_requestRespring(void) {
             int pidCount = bytesReturned / (int)sizeof(pid_t);
             for (int i = 0; i < pidCount; i++) {
                 pid_t pid = pids[i];
-                if (pid <= 0 || pid == getpid()) continue;
+                if (pid <= 0) continue;
 
                 char processName[PROC_PIDPATHINFO_MAXSIZE];
                 memset(processName, 0, sizeof(processName));
@@ -251,20 +237,6 @@ static void LG_requestRespring(void) {
         }
     }
 
-    dlopen("/System/Library/PrivateFrameworks/FrontBoardServices.framework/FrontBoardServices", RTLD_NOW);
-    dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_NOW);
-
-    Class actionClass  = objc_getClass("SBSRelaunchAction");
-    Class serviceClass = objc_getClass("FBSSystemService");
-    if (!actionClass || !serviceClass) return;
-
-    SBSRelaunchAction *restart =
-        [actionClass actionWithReason:@"LiquidAss"
-                              options:(SBSRelaunchActionOptionsRestartRenderServer |
-                                       SBSRelaunchActionOptionsFadeToBlackTransition)
-                            targetURL:nil];
-    if (!restart) return;
-    [[serviceClass sharedService] sendActions:[NSSet setWithObject:restart] withResult:nil];
 }
 
 static void LG_respringRequested(CFNotificationCenterRef center, void *observer,

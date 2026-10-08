@@ -8,12 +8,10 @@
 #import <notify.h>
 
 NSString * const kLGPrefsUIRefreshNotification = @"LGPrefsUIRefreshNotification";
-NSString * const kLGPrefsRespringChangedNotification = @"LGPrefsRespringChangedNotification";
-NSString * const kLGLastSurfaceKey = @"LGPrefsLastSurface";
+NSString * const kLGPrefsPendingChangedNotification = @"LGPrefsPendingChangedNotification";
+NSString * const kLGPrefsPendingDiscardedNotification = @"LGPrefsPendingDiscardedNotification";
 NSString * const kLGPrefsLanguageChangedNotification = @"LGPrefsLanguageChangedNotification";
 NSString * const kLGPrefsLanguageKey = @"LGPrefsLanguage";
-static NSString * const kLGNeedsRespringKey = @"LGPrefsNeedsRespring";
-static NSString * const kLGRespringBarDismissedKey = @"LGPrefsRespringBarDismissed";
 static dispatch_queue_t sLGPrefsWriteQueue;
 static NSString * const kLGDynamicDefaultPrefix = @"__dynamic_default.";
 static NSMutableDictionary<NSString *, id> *sLGPendingPreferences;
@@ -191,28 +189,6 @@ void LGSynchronizeSurfaceStateDefaults(void) {
     [LGPrefsUIStateDefaults() synchronize];
 }
 
-NSString *LGLastSurfaceIdentifier(void) {
-    return [LGPrefsUIStateDefaults() stringForKey:kLGLastSurfaceKey];
-}
-
-void LGSetLastSurfaceIdentifier(NSString *identifier) {
-    NSUserDefaults *defaults = LGPrefsUIStateDefaults();
-    if (identifier.length) {
-        [defaults setObject:identifier forKey:kLGLastSurfaceKey];
-    } else {
-        [defaults removeObjectForKey:kLGLastSurfaceKey];
-    }
-    LGSynchronizeSurfaceStateDefaults();
-}
-
-void LGClearLastSurfaceIdentifierIfMatching(NSString *identifier) {
-    if (!identifier.length) return;
-    NSString *current = LGLastSurfaceIdentifier();
-    if ([current isEqualToString:identifier]) {
-        LGSetLastSurfaceIdentifier(nil);
-    }
-}
-
 void LGObservePrefsNotifications(id target) {
     NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
     [center addObserver:target
@@ -220,8 +196,12 @@ void LGObservePrefsNotifications(id target) {
                    name:kLGPrefsUIRefreshNotification
                  object:nil];
     [center addObserver:target
-               selector:@selector(handleRespringStateChanged:)
-                   name:kLGPrefsRespringChangedNotification
+               selector:@selector(handlePendingPreferencesChanged:)
+                   name:kLGPrefsPendingChangedNotification
+                 object:nil];
+    [center addObserver:target
+               selector:@selector(handlePendingPreferencesDiscarded:)
+                   name:kLGPrefsPendingDiscardedNotification
                  object:nil];
 }
 
@@ -264,36 +244,72 @@ void LGSetCurrentPrefsLanguageCode(NSString *languageCode) {
     [[NSNotificationCenter defaultCenter] postNotificationName:kLGPrefsLanguageChangedNotification object:nil];
 }
 
-BOOL LGNeedsRespring(void) {
-    return [LGPrefsUIStateDefaults() boolForKey:kLGNeedsRespringKey];
+BOOL LGHasPendingPreferences(void) {
+    LGEnsurePendingPreferencesInitialized();
+    return sLGPendingPreferences.count > 0 || sLGPendingPreferenceRemovals.count > 0;
 }
 
-BOOL LGRespringBarDismissed(void) {
-    return [LGPrefsUIStateDefaults() boolForKey:kLGRespringBarDismissedKey];
-}
-
-void LGSetRespringBarDismissed(BOOL dismissed) {
-    NSUserDefaults *defaults = LGPrefsUIStateDefaults();
-    [defaults setBool:dismissed forKey:kLGRespringBarDismissedKey];
-    LGSynchronizeSurfaceStateDefaults();
-}
-
-void LGSetNeedsRespring(BOOL needsRespring) {
-    NSUserDefaults *defaults = LGPrefsUIStateDefaults();
-    [defaults setBool:needsRespring forKey:kLGNeedsRespringKey];
-    if (!needsRespring) {
-        [defaults setBool:NO forKey:kLGRespringBarDismissedKey];
-    }
-    LGSynchronizeSurfaceStateDefaults();
-    [[NSNotificationCenter defaultCenter] postNotificationName:kLGPrefsRespringChangedNotification object:nil];
+void LGDiscardPendingPreferences(void) {
+    [sLGPendingPreferences removeAllObjects];
+    [sLGPendingPreferenceRemovals removeAllObjects];
+    [[NSNotificationCenter defaultCenter] postNotificationName:kLGPrefsPendingChangedNotification object:nil];
+    [[NSNotificationCenter defaultCenter] postNotificationName:kLGPrefsPendingDiscardedNotification object:nil];
 }
 
 void LGForceSynchronizePreferences(void) {
+    LGForceSynchronizePreferencesWithCompletion(nil);
+}
+
+void LGForceSynchronizePreferencesWithCompletion(void (^completion)(void)) {
 
     LGEnsurePendingPreferencesInitialized();
 
     NSDictionary<NSString *, id> *pendingValues = [sLGPendingPreferences copy];
     NSSet<NSString *> *pendingRemovals = [sLGPendingPreferenceRemovals copy];
+    LGLog(@"[prefs-apply] begin values=%lu removals=%lu completion=%d",
+          (unsigned long)pendingValues.count,
+          (unsigned long)pendingRemovals.count,
+          completion != nil);
+    if (completion && pendingValues.count == 0 && pendingRemovals.count == 0) {
+        LGLog(@"[prefs-apply] nothing pending; completing immediately");
+        completion();
+        return;
+    }
+    __block int reloadToken = -1;
+    __block BOOL completed = NO;
+    __block BOOL finishQueued = NO;
+    CFTimeInterval started = CFAbsoluteTimeGetCurrent();
+    void (^finish)(NSString *) = ^(NSString *reason) {
+        if (completed || finishQueued) return;
+        finishQueued = YES;
+        NSTimeInterval elapsed = CFAbsoluteTimeGetCurrent() - started;
+        NSTimeInterval delay = MAX(0.0, 0.35 - elapsed);
+        LGLog(@"[prefs-apply] reload %@; finishing in %.3fs", reason, delay);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            if (completed) return;
+            completed = YES;
+            if (reloadToken >= 0) {
+                notify_cancel(reloadToken);
+                reloadToken = -1;
+            }
+            LGLog(@"[prefs-apply] ready after %.3fs", CFAbsoluteTimeGetCurrent() - started);
+            if (completion) completion();
+        });
+    };
+    if (completion) {
+        int status = notify_register_dispatch("dylv.liquidglass/ParametersReloaded",
+                                              &reloadToken,
+                                              dispatch_get_main_queue(), ^(__unused int token) {
+            finish(@"ack");
+        });
+        LGLog(@"[prefs-apply] waiting for ParametersReloaded token=%d status=%d",
+              reloadToken, status);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            finish(@"timeout");
+        });
+    }
     LGEnsurePreferencesWriteQueueInitialized();
     dispatch_sync(sLGPrefsWriteQueue, ^{
         [pendingValues enumerateKeysAndObjectsUsingBlock:^(NSString *key, id value, BOOL *stop) {
@@ -308,6 +324,11 @@ void LGForceSynchronizePreferences(void) {
                                      (__bridge CFStringRef)LGPrefsDomain);
         }
         BOOL wrote = CFPreferencesAppSynchronize((__bridge CFStringRef)LGPrefsDomain);
+        NSString *plistPath = jbroot(@"/var/mobile/Library/Preferences/dylv.liquidassprefs.plist");
+        NSMutableDictionary *diskDict = [NSMutableDictionary dictionaryWithContentsOfFile:plistPath] ?: [NSMutableDictionary dictionary];
+        [diskDict addEntriesFromDictionary:pendingValues];
+        [diskDict removeObjectsForKeys:pendingRemovals.allObjects];
+        [diskDict writeToFile:plistPath atomically:YES];
         LGLog(@"[prefs-apply] committed=%lu removed=%lu wrote=%d; posting Reload",
               (unsigned long)pendingValues.count,
               (unsigned long)pendingRemovals.count,
@@ -318,8 +339,7 @@ void LGForceSynchronizePreferences(void) {
     [sLGPendingPreferences removeAllObjects];
     [sLGPendingPreferenceRemovals removeAllObjects];
 
-    LGSetRespringBarDismissed(NO);
-    LGSetNeedsRespring(YES);
+    [[NSNotificationCenter defaultCenter] postNotificationName:kLGPrefsPendingChangedNotification object:nil];
 }
 
 NSNumber *LGReadPreference(NSString *key, NSNumber *fallback) {
@@ -367,11 +387,14 @@ static void LGMarkCustomViewPreferenceOverride(NSString *key) {
 
 void LGWritePreferenceObject(NSString *key, id value) {
     if (!key.length || !value) return;
+    BOOL hadPendingPreferences = LGHasPendingPreferences();
     LGEnsurePendingPreferencesInitialized();
     sLGPendingPreferences[key] = value;
     [sLGPendingPreferenceRemovals removeObject:key];
     LGMarkCustomViewPreferenceOverride(key);
     LGLog(@"[prefs-pending] staged %@=%@", key, value);
+    if (!hadPendingPreferences)
+        [[NSNotificationCenter defaultCenter] postNotificationName:kLGPrefsPendingChangedNotification object:nil];
 }
 
 void LGWritePreferenceAndMaybeRequireRespring(NSString *key, NSNumber *value) {
@@ -380,11 +403,14 @@ void LGWritePreferenceAndMaybeRequireRespring(NSString *key, NSNumber *value) {
 
 void LGRemovePreference(NSString *key) {
     if (!key.length) return;
+    BOOL hadPendingPreferences = LGHasPendingPreferences();
     LGEnsurePendingPreferencesInitialized();
     LGMarkCustomViewPreferenceOverride(key);
     [sLGPendingPreferences removeObjectForKey:key];
     [sLGPendingPreferenceRemovals addObject:key];
     LGLog(@"[prefs-pending] staged removal %@", key);
+    if (!hadPendingPreferences)
+        [[NSNotificationCenter defaultCenter] postNotificationName:kLGPrefsPendingChangedNotification object:nil];
 }
 
 NSDictionary *LGSwitchSetting(NSString *key, NSString *title, NSString *subtitle, BOOL fallback) {
@@ -1100,15 +1126,21 @@ NSArray<NSDictionary *> *LGMoreOptionsItems(void) {
         LGSectionSetting(LGLocalized(@"prefs.misc.options_section.title"),
                          LGLocalized(@"prefs.misc.options_section.subtitle"))]];
     [items addObject:@{
+        @"type": @"segmented",
+        @"key": @"Renderer.SpecularType",
+        @"title": LGLocalized(@"prefs.control.specular_type"),
+        @"default": @"ios26",
+        @"choices": @[
+            @{ @"value": @"ios26", @"title": LGLocalized(@"prefs.specular.ios26") },
+            @{ @"value": @"ios27", @"title": LGLocalized(@"prefs.specular.ios27") },
+        ],
+    }];
+    [items addObject:@{
         @"type": @"nav",
         @"title": LGLocalized(@"prefs.custom_views.title"),
         @"subtitle": LGLocalized(@"prefs.custom_views.subtitle"),
         @"surface_identifier": LGPrefsSurfaceCustomViews,
     }];
-    [items addObject:LGSliderSetting(@"Renderer.FresnelGlareStrength",
-                                     LGLocalized(@"prefs.control.fresnel_glare"),
-                                     LGLocalized(@"prefs.subtitle.fresnel_glare"),
-                                     0.5, 0.0, 1.0, 2)];
     [items addObject:LGSettingControlledByKey(
         LGSwitchSetting(@"SettingsControls.Enabled",
                         LGLocalized(@"prefs.misc.settings_controls.title"),
@@ -1116,19 +1148,22 @@ NSArray<NSDictionary *> *LGMoreOptionsItems(void) {
                         YES),
         @"Global.Enabled",
         @NO)];
-    [items addObject:LGSectionSetting(LGLocalized(@"prefs.section.motion_highlights.title"),
-                                      LGLocalized(@"prefs.section.motion_highlights.subtitle"))];
-    [items addObject:LGSwitchSetting(@"Specular.Motion.Enabled",
-                                     LGLocalized(@"prefs.control.motion_highlights"),
-                                     LGLocalized(@"prefs.subtitle.motion_highlights"),
-                                     NO)];
-    [items addObject:LGSliderSetting(@"Specular.Motion.Sensitivity",
-                                     LGLocalized(@"prefs.control.motion_highlights_sensitivity"),
-                                     LGLocalized(@"prefs.subtitle.motion_highlights_sensitivity"),
-                                     2.0,
-                                     0.0,
-                                     8.0,
-                                     2)];
+    NSString *specularType = LGReadPreferenceObject(@"Renderer.SpecularType", @"ios26");
+    if (![specularType isEqualToString:@"ios27"]) {
+        [items addObject:LGSectionSetting(LGLocalized(@"prefs.section.motion_highlights.title"),
+                                          LGLocalized(@"prefs.section.motion_highlights.subtitle"))];
+        [items addObject:LGSwitchSetting(@"Specular.Motion.Enabled",
+                                         LGLocalized(@"prefs.control.motion_highlights"),
+                                         LGLocalized(@"prefs.subtitle.motion_highlights"),
+                                         NO)];
+        [items addObject:LGSliderSetting(@"Specular.Motion.Sensitivity",
+                                         LGLocalized(@"prefs.control.motion_highlights_sensitivity"),
+                                         LGLocalized(@"prefs.subtitle.motion_highlights_sensitivity"),
+                                         2.0,
+                                         0.0,
+                                         8.0,
+                                         2)];
+    }
     [items addObject:LGSectionSetting(@"", @"")];
     [items addObject:LGSectionSetting(LGLocalized(@"prefs.misc.import_export_section.title"),
                                       LGLocalized(@"prefs.misc.import_export_section.subtitle"))];
@@ -1327,7 +1362,7 @@ NSString *LGExportPreferencesJSONString(void) {
 BOOL LGImportPreferencesJSONString(NSString *jsonString, NSError **error) {
     if (!jsonString.length) {
         if (error) {
-            *error = [NSError errorWithDomain:@"love.litten.liquidass.prefs"
+            *error = [NSError errorWithDomain:@"dylv.liquidass.prefs"
                                          code:1
                                      userInfo:@{NSLocalizedDescriptionKey: LGLocalized(@"prefs.import_prefs.error_empty")}];
         }
@@ -1337,7 +1372,7 @@ BOOL LGImportPreferencesJSONString(NSString *jsonString, NSError **error) {
     NSData *data = [jsonString dataUsingEncoding:NSUTF8StringEncoding];
     if (!data) {
         if (error) {
-            *error = [NSError errorWithDomain:@"love.litten.liquidass.prefs"
+            *error = [NSError errorWithDomain:@"dylv.liquidass.prefs"
                                          code:2
                                      userInfo:@{NSLocalizedDescriptionKey: LGLocalized(@"prefs.import_prefs.error_invalid")}];
         }
@@ -1347,7 +1382,7 @@ BOOL LGImportPreferencesJSONString(NSString *jsonString, NSError **error) {
     NSDictionary *payload = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
     if (![payload isKindOfClass:[NSDictionary class]]) {
         if (error) {
-            *error = [NSError errorWithDomain:@"love.litten.liquidass.prefs"
+            *error = [NSError errorWithDomain:@"dylv.liquidass.prefs"
                                          code:3
                                      userInfo:@{NSLocalizedDescriptionKey: LGLocalized(@"prefs.import_prefs.error_invalid")}];
         }
@@ -1361,7 +1396,7 @@ BOOL LGImportPreferencesJSONString(NSString *jsonString, NSError **error) {
         ![version isKindOfClass:[NSString class]] ||
         ![version isEqualToString:@"1"]) {
         if (error) {
-            *error = [NSError errorWithDomain:@"love.litten.liquidass.prefs"
+            *error = [NSError errorWithDomain:@"dylv.liquidass.prefs"
                                          code:6
                                      userInfo:@{NSLocalizedDescriptionKey: LGLocalized(@"prefs.import_prefs.error_invalid")}];
         }
@@ -1371,7 +1406,7 @@ BOOL LGImportPreferencesJSONString(NSString *jsonString, NSError **error) {
     NSDictionary *preferences = payload[@"preferences"];
     if (![preferences isKindOfClass:[NSDictionary class]]) {
         if (error) {
-            *error = [NSError errorWithDomain:@"love.litten.liquidass.prefs"
+            *error = [NSError errorWithDomain:@"dylv.liquidass.prefs"
                                          code:4
                                      userInfo:@{NSLocalizedDescriptionKey: LGLocalized(@"prefs.import_prefs.error_invalid")}];
         }
@@ -1402,7 +1437,7 @@ BOOL LGImportPreferencesJSONString(NSString *jsonString, NSError **error) {
 
     if (importedCount == 0) {
         if (error) {
-            *error = [NSError errorWithDomain:@"love.litten.liquidass.prefs"
+            *error = [NSError errorWithDomain:@"dylv.liquidass.prefs"
                                          code:5
                                      userInfo:@{NSLocalizedDescriptionKey: LGLocalized(@"prefs.import_prefs.error_empty")}];
         }

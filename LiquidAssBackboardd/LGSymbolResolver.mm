@@ -46,7 +46,7 @@ void *LGSymStripData(void *dataAddr) {
 #endif
 }
 
-#define LG_LOG_PATH "/var/mobile/Library/Accessibility/liquidglass.log"
+#define LG_LOG_PATH "/var/mobile/Library/Accessibility/lg-backboardd.log"
 static void rlog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 extern bool gLGBackboardDebugLogging;
 

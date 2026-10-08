@@ -4,8 +4,8 @@
 #import <UIKit/UIKit.h>
 
 FOUNDATION_EXPORT NSString * const kLGPrefsUIRefreshNotification;
-FOUNDATION_EXPORT NSString * const kLGPrefsRespringChangedNotification;
-FOUNDATION_EXPORT NSString * const kLGLastSurfaceKey;
+FOUNDATION_EXPORT NSString * const kLGPrefsPendingChangedNotification;
+FOUNDATION_EXPORT NSString * const kLGPrefsPendingDiscardedNotification;
 FOUNDATION_EXPORT NSString * const kLGPrefsLanguageChangedNotification;
 FOUNDATION_EXPORT NSString * const kLGPrefsLanguageKey;
 
@@ -20,16 +20,12 @@ void LGSetCurrentPrefsLanguageCode(NSString *languageCode);
 
 NSUserDefaults *LGPrefsUIStateDefaults(void);
 void LGSynchronizeSurfaceStateDefaults(void);
-NSString *LGLastSurfaceIdentifier(void);
-void LGSetLastSurfaceIdentifier(NSString *identifier);
-void LGClearLastSurfaceIdentifierIfMatching(NSString *identifier);
 void LGObservePrefsNotifications(id target);
 
-BOOL LGNeedsRespring(void);
-BOOL LGRespringBarDismissed(void);
-void LGSetRespringBarDismissed(BOOL dismissed);
-void LGSetNeedsRespring(BOOL needsRespring);
+BOOL LGHasPendingPreferences(void);
+void LGDiscardPendingPreferences(void);
 void LGForceSynchronizePreferences(void);
+void LGForceSynchronizePreferencesWithCompletion(void (^completion)(void));
 
 NSNumber *LGReadPreference(NSString *key, NSNumber *fallback);
 void LGWritePreference(NSString *key, NSNumber *value);

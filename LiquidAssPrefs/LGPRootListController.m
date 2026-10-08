@@ -13,7 +13,7 @@
 @property (nonatomic, strong) UIScrollView *lg_scrollView;
 @property (nonatomic, strong) UIStackView *lg_stackView;
 @property (nonatomic, strong) NSArray<UIButton *> *lg_menuButtons;
-@property (nonatomic, strong) UIView *lg_respringBar;
+@property (nonatomic, strong) UIView *lg_applyBar;
 @property (nonatomic, strong) UISwitch *lg_globalToggle;
 @property (nonatomic, strong) UIButton *lg_safeModeButton;
 @property (nonatomic, assign) CFTimeInterval lg_lastFloatingGlassScrollRefreshTime;
@@ -61,21 +61,21 @@
     self.title = LGPrefsAppName();
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
     if ([self respondsToSelector:@selector(table)] && self.table) self.table.hidden = YES;
-    self.navigationItem.rightBarButtonItem = LGMakeCircularMenuItem(self, @selector(handleApplyPressed),
+    self.navigationItem.rightBarButtonItem = LGMakeCircularMenuItem(self, @selector(handleRespringPressed),
                                                                       @selector(handleResetPressed),
                                                                       LGLocalized(@"prefs.button.reset"));
     LGRefreshCircularBackItem(self.navigationItem.rightBarButtonItem);
     [self applyNavigationBarStyle];
     LGInstallScrollableStack(self, 32.0, 14.0, &_lg_scrollView, &_lg_stackView);
     self.lg_scrollView.delegate = self;
-    LGInstallBottomRespringBar(self, &_lg_respringBar);
+    LGInstallBottomApplyBar(self, &_lg_applyBar);
     [self reloadRootLocalizedContent];
     LGObservePrefsNotifications(self);
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(handleLanguageChanged:)
                                                  name:kLGPrefsLanguageChangedNotification
                                                object:nil];
-    [self updateRespringBarAnimated:NO];
+    [self updateApplyBarAnimated:NO];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -88,22 +88,9 @@
     [self.lg_globalToggle setOn:[self isGlobalEnabled] animated:NO];
     [self updateMenuAvailability];
     [self updateSafeModeAvailability];
-    [self updateRespringBarAnimated:NO];
+    [self updateApplyBarAnimated:NO];
     LGRefreshCircularBackItem(self.navigationItem.rightBarButtonItem);
-    LGScheduleRespringBarGlassRefresh(self.lg_respringBar);
-    NSString *surface = LGLastSurfaceIdentifier();
-    if (self.navigationController.topViewController != self) return;
-    if (!surface.length) return;
-
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (self.navigationController.topViewController != self) return;
-        if ([surface isEqualToString:@"Surfaces"]) [self openSurfaces];
-        else if ([surface isEqualToString:@"Homescreen"]) [self openHomescreen];
-        else if ([surface isEqualToString:@"Lockscreen"]) [self openLockscreen];
-        else if ([surface isEqualToString:@"AppLibrary"]) [self openAppLibrary];
-        else if ([surface isEqualToString:@"MoreOptions"]) [self openMoreOptions];
-        else if ([surface isEqualToString:@"PrefsSettings"]) [self openPrefsSettings];
-    });
+    LGScheduleApplyBarGlassRefresh(self.lg_applyBar);
 }
 
 - (void)handleBackPressed {
@@ -153,56 +140,69 @@
     BOOL enabled = [self isGlobalEnabled];
     [self.lg_globalToggle setOn:enabled animated:YES];
     [self updateMenuAvailability];
-    [self updateRespringBarAnimated:YES];
+    [self updateApplyBarAnimated:YES];
 }
 
-- (void)handleRespringStateChanged:(NSNotification *)notification {
+- (void)handlePendingPreferencesChanged:(NSNotification *)notification {
     (void)notification;
-    [self updateRespringBarAnimated:YES];
+    [self updateApplyBarAnimated:YES];
+}
+
+- (void)handlePendingPreferencesDiscarded:(NSNotification *)notification {
+    (void)notification;
+    if (!self.isViewLoaded) return;
+    [self.lg_globalToggle setOn:[self isGlobalEnabled] animated:YES];
+    [self updateMenuAvailability];
 }
 
 - (void)handleLanguageChanged:(NSNotification *)notification {
     (void)notification;
     if (!self.isViewLoaded) return;
     [self reloadRootLocalizedContent];
-    [self updateRespringBarAnimated:NO];
+    [self updateApplyBarAnimated:NO];
 }
 
-- (void)updateRespringBarAnimated:(BOOL)animated {
-    BOOL shouldShow = LGNeedsRespring() && !LGRespringBarDismissed();
-    if (!self.lg_respringBar) return;
-    LGRefreshRespringBarGlass(self.lg_respringBar);
-    if (shouldShow == !self.lg_respringBar.hidden) {
+- (void)updateApplyBarAnimated:(BOOL)animated {
+    BOOL shouldShow = LGHasPendingPreferences();
+    if (!self.lg_applyBar) return;
+    LGRefreshApplyBarGlass(self.lg_applyBar);
+    if (shouldShow && LGApplyBarIsSaving(self.lg_applyBar))
+        LGApplyBarShowEditing(self.lg_applyBar);
+    if (!shouldShow && LGApplyBarIsSaving(self.lg_applyBar)) {
+        LGScheduleApplyBarGlassRefresh(self.lg_applyBar);
+        return;
+    }
+    if (shouldShow == !self.lg_applyBar.hidden) {
         [self.view layoutIfNeeded];
         if (shouldShow) {
-            LGScheduleRespringBarGlassRefresh(self.lg_respringBar);
+            LGScheduleApplyBarGlassRefresh(self.lg_applyBar);
         }
         return;
     }
     if (shouldShow) {
-        self.lg_respringBar.hidden = NO;
-        LGRefreshRespringBarGlass(self.lg_respringBar);
+        self.lg_applyBar.hidden = NO;
+        LGRefreshApplyBarGlass(self.lg_applyBar);
         if (animated) {
             [UIView animateWithDuration:0.22 animations:^{
-                self.lg_respringBar.alpha = 1.0;
-                self.lg_respringBar.transform = CGAffineTransformIdentity;
+                self.lg_applyBar.alpha = 1.0;
+                self.lg_applyBar.transform = CGAffineTransformIdentity;
             } completion:^(__unused BOOL finished) {
-                LGRefreshRespringBarGlass(self.lg_respringBar);
+                LGRefreshApplyBarGlass(self.lg_applyBar);
             }];
         } else {
-            self.lg_respringBar.alpha = 1.0;
-            self.lg_respringBar.transform = CGAffineTransformIdentity;
-            LGRefreshRespringBarGlass(self.lg_respringBar);
+            self.lg_applyBar.alpha = 1.0;
+            self.lg_applyBar.transform = CGAffineTransformIdentity;
+            LGRefreshApplyBarGlass(self.lg_applyBar);
         }
-        LGScheduleRespringBarGlassRefresh(self.lg_respringBar);
+        LGScheduleApplyBarGlassRefresh(self.lg_applyBar);
     } else {
         void (^hideBlock)(void) = ^{
-            self.lg_respringBar.alpha = 0.0;
-            self.lg_respringBar.transform = CGAffineTransformMakeTranslation(0.0, 10.0);
+            self.lg_applyBar.alpha = 0.0;
+            self.lg_applyBar.transform = CGAffineTransformMakeTranslation(0.0, 10.0);
         };
         void (^completion)(BOOL) = ^(BOOL finished) {
             (void)finished;
-            self.lg_respringBar.hidden = YES;
+            self.lg_applyBar.hidden = YES;
         };
         if (animated) {
             [UIView animateWithDuration:0.18 animations:hideBlock completion:completion];
@@ -219,20 +219,20 @@
     if (now - self.lg_lastFloatingGlassScrollRefreshTime < (1.0 / 30.0)) return;
     self.lg_lastFloatingGlassScrollRefreshTime = now;
     LGRefreshCircularBackItem(self.navigationItem.rightBarButtonItem);
-    LGRefreshRespringBarGlass(self.lg_respringBar);
+    LGRefreshApplyBarGlass(self.lg_applyBar);
 }
 
 - (void)scrollViewDidEndDragging:(UIScrollView *)scrollView willDecelerate:(BOOL)decelerate {
     if (scrollView == self.lg_scrollView && !decelerate) {
         LGRefreshCircularBackItem(self.navigationItem.rightBarButtonItem);
-        LGRefreshRespringBarGlass(self.lg_respringBar);
+        LGRefreshApplyBarGlass(self.lg_applyBar);
     }
 }
 
 - (void)scrollViewDidEndDecelerating:(UIScrollView *)scrollView {
     if (scrollView == self.lg_scrollView) {
         LGRefreshCircularBackItem(self.navigationItem.rightBarButtonItem);
-        LGRefreshRespringBarGlass(self.lg_respringBar);
+        LGRefreshApplyBarGlass(self.lg_applyBar);
     }
 }
 
@@ -266,7 +266,7 @@
         UISwitch *sender = (UISwitch *)action.sender;
         LGWritePreferenceAndMaybeRequireRespring(@"Global.Enabled", @(sender.isOn));
         [self updateMenuAvailability];
-        [self updateRespringBarAnimated:YES];
+        [self updateApplyBarAnimated:YES];
     }] forControlEvents:UIControlEventValueChanged];
 
     UIView *headerRow = [[UIView alloc] initWithFrame:CGRectZero];
@@ -536,12 +536,19 @@
 }
 
 - (void)handleApplyPressed {
-    LGForceSynchronizePreferences();
+    LGLog(@"[prefs-apply-ui] root Yes tapped");
+    LGApplyBarBeginSaving(self.lg_applyBar);
+    __weak typeof(self) weakSelf = self;
+    LGForceSynchronizePreferencesWithCompletion(^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf || !LGApplyBarIsSaving(strongSelf.lg_applyBar)) return;
+        LGApplyBarFinishSaving(strongSelf.lg_applyBar);
+        [strongSelf updateApplyBarAnimated:YES];
+    });
 }
 
 - (void)handleRespringPressed {
-    LGSetRespringBarDismissed(YES);
-    [self updateRespringBarAnimated:YES];
+    LGLog(@"[prefs-respring] menu activated");
     LGPresentRespringConfirmation(self);
 }
 
@@ -559,9 +566,8 @@
     [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
 }
 
-- (void)handleLaterPressed {
-    LGSetRespringBarDismissed(YES);
-    [self updateRespringBarAnimated:YES];
+- (void)handleDiscardPressed {
+    LGDiscardPendingPreferences();
 }
 
 - (void)dealloc {

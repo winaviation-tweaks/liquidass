@@ -133,7 +133,8 @@ static void LGCustomRemove(UIView *view) {
 
 static void LGCustomApply(UIView *view) {
     LGLiveBackdropView *glass = objc_getAssociatedObject(view, kLGCustomGlassKey);
-    NSDictionary *rule = view.window && !CGRectIsEmpty(view.bounds)
+    NSDictionary *rule = view.window && !CGRectIsEmpty(view.bounds) &&
+                         ![view.superview isKindOfClass:UIVisualEffectView.class]
         ? LGCustomMatchingRule(view) : nil;
     if (!rule) {
         if (glass) LGCustomRemove(view);

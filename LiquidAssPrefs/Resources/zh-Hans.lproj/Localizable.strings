@@ -9,7 +9,6 @@
 "prefs.control.refractive_index" = "折射率";
 "prefs.control.refraction" = "折射";
 "prefs.control.chromatic_dispersion" = "色散";
-"prefs.control.dispersion_strength" = "色散强度";
 "prefs.control.specular" = "镜面高光";
 "prefs.control.quality" = "质量";
 "prefs.control.variable_font" = "iOS 26 时钟";
@@ -34,7 +33,6 @@
 "prefs.subtitle.refractive_index" = "玻璃效果的光学密度。";
 "prefs.subtitle.refraction" = "透过玻璃看到的背景弯曲程度。";
 "prefs.subtitle.chromatic_dispersion" = "将折射光在此表面上分离为微妙的红、绿、蓝效果。";
-"prefs.subtitle.dispersion_strength" = "应用于此表面的 RGB 分离量。";
 "prefs.subtitle.specular" = "在此玻璃表面上显示自适应边缘高光。";
 "prefs.subtitle.quality" = "玻璃视图的纹理缩减。数值越低性能越好，但会降低视觉质量。";
 "prefs.subtitle.motion_highlights" = "通过设备指南针旋转玻璃边缘。";
@@ -90,8 +88,6 @@
 "prefs.export_prefs.error" = "无法生成可共享的偏好设置导出文件。";
 "prefs.reopen_settings.title" = "重新打开设置";
 "prefs.reopen_settings.body" = "此更改将在下次打开“设置”时生效。现在重新打开“设置”吗？";
-"prefs.respring_bar.title" = "建议注销";
-"prefs.respring_bar.subtitle" = "建议在完成更改后注销。";
 "prefs.info.title" = "信息";
 "prefs.jump_to.title" = "跳转到";
 "prefs.value_prompt.title" = "设定数值";
@@ -142,8 +138,6 @@
 "prefs.misc.prefs_settings.subtitle" = "语言、版本详情、捐赠等。";
 "prefs.misc.options_section.title" = "额外选项";
 "prefs.misc.options_section.subtitle" = "实验性功能及其他选项。";
-"prefs.control.fresnel_glare" = "菲涅尔眩光";
-"prefs.subtitle.fresnel_glare" = "控制玻璃着色器添加的边缘眩光。";
 "prefs.misc.rwb_third_party.title" = "RWB 白名单";
 "prefs.misc.rwb_third_party.subtitle" = "输入小组件的 bundle ID 以加入 RWB 白名单。";
 "prefs.misc.rwb_third_party.editor_body" = "每行输入一个 bundle ID。";
@@ -166,8 +160,6 @@
 "prefs.global_controls.exclusions.subtitle" = "在匹配的 bundle ID 或可执行文件名中跳过自定义控件。";
 "prefs.tab_bar.exclusions.title" = "排除列表";
 "prefs.tab_bar.exclusions.subtitle" = "在匹配的 bundle ID 或可执行文件名中跳过标签栏。";
-"prefs.global_controls.section.title" = "自定义控件";
-"prefs.global_controls.section.subtitle" = "选择要在各应用中替换的系统控件。";
 "prefs.global_controls.switches.title" = "开关";
 "prefs.global_controls.switches.subtitle" = "用液态开关替换标准开关。";
 "prefs.global_controls.sliders.title" = "滑块";
@@ -199,3 +191,50 @@
 /* TODO: Translate synced English fallback strings. */
 "prefs.control.clock_fps_limit" = "FPS Limit";
 "prefs.subtitle.clock_fps_limit" = "Limits clock animation updates.";
+
+/* TODO: Translate synced English fallback strings. */
+"prefs.control.specular_type" = "Specular Type";
+"prefs.specular.ios26" = "iOS 26";
+"prefs.specular.ios27" = "iOS 27";
+"prefs.specular.none" = "None";
+"prefs.specular.border" = "Border";
+"prefs.specular.glass" = "Glass";
+"prefs.control.scale_budget" = "Scale Budget";
+"prefs.control.force_custom_scale" = "Force Custom Scale";
+"prefs.subtitle.scale_budget" = "Pixel-area budget used to choose adaptive glass scale.";
+"prefs.subtitle.force_custom_scale" = "Override adaptive scaling for this surface.";
+"prefs.apply_bar.title" = "Save changes?";
+"prefs.apply_bar.subtitle" = "Tap No to undo all changes.";
+"prefs.apply_bar.saving" = "Saving changes...";
+"prefs.button.yes" = "Yes";
+"prefs.button.no" = "No";
+"prefs.surface.navigation_bar.title" = "Navigation Bar";
+"prefs.navigation_bar.exclusions.title" = "Excluded Apps";
+"prefs.navigation_bar.exclusions.subtitle" = "Choose apps that should keep their stock navigation bar.";
+"prefs.navigation_bar.top_fade.section" = "Top Fade";
+"prefs.navigation_bar.top_fade.title" = "Enabled";
+"prefs.navigation_bar.top_fade.subtitle" = "Adds a fading glass blur behind the navigation bar.";
+"prefs.navigation_bar.text_buttons.section" = "Text Buttons";
+"prefs.navigation_bar.text_buttons.subtitle" = "Customize the glass behind navigation bar buttons.";
+"prefs.custom_views.title" = "Custom Views";
+"prefs.custom_views.subtitle" = "Inject glass into views matched by class hierarchy rules.";
+"prefs.custom_views.general.title" = "General";
+"prefs.custom_views.general.subtitle" = "Global controls for custom view injection.";
+"prefs.custom_views.add_rule.title" = "Add Rule";
+"prefs.custom_views.add_rule.subtitle" = "Create a new custom view injection rule.";
+"prefs.custom_views.rule_empty.subtitle" = "No target class set.";
+"prefs.custom_views.rule_name.title" = "Name";
+"prefs.custom_views.rule_name.subtitle" = "Optional label shown in the rule list.";
+"prefs.custom_views.rule_name.placeholder" = "Volume Slider";
+"prefs.custom_views.rule_format" = "Rule %ld";
+"prefs.custom_views.enabled.subtitle" = "Enable custom view matching.";
+"prefs.custom_views.rule_enabled.subtitle" = "Enable this match rule.";
+"prefs.custom_views.class_filters.title" = "Class Filters";
+"prefs.custom_views.class_filters.subtitle" = "Target a view, then filter by its view or view controller hierarchy.";
+"prefs.custom_views.clear_background.title" = "Suppress Target";
+"prefs.custom_views.clear_background.subtitle" = "Hide the matched view and replace it with glass.";
+"prefs.custom_views.appearance.title" = "Appearance";
+"prefs.custom_views.appearance.subtitle" = "Glass parameters for this rule.";
+"prefs.custom_views.delete_rule.title" = "Delete Rule";
+"prefs.custom_views.delete_rule.subtitle" = "Remove this custom view rule.";
+"prefs.custom_views.delete_rule.confirm" = "Delete this custom view rule and all of its settings?";

@@ -68,6 +68,8 @@ static BOOL LGNeedsGaussianIdentityFallback(void) {
 
 static CFStringRef const kLGParametersReloadedNotification =
     CFSTR("dylv.liquidglass/ParametersReloaded");
+static CFStringRef const kLGSpecularTypeChangedNotification =
+    CFSTR("dylv.liquidglass/SpecularTypeChanged");
 static NSHashTable<LGLiveBackdropView *> *sLGAllGlasses;
 static BOOL sLGFilterRefreshSetup;
 LGGlassRimMode LGGlassRimModeForFilterType(NSString *type) {
@@ -93,7 +95,16 @@ LGGlassRimMode LGGlassRimModeForFilterType(NSString *type) {
         if ([mode isEqualToString:@"glass"]) return LGGlassRimModeGlass;
     }
 
+    id legacyMode = LGGlassPreferenceValue([prefix stringByAppendingString:@".Specular.Mode"]);
+    if ([legacyMode isKindOfClass:NSString.class]) {
+        if ([legacyMode isEqualToString:@"none"]) return LGGlassRimModeNone;
+        if ([legacyMode isEqualToString:@"border"]) return LGGlassRimModeBorder;
+        if ([legacyMode isEqualToString:@"glass"]) return LGGlassRimModeGlass;
+    }
+
     id legacy = LGGlassPreferenceValue(legacyKey);
+    if (![legacy respondsToSelector:@selector(boolValue)])
+        legacy = LGGlassPreferenceValue([prefix stringByAppendingString:@".Specular.Enabled"]);
     if ([legacy isKindOfClass:NSNumber.class] && ![legacy boolValue]) {
         return LGGlassRimModeNone;
     }
@@ -105,6 +116,10 @@ static BOOL LGUsesExternalBorderForFilterType(NSString *type) {
     enum LGHostIdentifier identifier = LGHostIdentifierForFilterType(type.UTF8String);
     return identifier == LGHostIdentifierKeyboard ||
            identifier == LGHostIdentifierCoverSheet;
+}
+
+static BOOL LGUsesIOS27Specular(void) {
+    return [LGGlassPreferenceValue(@"Renderer.SpecularType") isEqual:@"ios27"];
 }
 
 static NSHashTable<LGLiveBackdropView *> *sLGMotionGlasses;
@@ -126,6 +141,13 @@ static void LGApplyMotionHighlightAngle(void);
 static void LGRefreshMotionHighlights(void);
 static void LGEnsureFilterRefreshObserver(void);
 
+@interface LGLiveBackdropView ()
+- (void)updateSpecular;
+- (void)applySpecularAngle:(CGFloat)angle;
+- (void)invalidateSpecularCache;
+- (void)reapplyFilterForParameterReload;
+@end
+
 @interface LGMotionDisplayLinkTarget : NSObject
 - (void)tick:(CADisplayLink *)displayLink;
 @end
@@ -139,7 +161,8 @@ static void LGReloadMotionHighlightPreferences(void) {
     id sensitivity = LGGlassPreferenceValue(@"Specular.Motion.Sensitivity");
     BOOL previousEnabled = sLGMotionEnabled;
     CGFloat previousSensitivity = sLGMotionSensitivity;
-    sLGMotionEnabled = [enabled respondsToSelector:@selector(boolValue)] ? [enabled boolValue] : NO;
+    sLGMotionEnabled = !LGUsesIOS27Specular() &&
+        ([enabled respondsToSelector:@selector(boolValue)] ? [enabled boolValue] : NO);
     CGFloat value = [sensitivity respondsToSelector:@selector(doubleValue)] ? [sensitivity doubleValue] : 2.0;
     sLGMotionSensitivity = MAX(0.0, MIN(8.0, value));
     if (sLGMotionLoggedSensitivity < 0.0 || previousEnabled != sLGMotionEnabled ||
@@ -156,6 +179,10 @@ static void LGMotionPreferencesDidChange(CFNotificationCenterRef center, void *o
         LGInvalidateGlassPreferenceCache();
         LGReloadMotionHighlightPreferences();
         LGRefreshMotionHighlights();
+        for (LGLiveBackdropView *glass in sLGMotionGlasses.allObjects) {
+            [glass invalidateSpecularCache];
+            [glass reapplyFilterForParameterReload];
+        }
     });
 }
 
@@ -230,12 +257,6 @@ static CGFloat LGScaleForSize(CGSize s) {
     return fmin(kLGScaleMax, fmax(kLGScaleMin, scale));
 }
 
-@interface LGLiveBackdropView ()
-- (void)updateSpecular;
-- (void)applySpecularAngle:(CGFloat)angle;
-- (void)reapplyFilterForParameterReload;
-@end
-
 static void LGParametersReloaded(CFNotificationCenterRef center, void *observer,
                                  CFStringRef name, const void *object,
                                  CFDictionaryRef userInfo) {
@@ -256,6 +277,19 @@ static void LGParametersReloaded(CFNotificationCenterRef center, void *observer,
     });
 }
 
+static void LGSpecularTypeChanged(CFNotificationCenterRef center, void *observer,
+                                  CFStringRef name, const void *object,
+                                  CFDictionaryRef userInfo) {
+    (void)center; (void)observer; (void)name; (void)object; (void)userInfo;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        LGInvalidateGlassPreferenceCache();
+        LGReloadMotionHighlightPreferences();
+        LGRefreshMotionHighlights();
+        for (LGLiveBackdropView *glass in sLGAllGlasses.allObjects)
+            [glass updateSpecular];
+    });
+}
+
 static void LGEnsureFilterRefreshObserver(void) {
     if (!sLGAllGlasses) sLGAllGlasses = [NSHashTable weakObjectsHashTable];
     if (sLGFilterRefreshSetup) return;
@@ -263,6 +297,10 @@ static void LGEnsureFilterRefreshObserver(void) {
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
                                     LGParametersReloaded,
                                     kLGParametersReloadedNotification, NULL,
+                                    CFNotificationSuspensionBehaviorDeliverImmediately);
+    CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
+                                    LGSpecularTypeChanged,
+                                    kLGSpecularTypeChangedNotification, NULL,
                                     CFNotificationSuspensionBehaviorDeliverImmediately);
 }
 
@@ -311,7 +349,7 @@ static void LGRefreshMotionHighlights(void) {
         [sLGMotionDisplayLink invalidate];
         sLGMotionDisplayLink = nil;
         sLGMotionRunning = NO;
-        sLGSpecularAngle = -M_PI_4;
+        sLGSpecularAngle = LGUsesIOS27Specular() ? -M_PI_2 : -M_PI_4;
         sLGTargetSpecularAngle = sLGSpecularAngle;
         sLGLastAppliedSpecularAngle = -100.0;
         LGApplyMotionHighlightAngle();
@@ -376,9 +414,17 @@ static void LGEnsureMotionHighlights(void) {
 }
 
 static const CGFloat kLGGlassEdgeWidth = 1.0;
+static const CGFloat kLGIOS27EdgeWidth = 0.604;
+static const CGFloat kLGIOS27SpecularWidth = 0.575;
+static const CGFloat kLGIOS27SpecularInset = 0.90;
+static const CGFloat kLGIOS27FresnelGlowWidth = 7.5;
 
 @implementation LGLiveBackdropView {
     NSString        *_lgGroupName;
+    CAGradientLayer *_darkEdgeLayer;
+    CAShapeLayer    *_darkEdgeMask;
+    CAGradientLayer *_fresnelGlareLayer;
+    CAGradientLayer *_fresnelGlareMask;
     CAGradientLayer *_specularLayer;
     CAShapeLayer    *_specularMask;
     CAShapeLayer    *_edge;
@@ -392,6 +438,7 @@ static const CGFloat kLGGlassEdgeWidth = 1.0;
     BOOL             _parameterRefreshVariant;
     NSInteger        _lastRadiusStep;
     CGFloat          _appliedSpecularOpacity;
+    BOOL              _specularModelIOS27;
 }
 
 - (NSString *)lgEffectiveFilterType {
@@ -572,6 +619,11 @@ static const CGFloat kLGGlassEdgeWidth = 1.0;
     [self updateSpecular];
 }
 
+- (void)invalidateSpecularCache {
+    _appliedSpecularOpacity = -1.0;
+    [self updateSpecular];
+}
+
 - (void)updateSpecular {
     if (CGRectIsEmpty(self.bounds)) return;
 
@@ -579,7 +631,31 @@ static const CGFloat kLGGlassEdgeWidth = 1.0;
     CGRect shapeRect = hasShape ? _lgShapeRect : self.bounds;
     CGFloat shapeRadius = hasShape ? _lgShapeCornerRadius
                                    : self.layer.cornerRadius;
-
+    BOOL ios27 = LGUsesIOS27Specular();
+    if (ios27 != _specularModelIOS27) {
+        _specularModelIOS27 = ios27;
+        _appliedSpecularOpacity = -1.0;
+        if (ios27) {
+            sLGSpecularAngle = -M_PI_2;
+            sLGTargetSpecularAngle = sLGSpecularAngle;
+            sLGLastTargetSpecularAngle = sLGSpecularAngle;
+        } else {
+            sLGSpecularAngle = -M_PI_4;
+            sLGTargetSpecularAngle = sLGSpecularAngle;
+            sLGLastTargetSpecularAngle = sLGSpecularAngle;
+        }
+    }
+    if (ios27) {
+        if (shapeRadius <= 0.0 && self.superview)
+            shapeRadius = self.superview.layer.cornerRadius;
+        CGFloat maxRadius = MIN(CGRectGetWidth(shapeRect), CGRectGetHeight(shapeRect)) * 0.5;
+        shapeRadius = MIN(shapeRadius, maxRadius);
+        BOOL circle = shapeRadius >= maxRadius - 1.5 && maxRadius > 0.0;
+        NSString *curve = circle ? kCACornerCurveCircular :
+            (self.layer.cornerCurve ?: kCACornerCurveContinuous);
+        if (![self.layer.cornerCurve isEqualToString:curve])
+            self.layer.cornerCurve = curve;
+    }
     NSNumber *override = self.lgSpecularEnabledOverride;
     LGGlassRimMode mode = override
         ? (override.boolValue ? LGGlassRimModeGlass : LGGlassRimModeNone)
@@ -588,7 +664,9 @@ static const CGFloat kLGGlassEdgeWidth = 1.0;
     if (host == &kLGHostRegistry[LGHostIdentifierClock]) return;
 
     if (_specularLayer) _specularLayer.hidden = mode != LGGlassRimModeGlass;
-    if (_edge) _edge.hidden = mode == LGGlassRimModeNone ||
+    if (_darkEdgeLayer) _darkEdgeLayer.hidden = !ios27 || mode != LGGlassRimModeGlass;
+    if (_fresnelGlareLayer) _fresnelGlareLayer.hidden = !ios27 || mode != LGGlassRimModeGlass;
+    if (_edge) _edge.hidden = ios27 || mode == LGGlassRimModeNone ||
         (mode == LGGlassRimModeBorder && LGUsesExternalBorderForFilterType(_lgFilterType));
     if (mode == LGGlassRimModeNone ||
         (mode == LGGlassRimModeBorder && LGUsesExternalBorderForFilterType(_lgFilterType))) {
@@ -619,7 +697,7 @@ static const CGFloat kLGGlassEdgeWidth = 1.0;
     }
 
     CGFloat maxAlpha = self.lgSpecularOpacityOverride
-        ? self.lgSpecularOpacityOverride.doubleValue : 0.35;
+        ? self.lgSpecularOpacityOverride.doubleValue : (ios27 ? 0.85 : 0.35);
     if (!self.lgSpecularOpacityOverride && host) {
         NSString *prefix = [NSString stringWithUTF8String:host->preferencePrefix];
         id value = prefix.length
@@ -642,9 +720,94 @@ static const CGFloat kLGGlassEdgeWidth = 1.0;
         _specularLayer.mask = _specularMask;
         [self.layer addSublayer:_specularLayer];
     }
+    if (ios27 && !_darkEdgeLayer) {
+        _darkEdgeLayer = [CAGradientLayer layer];
+        _darkEdgeLayer.locations = @[@0.0, @0.15, @0.30, @0.70, @0.85, @1.0];
+        _darkEdgeLayer.colors = @[
+            (id)[UIColor colorWithWhite:0.0 alpha:0.24].CGColor,
+            (id)[UIColor colorWithWhite:0.0 alpha:0.36].CGColor,
+            (id)[UIColor colorWithWhite:0.0 alpha:0.48].CGColor,
+            (id)[UIColor colorWithWhite:0.0 alpha:0.48].CGColor,
+            (id)[UIColor colorWithWhite:0.0 alpha:0.36].CGColor,
+            (id)[UIColor colorWithWhite:0.0 alpha:0.28].CGColor,
+        ];
+        _darkEdgeMask = [CAShapeLayer layer];
+        _darkEdgeMask.backgroundColor = UIColor.clearColor.CGColor;
+        _darkEdgeMask.borderColor = UIColor.whiteColor.CGColor;
+        _darkEdgeMask.borderWidth = kLGIOS27EdgeWidth;
+        _darkEdgeLayer.mask = _darkEdgeMask;
+        [self.layer insertSublayer:_darkEdgeLayer below:_specularLayer];
+    }
+    if (ios27 && !_fresnelGlareLayer) {
+        _fresnelGlareLayer = [CAGradientLayer layer];
+        _fresnelGlareLayer.startPoint = CGPointMake(0.5, 0.0);
+        _fresnelGlareLayer.endPoint = CGPointMake(0.5, 1.0);
+        _fresnelGlareLayer.masksToBounds = YES;
+        _fresnelGlareMask = [CAGradientLayer layer];
+        _fresnelGlareMask.startPoint = CGPointMake(0.0, 0.5);
+        _fresnelGlareMask.endPoint = CGPointMake(1.0, 0.5);
+        _fresnelGlareMask.locations = @[
+            @0.0, @0.08, @0.16, @0.24, @0.32, @0.40,
+            @0.46, @0.50, @0.54, @0.60, @0.68, @0.76,
+            @0.84, @0.92, @1.0
+        ];
+        _fresnelGlareMask.colors = @[
+            (id)UIColor.clearColor.CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.12].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.25].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.42].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.62].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.82].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.95].CGColor,
+            (id)UIColor.whiteColor.CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.95].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.82].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.62].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.42].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.25].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.12].CGColor,
+            (id)UIColor.clearColor.CGColor,
+        ];
+        _fresnelGlareLayer.mask = _fresnelGlareMask;
+        if (_darkEdgeLayer)
+            [self.layer insertSublayer:_fresnelGlareLayer below:_darkEdgeLayer];
+        else
+            [self.layer insertSublayer:_fresnelGlareLayer below:_specularLayer];
+    }
+    if (ios27) {
+        _specularLayer.locations = @[
+            @0.0, @0.02, @0.04, @0.06, @0.08, @0.10, @0.12, @0.14, @0.16,
+            @0.84, @0.86, @0.88, @0.90, @0.92, @0.94, @0.96, @0.98, @1.0
+        ];
+        _specularMask.borderColor = UIColor.whiteColor.CGColor;
+        _specularMask.borderWidth = kLGIOS27SpecularWidth;
+    } else {
+        _specularLayer.locations = @[@0.0, @0.12, @0.34, @0.66, @0.88, @1.0];
+        _specularMask.borderColor = UIColor.blackColor.CGColor;
+        _specularMask.borderWidth = 1.0;
+    }
     if (fabs(_appliedSpecularOpacity - maxAlpha) > 0.001) {
         id clear = (id)UIColor.clearColor.CGColor;
-        _specularLayer.colors = @[
+        _specularLayer.colors = ios27 ? @[
+            (id)[UIColor colorWithWhite:1.0 alpha:maxAlpha * 0.32].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:maxAlpha * 0.31].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:maxAlpha * 0.28].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:maxAlpha * 0.23].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:maxAlpha * 0.16].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:maxAlpha * 0.09].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:maxAlpha * 0.04].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:maxAlpha * 0.01].CGColor,
+            clear,
+            clear,
+            (id)[UIColor colorWithWhite:1.0 alpha:maxAlpha * 0.01].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:maxAlpha * 0.04].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:maxAlpha * 0.09].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:maxAlpha * 0.16].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:maxAlpha * 0.23].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:maxAlpha * 0.28].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:maxAlpha * 0.31].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:maxAlpha * 0.32].CGColor
+        ] : @[
             (id)[UIColor colorWithWhite:1.0 alpha:maxAlpha * 0.28].CGColor,
             (id)[UIColor colorWithWhite:1.0 alpha:maxAlpha * 0.10].CGColor,
             clear, clear,
@@ -655,24 +818,89 @@ static const CGFloat kLGGlassEdgeWidth = 1.0;
     }
 
     _specularLayer.hidden = NO;
-    _specularLayer.frame = shapeRect;
+    CGRect specularRect = ios27
+        ? CGRectInset(shapeRect, kLGIOS27SpecularInset, kLGIOS27SpecularInset)
+        : shapeRect;
+    if (CGRectGetWidth(specularRect) <= 0.0 || CGRectGetHeight(specularRect) <= 0.0)
+        specularRect = shapeRect;
+    _specularLayer.frame = specularRect;
     UIColor *edgeColor = [UIColor.separatorColor colorWithAlphaComponent:0.16];
     if (@available(iOS 13.0, *))
         edgeColor = [edgeColor resolvedColorWithTraitCollection:self.traitCollection];
-    _edge.borderWidth = kLGGlassEdgeWidth;
-    _edge.borderColor = edgeColor.CGColor;
+    if (!ios27) {
+        _edge.borderWidth = kLGGlassEdgeWidth;
+        _edge.borderColor = edgeColor.CGColor;
+    }
+    if (ios27) _edge.hidden = YES;
 
-    _specularMask.frame = CGRectMake(0.0, 0.0, CGRectGetWidth(shapeRect),
-                                     CGRectGetHeight(shapeRect));
-    _specularMask.cornerRadius = shapeRadius;
+    CGFloat specularRadius = ios27 ? MAX(0.0, shapeRadius - kLGIOS27SpecularInset) : shapeRadius;
+    _specularMask.frame = CGRectMake(0.0, 0.0, CGRectGetWidth(specularRect),
+                                     CGRectGetHeight(specularRect));
+    _specularMask.cornerRadius = specularRadius;
     _specularMask.cornerCurve = self.layer.cornerCurve;
-    _specularMask.borderWidth = 1.0;
+    _specularMask.borderWidth = ios27 ? kLGIOS27SpecularWidth : 1.0;
+    if (ios27) {
+        _darkEdgeLayer.hidden = NO;
+        _darkEdgeLayer.frame = shapeRect;
+        _darkEdgeMask.frame = CGRectMake(0.0, 0.0, CGRectGetWidth(shapeRect),
+                                         CGRectGetHeight(shapeRect));
+        _darkEdgeMask.cornerRadius = shapeRadius;
+        _darkEdgeMask.cornerCurve = self.layer.cornerCurve;
+        _darkEdgeMask.borderWidth = kLGIOS27EdgeWidth;
+
+        _fresnelGlareLayer.hidden = NO;
+        _fresnelGlareLayer.frame = shapeRect;
+        _fresnelGlareLayer.cornerRadius = shapeRadius;
+        _fresnelGlareMask.frame = CGRectMake(0.0, 0.0,
+                                             CGRectGetWidth(shapeRect),
+                                             CGRectGetHeight(shapeRect));
+        CGFloat glowSpan = MIN(0.5, kLGIOS27FresnelGlowWidth /
+                               MAX(CGRectGetHeight(shapeRect), 1.0));
+        CGFloat glowAlpha = MIN(maxAlpha * 0.11, 0.08);
+        _fresnelGlareLayer.locations = @[
+            @0.0, @(glowSpan * 0.12), @(glowSpan * 0.25),
+            @(glowSpan * 0.40), @(glowSpan * 0.58), @(glowSpan * 0.75),
+            @(glowSpan * 0.90), @(glowSpan),
+            @(1.0 - glowSpan), @(1.0 - glowSpan * 0.90),
+            @(1.0 - glowSpan * 0.75), @(1.0 - glowSpan * 0.58),
+            @(1.0 - glowSpan * 0.40), @(1.0 - glowSpan * 0.25),
+            @(1.0 - glowSpan * 0.12), @1.0
+        ];
+        _fresnelGlareLayer.colors = @[
+            (id)[UIColor colorWithWhite:1.0 alpha:glowAlpha].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:glowAlpha * 0.96].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:glowAlpha * 0.84].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:glowAlpha * 0.62].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:glowAlpha * 0.38].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:glowAlpha * 0.15].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:glowAlpha * 0.03].CGColor,
+            (id)UIColor.clearColor.CGColor,
+            (id)UIColor.clearColor.CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:glowAlpha * 0.03].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:glowAlpha * 0.15].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:glowAlpha * 0.38].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:glowAlpha * 0.62].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:glowAlpha * 0.84].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:glowAlpha * 0.96].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:glowAlpha].CGColor,
+        ];
+    }
     [CATransaction commit];
     [self applySpecularAngle:sLGSpecularAngle];
 }
 
 - (void)applySpecularAngle:(CGFloat)angle {
     if (!_specularLayer) return;
+    if (_specularModelIOS27) {
+        CGFloat dx = cos(angle) * 0.25;
+        _specularLayer.startPoint = CGPointMake(0.5 + dx, 0.0);
+        _specularLayer.endPoint = CGPointMake(0.5 - dx, 1.0);
+        if (_darkEdgeLayer) {
+            _darkEdgeLayer.startPoint = CGPointMake(0.5 + dx, 0.0);
+            _darkEdgeLayer.endPoint = CGPointMake(0.5 - dx, 1.0);
+        }
+        return;
+    }
     CGFloat dx = cos(angle) * 0.5;
     CGFloat dy = sin(angle) * 0.5;
     _specularLayer.startPoint = CGPointMake(0.5 + dx, 0.5 + dy);
@@ -796,8 +1024,14 @@ void LGInjectGlassIntoMaterialGroupType(UIView *mat, const void *assocKey,
                                         NSString *groupName, NSString *filterType) {
     UIView *parent = mat.superview;
     if (!parent) return;
+    if ([parent isKindOfClass:UIVisualEffectView.class]) {
+        parent = ((UIVisualEffectView *)parent).contentView;
+        if (parent == mat) return;
+    }
 
-    CGRect gf = LGOutsetFrame(mat.frame, outset);
+    CGRect materialFrame = mat.superview == parent ? mat.frame
+        : [mat convertRect:mat.bounds toView:parent];
+    CGRect gf = LGOutsetFrame(materialFrame, outset);
 
     LGLiveBackdropView *glass = objc_getAssociatedObject(mat, assocKey);
     if (!glass) {
@@ -809,10 +1043,12 @@ void LGInjectGlassIntoMaterialGroupType(UIView *mat, const void *assocKey,
                 [weakGlass applyFilters];
             });
         }
-        [parent insertSubview:glass aboveSubview:mat];
         objc_setAssociatedObject(mat, assocKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    if (glass.superview != parent) [parent insertSubview:glass aboveSubview:mat];
+    if (glass.superview != parent) {
+        if (mat.superview == parent) [parent insertSubview:glass aboveSubview:mat];
+        else [parent insertSubview:glass atIndex:0];
+    }
     CGFloat radius = (cornerRadius >= 0.0) ? cornerRadius : mat.layer.cornerRadius;
     if (!CGRectEqualToRect(glass.frame, gf))          glass.frame              = gf;
     if (fabs(glass.layer.cornerRadius - radius) > 0.5) {
@@ -845,7 +1081,10 @@ static void LGSyncGlassGeometry(UIView *mat, const void *assocKey,
                                 UIEdgeInsets outset, CGFloat cornerRadius) {
     LGLiveBackdropView *glass = objc_getAssociatedObject(mat, assocKey);
     if (!glass) return;
-    CGRect gf = LGOutsetFrame(mat.frame, outset);
+    if (!glass.superview) return;
+    CGRect materialFrame = mat.superview == glass.superview ? mat.frame
+        : [mat convertRect:mat.bounds toView:glass.superview];
+    CGRect gf = LGOutsetFrame(materialFrame, outset);
     CGFloat radius = (cornerRadius >= 0.0) ? cornerRadius : mat.layer.cornerRadius;
 
     if (!CGRectEqualToRect(glass.frame, gf)) {

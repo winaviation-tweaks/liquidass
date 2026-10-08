@@ -66,9 +66,14 @@ static NSURL *LGTemporaryPreferencesExportURL(void) {
 
 @end
 
-static UIView *LGMakeRespringBar(id target, SEL respringAction, SEL laterAction);
-static void *kLGRespringBarGlassViewKey = &kLGRespringBarGlassViewKey;
-static void *kLGRespringBarTintViewKey = &kLGRespringBarTintViewKey;
+static UIView *LGMakeApplyBar(id target, SEL applyAction, SEL discardAction);
+static void *kLGApplyBarGlassViewKey = &kLGApplyBarGlassViewKey;
+static void *kLGApplyBarTintViewKey = &kLGApplyBarTintViewKey;
+static void *kLGApplyBarSavingKey = &kLGApplyBarSavingKey;
+static void *kLGApplyBarTitleKey = &kLGApplyBarTitleKey;
+static void *kLGApplyBarSubtitleKey = &kLGApplyBarSubtitleKey;
+static void *kLGApplyBarButtonStackKey = &kLGApplyBarButtonStackKey;
+static void *kLGApplyBarSavingStackKey = &kLGApplyBarSavingStackKey;
 static NSNumber *LGParseLocalizedDecimalString(NSString *rawText);
 static void LGDismissOverlayPanel(UIView *overlay, UIView *panel);
 
@@ -235,22 +240,22 @@ void LGInstallScrollableStack(UIViewController *controller,
     if (stackViewOut) *stackViewOut = stackView;
 }
 
-void LGInstallBottomRespringBar(UIViewController *controller, UIView *__strong *respringBarOut) {
-    UIView *respringBar = LGMakeRespringBar(controller, @selector(handleRespringPressed), @selector(handleLaterPressed));
-    [controller.view addSubview:respringBar];
+void LGInstallBottomApplyBar(UIViewController *controller, UIView *__strong *applyBarOut) {
+    UIView *applyBar = LGMakeApplyBar(controller, @selector(handleApplyPressed), @selector(handleDiscardPressed));
+    [controller.view addSubview:applyBar];
     UILayoutGuide *guide = controller.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
-        [respringBar.leadingAnchor constraintEqualToAnchor:guide.leadingAnchor constant:16.0],
-        [respringBar.trailingAnchor constraintEqualToAnchor:guide.trailingAnchor constant:-16.0],
-        [respringBar.bottomAnchor constraintEqualToAnchor:guide.bottomAnchor constant:-12.0],
+        [applyBar.leadingAnchor constraintEqualToAnchor:guide.leadingAnchor constant:16.0],
+        [applyBar.trailingAnchor constraintEqualToAnchor:guide.trailingAnchor constant:-16.0],
+        [applyBar.bottomAnchor constraintEqualToAnchor:guide.bottomAnchor constant:-12.0],
     ]];
-    if (respringBarOut) *respringBarOut = respringBar;
+    if (applyBarOut) *applyBarOut = applyBar;
 }
 
-void LGRefreshRespringBarGlass(UIView *respringBar) {
-    if (!respringBar) return;
-    UIView *glassView = objc_getAssociatedObject(respringBar, kLGRespringBarGlassViewKey);
-    UIView *tintView = objc_getAssociatedObject(respringBar, kLGRespringBarTintViewKey);
+void LGRefreshApplyBarGlass(UIView *applyBar) {
+    if (!applyBar) return;
+    UIView *glassView = objc_getAssociatedObject(applyBar, kLGApplyBarGlassViewKey);
+    UIView *tintView = objc_getAssociatedObject(applyBar, kLGApplyBarTintViewKey);
     tintView.backgroundColor = [UIColor colorWithDynamicProvider:^UIColor * _Nonnull(UITraitCollection * _Nonnull trait) {
         if (trait.userInterfaceStyle == UIUserInterfaceStyleDark) {
             return [[UIColor whiteColor] colorWithAlphaComponent:0.04];
@@ -263,21 +268,89 @@ void LGRefreshRespringBarGlass(UIView *respringBar) {
     }
 }
 
-void LGScheduleRespringBarGlassRefresh(UIView *respringBar) {
-    if (!respringBar) return;
-    LGRefreshRespringBarGlass(respringBar);
+void LGScheduleApplyBarGlassRefresh(UIView *applyBar) {
+    if (!applyBar) return;
+    LGRefreshApplyBarGlass(applyBar);
     dispatch_async(dispatch_get_main_queue(), ^{
-        LGRefreshRespringBarGlass(respringBar);
+        LGRefreshApplyBarGlass(applyBar);
     });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        LGRefreshRespringBarGlass(respringBar);
+        LGRefreshApplyBarGlass(applyBar);
     });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        LGRefreshRespringBarGlass(respringBar);
+        LGRefreshApplyBarGlass(applyBar);
     });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        LGRefreshRespringBarGlass(respringBar);
+        LGRefreshApplyBarGlass(applyBar);
     });
+}
+
+BOOL LGApplyBarIsSaving(UIView *applyBar) {
+    return [objc_getAssociatedObject(applyBar, kLGApplyBarSavingKey) boolValue];
+}
+
+void LGApplyBarBeginSaving(UIView *applyBar) {
+    if (!applyBar || LGApplyBarIsSaving(applyBar)) return;
+    LGLog(@"[prefs-apply-ui] saving state shown");
+    objc_setAssociatedObject(applyBar, kLGApplyBarSavingKey, @YES,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    UILabel *title = objc_getAssociatedObject(applyBar, kLGApplyBarTitleKey);
+    UILabel *subtitle = objc_getAssociatedObject(applyBar, kLGApplyBarSubtitleKey);
+    UIView *buttonStack = objc_getAssociatedObject(applyBar, kLGApplyBarButtonStackKey);
+    UIView *savingStack = objc_getAssociatedObject(applyBar, kLGApplyBarSavingStackKey);
+    UIActivityIndicatorView *spinner = savingStack.subviews.firstObject;
+    savingStack.hidden = NO;
+    savingStack.alpha = 0.0;
+    buttonStack.userInteractionEnabled = NO;
+    if ([spinner isKindOfClass:[UIActivityIndicatorView class]]) [spinner startAnimating];
+    [UIView animateWithDuration:0.2 animations:^{
+        title.alpha = 0.0;
+        subtitle.alpha = 0.0;
+        buttonStack.alpha = 0.0;
+        savingStack.alpha = 1.0;
+    } completion:nil];
+}
+
+void LGApplyBarFinishSaving(UIView *applyBar) {
+    if (!applyBar || !LGApplyBarIsSaving(applyBar)) return;
+    LGLog(@"[prefs-apply-ui] saving state finished");
+    objc_setAssociatedObject(applyBar, kLGApplyBarSavingKey, @NO,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    UILabel *title = objc_getAssociatedObject(applyBar, kLGApplyBarTitleKey);
+    UILabel *subtitle = objc_getAssociatedObject(applyBar, kLGApplyBarSubtitleKey);
+    UIView *buttonStack = objc_getAssociatedObject(applyBar, kLGApplyBarButtonStackKey);
+    UIStackView *savingStack = objc_getAssociatedObject(applyBar, kLGApplyBarSavingStackKey);
+    UIActivityIndicatorView *spinner = savingStack.subviews.firstObject;
+    if ([spinner isKindOfClass:[UIActivityIndicatorView class]]) [spinner stopAnimating];
+    title.alpha = 1.0;
+    subtitle.alpha = 1.0;
+    buttonStack.alpha = 1.0;
+    buttonStack.userInteractionEnabled = YES;
+    savingStack.alpha = 0.0;
+    savingStack.hidden = YES;
+}
+
+void LGApplyBarShowEditing(UIView *applyBar) {
+    if (!applyBar || !LGApplyBarIsSaving(applyBar)) return;
+    LGLog(@"[prefs-apply-ui] pending edit returned to Yes/No");
+    objc_setAssociatedObject(applyBar, kLGApplyBarSavingKey, @NO,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    UILabel *title = objc_getAssociatedObject(applyBar, kLGApplyBarTitleKey);
+    UILabel *subtitle = objc_getAssociatedObject(applyBar, kLGApplyBarSubtitleKey);
+    UIView *buttonStack = objc_getAssociatedObject(applyBar, kLGApplyBarButtonStackKey);
+    UIStackView *savingStack = objc_getAssociatedObject(applyBar, kLGApplyBarSavingStackKey);
+    UIActivityIndicatorView *spinner = savingStack.subviews.firstObject;
+    if ([spinner isKindOfClass:[UIActivityIndicatorView class]]) [spinner stopAnimating];
+    savingStack.hidden = NO;
+    [UIView animateWithDuration:0.18 animations:^{
+        title.alpha = 1.0;
+        subtitle.alpha = 1.0;
+        buttonStack.alpha = 1.0;
+        savingStack.alpha = 0.0;
+    } completion:^(__unused BOOL finished) {
+        savingStack.hidden = YES;
+        buttonStack.userInteractionEnabled = YES;
+    }];
 }
 
 void LGPresentSliderValuePrompt(UIViewController *controller,
@@ -437,16 +510,16 @@ UIBarButtonItem *LGMakeCircularBackItem(id target, SEL action) {
     return [[UIBarButtonItem alloc] initWithCustomView:button];
 }
 
-UIBarButtonItem *LGMakeCircularMenuItem(id target, SEL applyAction, SEL resetAction, NSString *resetTitle) {
+UIBarButtonItem *LGMakeCircularMenuItem(id target, SEL respringAction, SEL resetAction, NSString *resetTitle) {
     __weak id weakTarget = target;
-    UIAction *apply = [UIAction actionWithTitle:LGLocalized(@"prefs.button.apply")
-                                           image:[UIImage systemImageNamed:@"checkmark"]
+    UIAction *respring = [UIAction actionWithTitle:LGLocalized(@"prefs.button.respring")
+                                           image:[UIImage systemImageNamed:@"arrow.counterclockwise"]
                                       identifier:nil
                                          handler:^(__kindof UIAction *action) {
         (void)action;
         id strongTarget = weakTarget;
-        if (strongTarget && [strongTarget respondsToSelector:applyAction]) {
-            ((void (*)(id, SEL))objc_msgSend)(strongTarget, applyAction);
+        if (strongTarget && [strongTarget respondsToSelector:respringAction]) {
+            ((void (*)(id, SEL))objc_msgSend)(strongTarget, respringAction);
         }
     }];
     UIAction *reset = [UIAction actionWithTitle:(resetTitle.length ? resetTitle : LGLocalized(@"prefs.button.reset"))
@@ -459,7 +532,7 @@ UIBarButtonItem *LGMakeCircularMenuItem(id target, SEL applyAction, SEL resetAct
             ((void (*)(id, SEL))objc_msgSend)(strongTarget, resetAction);
         }
     }];
-    UIMenu *menu = [UIMenu menuWithTitle:@"" children:@[ apply, reset ]];
+    UIMenu *menu = [UIMenu menuWithTitle:@"" children:@[ respring, reset ]];
     LGButtonView *button = [[LGButtonView alloc] initWithFrame:CGRectMake(0.0, 0.0, 44.0, 44.0)
                                                     symbolName:@"line.3.horizontal"
                                                     blurRadius:2.0];
@@ -534,6 +607,7 @@ void LGPresentResetConfirmationWithBody(UIViewController *controller, NSString *
 
 void LGPresentRespringConfirmation(UIViewController *controller) {
     if (!controller.view.window) return;
+    LGLog(@"[prefs-respring] confirmation presented");
     UIAlertController *alert = [UIAlertController
         alertControllerWithTitle:LGLocalized(@"prefs.respring_confirm.title")
                          message:LGLocalized(@"prefs.respring_confirm.body")
@@ -546,7 +620,7 @@ void LGPresentRespringConfirmation(UIViewController *controller) {
         actionWithTitle:LGLocalized(@"prefs.button.respring")
                   style:UIAlertActionStyleDefault
                 handler:^(__unused UIAlertAction *action) {
-        LGSetNeedsRespring(NO);
+        LGLog(@"[prefs-respring] user confirmed; posting %s", LGPrefsRespringNotificationCString);
         notify_post(LGPrefsRespringNotificationCString);
     }]];
     [controller presentViewController:alert animated:YES completion:nil];
@@ -1084,7 +1158,7 @@ void LGPresentMultilineTextInputSheet(UIViewController *controller,
     }];
 }
 
-static UIView *LGMakeRespringBar(id target, SEL respringAction, SEL laterAction) {
+static UIView *LGMakeApplyBar(id target, SEL applyAction, SEL discardAction) {
     UIView *card = [[UIView alloc] initWithFrame:CGRectZero];
     card.translatesAutoresizingMaskIntoConstraints = NO;
     card.layer.cornerRadius = 26.0;
@@ -1101,7 +1175,7 @@ static UIView *LGMakeRespringBar(id target, SEL respringAction, SEL laterAction)
     glassView.userInteractionEnabled = NO;
     glassView.layer.cornerRadius = 26.0;
     [card addSubview:glassView];
-    objc_setAssociatedObject(card, kLGRespringBarGlassViewKey, glassView, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(card, kLGApplyBarGlassViewKey, glassView, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     UIView *tintView = [[UIView alloc] initWithFrame:CGRectZero];
     tintView.translatesAutoresizingMaskIntoConstraints = NO;
@@ -1113,33 +1187,49 @@ static UIView *LGMakeRespringBar(id target, SEL respringAction, SEL laterAction)
         return [[UIColor blackColor] colorWithAlphaComponent:0.01];
     }];
     [card addSubview:tintView];
-    objc_setAssociatedObject(card, kLGRespringBarTintViewKey, tintView, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(card, kLGApplyBarTintViewKey, tintView, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     UILabel *titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
     titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    titleLabel.text = LGLocalized(@"prefs.respring_bar.title");
+    titleLabel.text = LGLocalized(@"prefs.apply_bar.title");
     titleLabel.font = [UIFont systemFontOfSize:16.0 weight:UIFontWeightSemibold];
 
     UILabel *subtitleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
     subtitleLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    subtitleLabel.text = LGLocalized(@"prefs.respring_bar.subtitle");
+    subtitleLabel.text = LGLocalized(@"prefs.apply_bar.subtitle");
     subtitleLabel.textColor = [UIColor secondaryLabelColor];
     subtitleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightRegular];
     subtitleLabel.numberOfLines = 2;
 
+    UIActivityIndicatorView *spinner = [[UIActivityIndicatorView alloc]
+        initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+    spinner.translatesAutoresizingMaskIntoConstraints = NO;
+    spinner.color = [UIColor labelColor];
+    UILabel *savingLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    savingLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    savingLabel.text = LGLocalized(@"prefs.apply_bar.saving");
+    savingLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold];
+    UIStackView *savingStack = [[UIStackView alloc] initWithArrangedSubviews:@[spinner, savingLabel]];
+    savingStack.translatesAutoresizingMaskIntoConstraints = NO;
+    savingStack.axis = UILayoutConstraintAxisHorizontal;
+    savingStack.spacing = 8.0;
+    savingStack.alignment = UIStackViewAlignmentCenter;
+    savingStack.hidden = YES;
+    savingStack.alpha = 0.0;
+
     UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
     button.translatesAutoresizingMaskIntoConstraints = NO;
-    [button setTitle:LGLocalized(@"prefs.button.respring") forState:UIControlStateNormal];
+    [button setTitle:LGLocalized(@"prefs.button.yes") forState:UIControlStateNormal];
     [button setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     button.titleLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold];
     button.backgroundColor = [UIColor systemBlueColor];
     button.layer.cornerRadius = 14.0;
     button.layer.cornerCurve = kCACornerCurveContinuous;
-    [button addTarget:target action:respringAction forControlEvents:UIControlEventTouchUpInside];
+    [button addTarget:target action:applyAction forControlEvents:UIControlEventTouchUpInside];
 
     UIButton *laterButton = [UIButton buttonWithType:UIButtonTypeSystem];
     laterButton.translatesAutoresizingMaskIntoConstraints = NO;
-    [laterButton setTitle:LGLocalized(@"prefs.button.later") forState:UIControlStateNormal];
+    [laterButton setTitle:LGLocalized(@"prefs.button.no") forState:UIControlStateNormal];
     [laterButton setTitleColor:[UIColor secondaryLabelColor] forState:UIControlStateNormal];
     laterButton.titleLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold];
     laterButton.backgroundColor = [UIColor colorWithDynamicProvider:^UIColor * _Nonnull(UITraitCollection * _Nonnull trait) {
@@ -1150,7 +1240,7 @@ static UIView *LGMakeRespringBar(id target, SEL respringAction, SEL laterAction)
     }];
     laterButton.layer.cornerRadius = 14.0;
     laterButton.layer.cornerCurve = kCACornerCurveContinuous;
-    [laterButton addTarget:target action:laterAction forControlEvents:UIControlEventTouchUpInside];
+    [laterButton addTarget:target action:discardAction forControlEvents:UIControlEventTouchUpInside];
 
     [NSLayoutConstraint activateConstraints:@[
         [glassView.topAnchor constraintEqualToAnchor:card.topAnchor],
@@ -1173,23 +1263,30 @@ static UIView *LGMakeRespringBar(id target, SEL respringAction, SEL laterAction)
     [card addSubview:titleLabel];
     [card addSubview:subtitleLabel];
     [card addSubview:buttonStack];
+    [card addSubview:savingStack];
+    objc_setAssociatedObject(card, kLGApplyBarTitleKey, titleLabel, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(card, kLGApplyBarSubtitleKey, subtitleLabel, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(card, kLGApplyBarButtonStackKey, buttonStack, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(card, kLGApplyBarSavingStackKey, savingStack, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [NSLayoutConstraint activateConstraints:@[
-        [titleLabel.topAnchor constraintEqualToAnchor:card.topAnchor constant:14.0],
+        [titleLabel.topAnchor constraintEqualToAnchor:card.topAnchor constant:18.0],
         [titleLabel.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16.0],
         [titleLabel.trailingAnchor constraintLessThanOrEqualToAnchor:buttonStack.leadingAnchor constant:-12.0],
         [subtitleLabel.topAnchor constraintEqualToAnchor:titleLabel.bottomAnchor constant:4.0],
         [subtitleLabel.leadingAnchor constraintEqualToAnchor:titleLabel.leadingAnchor],
         [subtitleLabel.trailingAnchor constraintLessThanOrEqualToAnchor:buttonStack.leadingAnchor constant:-12.0],
-        [subtitleLabel.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-14.0],
+        [subtitleLabel.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-18.0],
         [buttonStack.centerYAnchor constraintEqualToAnchor:card.centerYAnchor],
         [buttonStack.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16.0],
-        [buttonStack.widthAnchor constraintEqualToConstant:96.0],
-        [button.widthAnchor constraintEqualToConstant:82.0],
+        [buttonStack.widthAnchor constraintEqualToConstant:76.0],
+        [button.widthAnchor constraintEqualToConstant:68.0],
         [button.heightAnchor constraintEqualToConstant:28.0],
-        [laterButton.widthAnchor constraintEqualToConstant:82.0],
+        [laterButton.widthAnchor constraintEqualToConstant:68.0],
         [laterButton.heightAnchor constraintEqualToConstant:28.0],
+        [savingStack.centerXAnchor constraintEqualToAnchor:card.centerXAnchor],
+        [savingStack.centerYAnchor constraintEqualToAnchor:card.centerYAnchor],
     ]];
-    LGRefreshRespringBarGlass(card);
+    LGRefreshApplyBarGlass(card);
     return card;
 }
 UIColor *LGColorFromRGBAHex(NSString *hex) {
@@ -1636,8 +1733,11 @@ void LGPresentPreferencesExport(UIViewController *controller) {
 static NSURL *LGRawLogExportURL(void) {
     NSFileManager *manager = NSFileManager.defaultManager;
     NSArray<NSString *> *candidates = @[
+        @"/var/mobile/Library/Accessibility/lg-backboardd.log",
+        @"/var/mobile/Library/Accessibility/lg-springboard.log",
         @"/var/mobile/Library/Accessibility/liquidglass.log",
-        [NSTemporaryDirectory() stringByAppendingPathComponent:@"liquidglass.log"],
+        [NSTemporaryDirectory() stringByAppendingPathComponent:@"lg-springboard.log"],
+        @"/tmp/lg-springboard.log",
         @"/tmp/liquidglass.log",
     ];
     for (NSString *path in candidates) {

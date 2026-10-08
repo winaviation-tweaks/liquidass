@@ -8,6 +8,7 @@
 #import "../Shared/LGLensRectState.h"
 #import "../Shared/LGLiveBackdropView.h"
 #import "../Shared/LGSharedSupport.h"
+#import "../Shared/LGFramework.h"
 
 static const void *kLGTabBarPendingDumpKey = &kLGTabBarPendingDumpKey;
 static const void *kLGTabBarLastSignatureKey = &kLGTabBarLastSignatureKey;
@@ -29,6 +30,7 @@ static const void *kLGTabBarOriginalBackgroundHiddenKey =
 static const void *kLGTabBarOriginalClipsKey = &kLGTabBarOriginalClipsKey;
 static const void *kLGTabBarOriginalMasksKey = &kLGTabBarOriginalMasksKey;
 static const void *kLGTabBarRemapOutKey = &kLGTabBarRemapOutKey;
+static const void *kLGTabBarNativeLayoutKey = &kLGTabBarNativeLayoutKey;
 static const void *kLGTabBarOriginalButtonFrameKey =
     &kLGTabBarOriginalButtonFrameKey;
 static const void *kLGTabBarAppliedOverhangKey = &kLGTabBarAppliedOverhangKey;
@@ -37,8 +39,6 @@ static const void *kLGTabBarGeometryGenerationKey =
 static const void *kLGTabBarAppearanceConfiguredKey = &kLGTabBarAppearanceConfiguredKey;
 static const void *kLGTabBarInnerGlowKey = &kLGTabBarInnerGlowKey;
 static const void *kLGTabBarScaleAnimatorKey = &kLGTabBarScaleAnimatorKey;
-static const void *kLGTabBarLumaTimerKey = &kLGTabBarLumaTimerKey;
-static const void *kLGTabBarDarkGlyphsKey = &kLGTabBarDarkGlyphsKey;
 static const CGFloat kLGTabBarPortraitHighlightHeight = 54.0;
 static const CGFloat kLGTabBarLandscapeHighlightHeight = 46.0;
 static const CGFloat kLGTabBarPortraitLensWidth = 94.0;
@@ -237,7 +237,6 @@ static void LGSetTabBarLensPill(UITabBar *bar, LGLiveBackdropView *lens,
 static void LGPositionTabBarBlueOverlay(UITabBar *bar,
                                         LGLiveBackdropView *lens);
 static UIView *LGTabBarBlueOverlay(UITabBar *bar, BOOL create);
-static void LGStartTabBarLumaSampling(UITabBar *bar);
 static void LGFinalizeTabBarSelection(UITabBar *bar,
                                       LGLiveBackdropView *lens,
                                       LGTabBarMotionState *state);
@@ -550,10 +549,6 @@ static void LGRemoveTabBarInjection(UITabBar *bar) {
         objc_getAssociatedObject(bar, kLGTabBarSelectionGlassKey) ||
         objc_getAssociatedObject(bar, kLGTabBarBlueOverlayKey);
     if (!injected) return;
-    NSTimer *lumaTimer = objc_getAssociatedObject(bar, kLGTabBarLumaTimerKey);
-    [lumaTimer invalidate];
-    objc_setAssociatedObject(bar, kLGTabBarLumaTimerKey, nil,
-                             OBJC_ASSOCIATION_ASSIGN);
 
     LGTabBarMotionState *state = LGTabBarMotionStateForBar(bar, NO);
     [state stop];
@@ -653,66 +648,14 @@ static void LGApplyTabBarGlyphColor(UITabBar *bar, UIColor *color) {
     }];
 }
 
-static UIColor *LGTabBarFallbackGlyphColor(UITabBar *bar) {
-    return bar.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark
+static UIColor *LGTabBarAppearanceGlyphColor(UITabBar *bar) {
+    UIUserInterfaceStyle style = bar.traitCollection.userInterfaceStyle;
+    if (style == UIUserInterfaceStyleUnspecified)
+        style = bar.window.traitCollection.userInterfaceStyle;
+    if (style == UIUserInterfaceStyleUnspecified)
+        style = UIScreen.mainScreen.traitCollection.userInterfaceStyle;
+    return style == UIUserInterfaceStyleDark
         ? UIColor.whiteColor : UIColor.blackColor;
-}
-
-static void LGSampleTabBarLuma(UITabBar *bar) {
-    if (!bar || !bar.window || CGRectIsEmpty(bar.bounds) || LGIsCarPlayView(bar)) return;
-    CGRect rect = [bar convertRect:bar.bounds toView:bar.window];
-    if (CGRectGetWidth(rect) < 1.0 || CGRectGetHeight(rect) < 1.0) return;
-
-    CGImageRef image = NULL;
-    @try {
-        UIGraphicsBeginImageContextWithOptions(CGSizeMake(1.0, 1.0), YES, 1.0);
-        CGContextRef context = UIGraphicsGetCurrentContext();
-        if (context) {
-            CGContextScaleCTM(context, 1.0 / CGRectGetWidth(rect),
-                              1.0 / CGRectGetHeight(rect));
-            CGContextTranslateCTM(context, -CGRectGetMinX(rect), -CGRectGetMinY(rect));
-            float opacity = bar.layer.opacity;
-            bar.layer.opacity = 0.0;
-            [bar.window.layer renderInContext:context];
-            bar.layer.opacity = opacity;
-            UIImage *ctxImg = UIGraphicsGetImageFromCurrentImageContext();
-            image = ctxImg ? (CGImageRef)CFRetain(ctxImg.CGImage) : NULL;
-        }
-        UIGraphicsEndImageContext();
-    } @catch (__unused NSException *e) {
-        UIGraphicsEndImageContext();
-        return;
-    }
-    if (!image) return;
-
-    CFDataRef data = CGDataProviderCopyData(CGImageGetDataProvider(image));
-    CGImageRelease(image);
-    const UInt8 *pixel = data ? CFDataGetBytePtr(data) : NULL;
-    if (!pixel) {
-        if (data) CFRelease(data);
-        return;
-    }
-    CGFloat luma = (0.2126 * pixel[0] + 0.7152 * pixel[1] + 0.0722 * pixel[2]) / 255.0;
-    BOOL wasDark = [objc_getAssociatedObject(bar, kLGTabBarDarkGlyphsKey) boolValue];
-    BOOL dark = wasDark ? luma > 0.50 : luma > 0.60;
-    CFRelease(data);
-    objc_setAssociatedObject(bar, kLGTabBarDarkGlyphsKey, @(dark),
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    LGApplyTabBarGlyphColor(bar, dark ? UIColor.blackColor : UIColor.whiteColor);
-}
-
-static void LGStartTabBarLumaSampling(UITabBar *bar) {
-    if (!bar || LGIsCarPlayView(bar)) return;
-    if (objc_getAssociatedObject(bar, kLGTabBarLumaTimerKey)) return;
-    __weak UITabBar *weakBar = bar;
-    NSTimer *timer = [NSTimer timerWithTimeInterval:0.35 repeats:YES block:^(__unused NSTimer *unused) {
-        UITabBar *strongBar = weakBar;
-        if (strongBar && LGTabBarAllowed() && !LGIsCarPlayView(strongBar)) LGSampleTabBarLuma(strongBar);
-    }];
-    [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
-    objc_setAssociatedObject(bar, kLGTabBarLumaTimerKey, timer,
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    LGSampleTabBarLuma(bar);
 }
 
 static BOOL LGTabBarButtonGeometryIsConstraintManaged(UIView *button) {
@@ -1028,7 +971,7 @@ static void LGConfigureTabBarAppearance(UITabBar *bar) {
     if ([objc_getAssociatedObject(bar, kLGTabBarAppearanceConfiguredKey) boolValue]) return;
     objc_setAssociatedObject(bar, kLGTabBarAppearanceConfiguredKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
-    UIColor *fallback = LGTabBarFallbackGlyphColor(bar);
+    UIColor *fallback = LGTabBarAppearanceGlyphColor(bar);
     bar.unselectedItemTintColor = fallback;
     if (@available(iOS 13.0, *)) {
         UITabBarAppearance *appearance = bar.standardAppearance;
@@ -1054,7 +997,6 @@ static void LGConfigureTabBarAppearance(UITabBar *bar) {
             bar.scrollEdgeAppearance = appearance;
         }
     }
-    LGStartTabBarLumaSampling(bar);
 }
 
 static void LGStyleStockTabBar(UITabBar *bar) {
@@ -1192,7 +1134,7 @@ static void LGStyleStockTabBar(UITabBar *bar) {
         UIView *highlight =
             objc_getAssociatedObject(bar, kLGTabBarSelectedHighlightKey);
         if (!highlight) {
-            highlight = [[UIView alloc] initWithFrame:CGRectZero];
+            highlight = [[LGAdjustableBlurView alloc] initWithFrame:CGRectZero blurRadius:1.5];
             highlight.userInteractionEnabled = NO;
             highlight.layer.masksToBounds = YES;
             if (@available(iOS 13.0, *)) {
@@ -1243,6 +1185,7 @@ static void LGStyleStockTabBar(UITabBar *bar) {
     }
 
     LGTabBarInnerGlow(bar, YES);
+    LGApplyTabBarGlyphColor(bar, LGTabBarAppearanceGlyphColor(bar));
 
     objc_setAssociatedObject(bar, kLGTabBarStylingKey, nil,
                              OBJC_ASSOCIATION_ASSIGN);
@@ -1263,6 +1206,15 @@ static BOOL LGTabBarRemapButtonFrame(UIView *button, CGRect *frame) {
 
     CGFloat barWidth = CGRectGetWidth(bar.bounds);
     if (barWidth < 1.0) return NO;
+
+    if ([objc_getAssociatedObject(bar, kLGTabBarNativeLayoutKey) boolValue]) {
+        objc_setAssociatedObject(button, kLGTabBarOriginalButtonFrameKey,
+                                 [NSValue valueWithCGRect:*frame],
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(button, kLGTabBarRemapOutKey, nil,
+                                 OBJC_ASSOCIATION_ASSIGN);
+        return NO;
+    }
 
     NSValue *previous = objc_getAssociatedObject(button, kLGTabBarRemapOutKey);
     if (previous && CGRectEqualToRect(previous.CGRectValue, *frame)) return NO;
@@ -1917,9 +1869,26 @@ static void LGScheduleTabBarDump(UITabBar *bar, NSString *reason) {
 }
 
 - (void)layoutSubviews {
+    BOOL remap = LGTabBarAllowed() && LGIsStockTabBar(self) &&
+                 !LGIsCarPlayView(self) && self.window &&
+                 objc_getAssociatedObject(self, kLGTabBarGlassKey);
+    BOOL wasLayingOut = [objc_getAssociatedObject(self, kLGTabBarNativeLayoutKey) boolValue];
+    if (remap && !wasLayingOut)
+        objc_setAssociatedObject(self, kLGTabBarNativeLayoutKey, @YES,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     %orig;
+    if (remap && !wasLayingOut) {
+        objc_setAssociatedObject(self, kLGTabBarNativeLayoutKey, nil,
+                                 OBJC_ASSOCIATION_ASSIGN);
+        for (UIView *button in LGStockTabBarButtons(self)) {
+            NSValue *original = objc_getAssociatedObject(button, kLGTabBarOriginalButtonFrameKey);
+            if (original) {
+                button.frame = original.CGRectValue;
+                LGCenterStockTabBarButtonContent(button);
+            }
+        }
+    }
     LGStyleStockTabBar(self);
-    if (LGTabBarAllowed() && !LGIsCarPlayView(self)) LGStartTabBarLumaSampling(self);
     LGScheduleTabBarDump(self, @"layoutSubviews");
 }
 
@@ -1941,6 +1910,7 @@ static void LGScheduleTabBarDump(UITabBar *bar, NSString *reason) {
 
 - (void)setItems:(NSArray<UITabBarItem *> *)items animated:(BOOL)animated {
     %orig(items, animated);
+    [self setNeedsLayout];
     LGStyleStockTabBar(self);
     LGScheduleTabBarDump(self, @"setItems");
 }
@@ -1949,6 +1919,15 @@ static void LGScheduleTabBarDump(UITabBar *bar, NSString *reason) {
     %orig(item);
     LGStyleStockTabBar(self);
     LGScheduleTabBarDump(self, @"setSelectedItem");
+}
+
+- (void)traitCollectionDidChange:(UITraitCollection *)previous {
+    %orig;
+    if (!previous || previous.userInterfaceStyle != self.traitCollection.userInterfaceStyle) {
+        objc_setAssociatedObject(self, kLGTabBarAppearanceConfiguredKey, nil,
+                                 OBJC_ASSOCIATION_ASSIGN);
+        LGStyleStockTabBar(self);
+    }
 }
 
 %end

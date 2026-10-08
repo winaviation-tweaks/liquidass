@@ -3,7 +3,7 @@
 
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
-#import "../Shared/LGSharedSupport.h"
+#import "Shared/LGSharedSupport.h"
 
 static BOOL kIsEnabled = YES;
 static BOOL kIsEnabledForSystemWidgets = YES;

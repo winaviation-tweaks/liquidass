@@ -109,16 +109,16 @@ static NSString *LGLogFilePath(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
 #if TARGET_OS_SIMULATOR
-        sPath = @"/tmp/liquidglass.log";
+        sPath = @"/tmp/lg-springboard.log";
 #else
 
         if ([NSBundle.mainBundle.bundleIdentifier
                 isEqualToString:@"com.apple.mobilesafari"]) {
             NSString *temporaryDirectory = NSTemporaryDirectory();
             sPath = [temporaryDirectory
-                stringByAppendingPathComponent:@"liquidglass.log"];
+                stringByAppendingPathComponent:@"lg-springboard.log"];
         } else {
-            sPath = @"/var/mobile/Library/Accessibility/liquidglass.log";
+            sPath = @"/var/mobile/Library/Accessibility/lg-springboard.log";
         }
 #endif
     });
@@ -188,11 +188,13 @@ static NSDictionary<NSString *, id> *LGCopyPreferencesDictionary(void) {
                                                        (__bridge CFStringRef)LGPrefsDomain,
                                                        kCFPreferencesCurrentUser,
                                                        kCFPreferencesAnyHost);
-    NSDictionary *dictionary = CFBridgingRelease(values);
-    if (![dictionary isKindOfClass:[NSDictionary class]]) {
-        return @{};
+    NSMutableDictionary *dictionary = [CFBridgingRelease(values) mutableCopy] ?: [NSMutableDictionary dictionary];
+    NSString *plistPath = jbroot(@"/var/mobile/Library/Preferences/dylv.liquidassprefs.plist");
+    NSDictionary *diskDict = [NSDictionary dictionaryWithContentsOfFile:plistPath];
+    if (diskDict.count) {
+        [dictionary addEntriesFromDictionary:diskDict];
     }
-    return dictionary;
+    return [dictionary copy];
 }
 
 static void LGPreferencesChanged(CFNotificationCenterRef center,

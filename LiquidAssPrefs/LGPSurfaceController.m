@@ -62,7 +62,7 @@ static CGFloat LGGoToTopCornerRadiusForView(UIView *view) {
     UIStackView *_jumpStack;
     NSMutableDictionary<NSString *, UIView *> *_sectionViews;
     NSMutableArray<UIView *> *_orderedSectionViews;
-    UIView *_respringBar;
+    UIView *_applyBar;
     UIView *_scrollTopButton;
     NSLayoutConstraint *_scrollTopBottomConstraint;
     BOOL _scrollTopButtonVisible;
@@ -177,14 +177,14 @@ static CGFloat LGGoToTopCornerRadiusForView(UIView *view) {
     [super viewDidLoad];
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
     [self configureCustomBackButton];
-    self.navigationItem.rightBarButtonItem = LGMakeCircularMenuItem(self, @selector(handleApplyPressed),
+    self.navigationItem.rightBarButtonItem = LGMakeCircularMenuItem(self, @selector(handleRespringPressed),
                                                                       @selector(handleResetPressed),
                                                                       LGLocalized(@"prefs.button.reset"));
     LGRefreshCircularBackItem(self.navigationItem.rightBarButtonItem);
     [self applyNavigationBarStyle];
     LGInstallScrollableStack(self, 23.25, 12.0, &_scrollView, &_contentStack);
     _scrollView.delegate = self;
-    LGInstallBottomRespringBar(self, &_respringBar);
+    LGInstallBottomApplyBar(self, &_applyBar);
     _scrollTopButton = [self makeScrollTopButton];
     [self.view addSubview:_scrollTopButton];
     UILayoutGuide *guide = self.view.safeAreaLayoutGuide;
@@ -196,7 +196,7 @@ static CGFloat LGGoToTopCornerRadiusForView(UIView *view) {
 
     [self reloadVisibleSettings];
     LGObservePrefsNotifications(self);
-    [self updateRespringBarAnimated:NO];
+    [self updateApplyBarAnimated:NO];
     _scrollTopButtonVisible = NO;
     [self updateScrollTopButtonAnimated:NO];
     [[NSNotificationCenter defaultCenter] addObserver:self
@@ -217,13 +217,16 @@ static CGFloat LGGoToTopCornerRadiusForView(UIView *view) {
 
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
-    if (_screenIdentifier.length) {
-        LGSetLastSurfaceIdentifier(_screenIdentifier);
+    UINavigationController *navigation = self.navigationController;
+    if (navigation.viewControllers.count > 1) {
+        UIGestureRecognizer *edgePop = navigation.interactivePopGestureRecognizer;
+        edgePop.delegate = nil;
+        edgePop.enabled = YES;
     }
     LGRefreshCircularBackItem(self.navigationItem.leftBarButtonItem);
     LGRefreshCircularBackItem(self.navigationItem.rightBarButtonItem);
     [self refreshScrollTopButtonBackdrop];
-    LGScheduleRespringBarGlassRefresh(_respringBar);
+    LGScheduleApplyBarGlassRefresh(_applyBar);
 }
 
 - (void)viewWillDisappear:(BOOL)animated {
@@ -237,7 +240,7 @@ static CGFloat LGGoToTopCornerRadiusForView(UIView *view) {
     _lastBackdropLayoutSize = layoutSize;
     LGRefreshCircularBackItem(self.navigationItem.leftBarButtonItem);
     LGRefreshCircularBackItem(self.navigationItem.rightBarButtonItem);
-    LGRefreshRespringBarGlass(_respringBar);
+    LGRefreshApplyBarGlass(_applyBar);
     [self refreshScrollTopButtonBackdrop];
 }
 
@@ -253,7 +256,6 @@ static CGFloat LGGoToTopCornerRadiusForView(UIView *view) {
 
 - (void)handleBackPressed {
     if (self.navigationController && self.navigationController.topViewController != self) return;
-    LGClearLastSurfaceIdentifierIfMatching(_screenIdentifier);
     [self.navigationController popViewControllerAnimated:YES];
 }
 
@@ -307,7 +309,8 @@ static void LGRestartAssistiveTouchDaemon(void) {
 }
 
 - (void)handleApplyPressed {
-    LGForceSynchronizePreferences();
+    LGLog(@"[prefs-apply-ui] surface Yes tapped id=%@", _screenIdentifier);
+    LGApplyBarBeginSaving(_applyBar);
     if ([_screenIdentifier isEqualToString:LGPrefsSurfaceAssistiveTouch]) {
         CFPreferencesSetAppValue(CFSTR("AssistiveTouch.LightTintColor"), NULL, (__bridge CFStringRef)LGPrefsDomain);
         CFPreferencesSetAppValue(CFSTR("AssistiveTouch.DarkTintColor"), NULL, (__bridge CFStringRef)LGPrefsDomain);
@@ -317,6 +320,13 @@ static void LGRestartAssistiveTouchDaemon(void) {
         [generator prepare];
         [generator impactOccurred];
     }
+    __weak typeof(self) weakSelf = self;
+    LGForceSynchronizePreferencesWithCompletion(^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf || !LGApplyBarIsSaving(strongSelf->_applyBar)) return;
+        LGApplyBarFinishSaving(strongSelf->_applyBar);
+        [strongSelf updateApplyBarAnimated:YES];
+    });
 }
 
 - (void)performAnimatedPreferenceReset {
@@ -376,14 +386,12 @@ static void LGRestartAssistiveTouchDaemon(void) {
 }
 
 - (void)handleRespringPressed {
-    LGSetRespringBarDismissed(YES);
-    [self updateRespringBarAnimated:YES];
+    LGLog(@"[prefs-respring] menu activated");
     LGPresentRespringConfirmation(self);
 }
 
-- (void)handleLaterPressed {
-    LGSetRespringBarDismissed(YES);
-    [self updateRespringBarAnimated:YES];
+- (void)handleDiscardPressed {
+    LGDiscardPendingPreferences();
 }
 
 - (void)exportPreferences {
@@ -495,7 +503,7 @@ static void LGRestartAssistiveTouchDaemon(void) {
 
     [self reloadLocalizedContent];
     [self reloadVisibleSettings];
-    [self updateRespringBarAnimated:NO];
+    [self updateApplyBarAnimated:NO];
     LGPresentInfoSheet(self,
                        LGLocalized(@"prefs.misc.import_prefs.title"),
                        LGLocalized(@"prefs.import_prefs.success"));
@@ -509,9 +517,16 @@ static void LGRestartAssistiveTouchDaemon(void) {
     [self animateVisibleControlsToDefaults];
 }
 
-- (void)handleRespringStateChanged:(NSNotification *)notification {
+- (void)handlePendingPreferencesChanged:(NSNotification *)notification {
     (void)notification;
-    [self updateRespringBarAnimated:YES];
+    [self updateApplyBarAnimated:YES];
+}
+
+- (void)handlePendingPreferencesDiscarded:(NSNotification *)notification {
+    (void)notification;
+    if (!self.isViewLoaded) return;
+    [self reloadLocalizedContent];
+    [self reloadVisibleSettings];
 }
 
 - (void)handleLanguageChanged:(NSNotification *)notification {
@@ -519,15 +534,21 @@ static void LGRestartAssistiveTouchDaemon(void) {
     if (!self.isViewLoaded) return;
     [self reloadLocalizedContent];
     [self reloadVisibleSettings];
-    [self updateRespringBarAnimated:NO];
+    [self updateApplyBarAnimated:NO];
 }
 
-- (void)updateRespringBarAnimated:(BOOL)animated {
-    BOOL shouldShow = LGNeedsRespring() && !LGRespringBarDismissed();
-    if (!_respringBar) return;
-    LGRefreshRespringBarGlass(_respringBar);
-    _scrollTopBottomConstraint.constant = shouldShow ? -108.0 : -12.0;
-    if (shouldShow == !_respringBar.hidden) {
+- (void)updateApplyBarAnimated:(BOOL)animated {
+    BOOL shouldShow = LGHasPendingPreferences();
+    if (!_applyBar) return;
+    LGRefreshApplyBarGlass(_applyBar);
+    _scrollTopBottomConstraint.constant = shouldShow ? -105.0 : -12.0;
+    if (shouldShow && LGApplyBarIsSaving(_applyBar))
+        LGApplyBarShowEditing(_applyBar);
+    if (!shouldShow && LGApplyBarIsSaving(_applyBar)) {
+        LGScheduleApplyBarGlassRefresh(_applyBar);
+        return;
+    }
+    if (shouldShow == !_applyBar.hidden) {
         if (animated && !_scrollTopButton.hidden) {
             [UIView animateWithDuration:0.22 animations:^{
                 [self.view layoutIfNeeded];
@@ -536,37 +557,37 @@ static void LGRestartAssistiveTouchDaemon(void) {
             [self.view layoutIfNeeded];
         }
         if (shouldShow) {
-            LGScheduleRespringBarGlassRefresh(_respringBar);
+            LGScheduleApplyBarGlassRefresh(_applyBar);
         }
         return;
     }
     if (shouldShow) {
-        _respringBar.hidden = NO;
-        LGRefreshRespringBarGlass(_respringBar);
+        _applyBar.hidden = NO;
+        LGRefreshApplyBarGlass(_applyBar);
         if (animated) {
             [UIView animateWithDuration:0.22 animations:^{
-                _respringBar.alpha = 1.0;
-                _respringBar.transform = CGAffineTransformIdentity;
+                _applyBar.alpha = 1.0;
+                _applyBar.transform = CGAffineTransformIdentity;
                 [self.view layoutIfNeeded];
             } completion:^(__unused BOOL finished) {
-                LGRefreshRespringBarGlass(_respringBar);
+                LGRefreshApplyBarGlass(_applyBar);
             }];
         } else {
-            _respringBar.alpha = 1.0;
-            _respringBar.transform = CGAffineTransformIdentity;
+            _applyBar.alpha = 1.0;
+            _applyBar.transform = CGAffineTransformIdentity;
             [self.view layoutIfNeeded];
-            LGRefreshRespringBarGlass(_respringBar);
+            LGRefreshApplyBarGlass(_applyBar);
         }
-        LGScheduleRespringBarGlassRefresh(_respringBar);
+        LGScheduleApplyBarGlassRefresh(_applyBar);
     } else {
         void (^hideBlock)(void) = ^{
-            _respringBar.alpha = 0.0;
-            _respringBar.transform = CGAffineTransformMakeTranslation(0.0, 10.0);
+            _applyBar.alpha = 0.0;
+            _applyBar.transform = CGAffineTransformMakeTranslation(0.0, 10.0);
             [self.view layoutIfNeeded];
         };
         void (^completion)(BOOL) = ^(BOOL finished) {
             (void)finished;
-            _respringBar.hidden = YES;
+            _applyBar.hidden = YES;
         };
         if (animated) {
             [UIView animateWithDuration:0.18 animations:hideBlock completion:completion];
@@ -1049,7 +1070,7 @@ static void LGRestartAssistiveTouchDaemon(void) {
             _lastFloatingGlassScrollRefreshTime = now;
             LGRefreshCircularBackItem(self.navigationItem.leftBarButtonItem);
             LGRefreshCircularBackItem(self.navigationItem.rightBarButtonItem);
-            LGRefreshRespringBarGlass(_respringBar);
+            LGRefreshApplyBarGlass(_applyBar);
             [self refreshScrollTopButtonBackdrop];
         }
     }
@@ -1197,7 +1218,7 @@ static void LGRestartAssistiveTouchDaemon(void) {
                             if (!confirmedSender) return;
                             [confirmedSender setOn:YES animated:YES];
                             LGWritePreferenceAndMaybeRequireRespring(item[@"key"], @YES);
-                            [self handleRespringStateChanged:nil];
+                            [self updateApplyBarAnimated:YES];
                             if ([item[@"controls_following_panel"] boolValue]) {
                                 [self updatePanelsControlledByEnabledKey:item[@"key"]
                                                                  enabled:YES
@@ -1215,17 +1236,21 @@ static void LGRestartAssistiveTouchDaemon(void) {
             [self configureCustomBackButton];
             [self updateScrollTopButtonAnimated:YES];
             [self refreshScrollTopButtonBackdrop];
-            LGRefreshRespringBarGlass(_respringBar);
+            LGRefreshApplyBarGlass(_applyBar);
         } else if ([item[@"key"] hasPrefix:@"Specular.Motion."] || [item[@"key"] hasSuffix:@".SpecularEnabled"]) {
             LGWritePreference(item[@"key"], @(sender.isOn));
             CFPreferencesSetAppValue((__bridge CFStringRef)item[@"key"],
                                      (__bridge CFPropertyListRef)@(sender.isOn),
                                      (__bridge CFStringRef)LGPrefsDomain);
             CFPreferencesAppSynchronize((__bridge CFStringRef)LGPrefsDomain);
+            NSString *plistPath = jbroot(@"/var/mobile/Library/Preferences/dylv.liquidassprefs.plist");
+            NSMutableDictionary *diskDict = [NSMutableDictionary dictionaryWithContentsOfFile:plistPath] ?: [NSMutableDictionary dictionary];
+            diskDict[item[@"key"]] = @(sender.isOn);
+            [diskDict writeToFile:plistPath atomically:YES];
             notify_post(LGPrefsChangedNotificationCString);
         } else {
             LGWritePreferenceAndMaybeRequireRespring(item[@"key"], @(sender.isOn));
-            [self handleRespringStateChanged:nil];
+            [self updateApplyBarAnimated:YES];
         }
         if ([item[@"controls_following_panel"] boolValue]) {
             [self updatePanelsControlledByEnabledKey:item[@"key"] enabled:sender.isOn animated:YES];
@@ -1345,7 +1370,7 @@ static void LGRestartAssistiveTouchDaemon(void) {
                 if ([item[@"reload_on_change"] boolValue]) {
                     [strongSelf updateVisibleValueControlledItemsAnimated:YES];
                 }
-                [strongSelf updateRespringBarAnimated:YES];
+                [strongSelf updateApplyBarAnimated:YES];
             }
         }];
         if ([action respondsToSelector:@selector(setState:)]) {
@@ -1484,7 +1509,18 @@ static void LGRestartAssistiveTouchDaemon(void) {
                                  (__bridge CFPropertyListRef)value,
                                  (__bridge CFStringRef)LGPrefsDomain);
         CFPreferencesAppSynchronize((__bridge CFStringRef)LGPrefsDomain);
-        notify_post(LGPrefsChangedNotificationCString);
+        NSString *plistPath = jbroot(@"/var/mobile/Library/Preferences/dylv.liquidassprefs.plist");
+        NSMutableDictionary *diskDict = [NSMutableDictionary dictionaryWithContentsOfFile:plistPath] ?: [NSMutableDictionary dictionary];
+        diskDict[item[@"key"]] = value;
+        [diskDict writeToFile:plistPath atomically:YES];
+        if ([item[@"key"] isEqualToString:@"Renderer.SpecularType"]) {
+            notify_post("dylv.liquidglass/SpecularTypeChanged");
+            if ([self->_screenIdentifier isEqualToString:LGPrefsSurfaceMoreOptions]) {
+                [self reloadLocalizedContent];
+                [self reloadVisibleSettings];
+            }
+        } else
+            notify_post(LGPrefsChangedNotificationCString);
     }] forControlEvents:UIControlEventValueChanged];
 
     [stack addArrangedSubview:titleLabel];
@@ -1576,6 +1612,10 @@ static void LGRestartAssistiveTouchDaemon(void) {
                                      (__bridge CFPropertyListRef)@(value),
                                      (__bridge CFStringRef)LGPrefsDomain);
             CFPreferencesAppSynchronize((__bridge CFStringRef)LGPrefsDomain);
+            NSString *plistPath = jbroot(@"/var/mobile/Library/Preferences/dylv.liquidassprefs.plist");
+            NSMutableDictionary *diskDict = [NSMutableDictionary dictionaryWithContentsOfFile:plistPath] ?: [NSMutableDictionary dictionary];
+            diskDict[preferenceKey] = @(value);
+            [diskDict writeToFile:plistPath atomically:YES];
             notify_post(LGPrefsChangedNotificationCString);
         }
     }] forControlEvents:commitEvents];

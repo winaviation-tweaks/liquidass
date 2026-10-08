@@ -28,7 +28,7 @@
 #endif
 
 // apparently the only path backboardd could write to outside /tmp/ or /var/jb/*
-#define LG_LOG_PATH "/var/mobile/Library/Accessibility/liquidglass.log"
+#define LG_LOG_PATH "/var/mobile/Library/Accessibility/lg-backboardd.log"
 #define LG_SAFE_MODE_LOG_PATH "/var/mobile/Library/Accessibility/liquidass-safemode.log"
 #define LG_SAFE_MODE_STATE_PATH "/var/mobile/Library/Accessibility/liquidass-backboardd-guard.bin"
 #define LG_SAFE_MODE_PENDING_PATH "/var/mobile/Library/Accessibility/liquidass-backboardd-alert"
@@ -45,7 +45,9 @@ static void lgClearAccessibilityFiles(void) {
     struct dirent *entry = NULL;
     while ((entry = readdir(directory))) {
         if (strncmp(entry->d_name, "liquidass", 9) != 0 &&
-            strncmp(entry->d_name, "liquidglass", 11) != 0) continue;
+            strncmp(entry->d_name, "liquidglass", 11) != 0 &&
+            strncmp(entry->d_name, "lg-", 3) != 0) continue;
+        if (strcmp(entry->d_name, "lg-springboard.log") == 0) continue;
         char path[PATH_MAX] = {};
         snprintf(path, sizeof(path), "%s/%s", directoryPath, entry->d_name);
         unlink(path);
@@ -308,7 +310,6 @@ typedef struct {
     simd_float2 shapeSize;
     float       useGlyphMask;
     float       dispersionStrength;
-    float       fresnelGlareStrength;
     float       borderWidthPixels;
     simd_float4 tintColor;
 } LGUniforms;
@@ -464,7 +465,6 @@ struct Uniforms {
     float2 shapeSize;
     float  useGlyphMask;
     float  dispersionStrength;
-    float  fresnelGlareStrength;
     float  borderWidthPixels;
     float4 tintColor;
 };
@@ -473,75 +473,6 @@ float quartzGlassEdgeProfile(float distanceFromEdge,
                              float refractionHeight) {
     float t = saturate(distanceFromEdge / max(refractionHeight, 0.001));
     return 1.0 - sqrt(t * (2.0 - t));
-}
-
-float quartzGlassHighlight(float distanceFromEdge,
-                           float bezelWidth,
-                           float2 surfaceNormal,
-                           float strength,
-                           float angle) {
-    float normalLength = max(length(surfaceNormal), 0.001);
-    float2 normal = surfaceNormal / normalLength;
-    float ringWidth = clamp(bezelWidth * 0.24, 1.0, 2.5);
-    float aa = 1.0;
-
-    float outerCoverage = saturate(distanceFromEdge / aa + 0.5);
-    float innerCoverage = saturate((ringWidth - distanceFromEdge) / aa + 0.5);
-    float ring = outerCoverage * innerCoverage;
-    float radial = saturate(distanceFromEdge / ringWidth);
-    ring *= 1.0 - radial;
-
-    float2 lightDirection = float2(cos(angle), sin(angle));
-    float threshold = 0.15;
-    float directional = saturate((dot(lightDirection, normal) - threshold) /
-                                 max(1.0 - threshold, 0.0001));
-    float highlight = ring * directional;
-
-    float oppositeAttenuation = 1.35;
-    highlight /= max(1.0 + (1.0 - highlight) * oppositeAttenuation,
-                     0.0001);
-    return highlight * max(strength, 0.0);
-}
-
-float linearize(float c) {
-    return c > 0.04045 ? pow((c + 0.055) / 1.055, 2.4) : c / 12.92;
-}
-float gammaEncode(float c) {
-    return c <= 0.0031308 ? 12.92 * c : 1.055 * pow(c, 1.0 / 2.4) - 0.055;
-}
-
-float3 srgbToXyz(float3 rgb) {
-    float3 l = float3(linearize(rgb.r), linearize(rgb.g), linearize(rgb.b));
-    return float3(dot(l, float3(0.4124, 0.3576, 0.1805)),
-                  dot(l, float3(0.2126, 0.7152, 0.0722)),
-                  dot(l, float3(0.0193, 0.1192, 0.9505)));
-}
-float3 xyzToSrgb(float3 xyz) {
-    float3 l = float3(dot(xyz, float3( 3.2406,-1.5372,-0.4986)),
-                      dot(xyz, float3(-0.9689, 1.8758, 0.0415)),
-                      dot(xyz, float3( 0.0557,-0.2040, 1.0570)));
-    return clamp(float3(gammaEncode(l.r), gammaEncode(l.g), gammaEncode(l.b)), 0.0, 1.0);
-}
-
-float labF(float t)    { float t3 = t*t*t; return t3>0.008856? pow(t,1.0/3.0) : 7.787*t+16.0/116.0; }
-float labInvF(float t) { float t3 = t*t*t; return t3>0.008856? t3 : (t-16.0/116.0)/7.787; }
-
-float3 xyzToLab(float3 xyz) {
-    float3 n = xyz / float3(0.95047, 1.0, 1.08883);
-    float fx = labF(n.x), fy = labF(n.y), fz = labF(n.z);
-    return float3(116.0*fy - 16.0, 500.0*(fx-fy), 200.0*(fy-fz));
-}
-float3 labToXyz(float3 lab) {
-    float fy = (lab.x+16.0)/116.0, fx = fy+lab.y/500.0, fz = fy-lab.z/200.0;
-    return float3(0.95047*labInvF(fx), labInvF(fy), 1.08883*labInvF(fz));
-}
-float3 srgbToLch(float3 rgb) {
-    float3 lab = xyzToLab(srgbToXyz(rgb));
-    return float3(lab.x, length(lab.yz), atan2(lab.z, lab.y));
-}
-float3 lchToSrgb(float3 lch) {
-    float3 lab = float3(lch.x, cos(lch.z)*lch.y, sin(lch.z)*lch.y);
-    return xyzToSrgb(labToXyz(lab));
 }
 
 float bottomRoundedBoxDistance(float2 point, float2 size, float radius) {
@@ -871,14 +802,6 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
     }
 
     float3 outRGB = mix(bg.rgb, u.tintColor.rgb, u.tintColor.a);
-    float highlight = quartzGlassHighlight(distFromSide, bezel, dir,
-                                           u.fresnelGlareStrength,
-                                           -0.78539816339) *
-                      edgeOpacity;
-    float luminance = dot(outRGB, float3(0.2126, 0.7152, 0.0722));
-    highlight *= mix(0.32, 1.0, luminance);
-    highlight = min(highlight, 0.22);
-    outRGB = 1.0 - (1.0 - outRGB) * (1.0 - highlight);
     if (subShape && distFromSide <= u.borderWidthPixels)
         outRGB = 1.0 - (1.0 - outRGB) * 0.82;
     return float4(outRGB, edgeOpacity);
@@ -1111,7 +1034,6 @@ static void ensureUniforms(__unsafe_unretained id<MTLDevice> device, uint64_t w,
     u->shapeSize               = simd_make_float2(0.f, 0.f);
     u->useGlyphMask            = 0.f;
     u->dispersionStrength      = 5.0f;
-    u->fresnelGlareStrength    = 0.5f;
     u->borderWidthPixels       = 2.0f;
     lglog("uniforms buffer allocated (geometry refreshed per-frame)");
 }
@@ -1156,7 +1078,6 @@ static_assert(kHostCount == LGHostIdentifierCount, "registry and renderer host o
 static LGHostParams g_hostParams[kHostCount];
 static uint32_t g_darkAtoms[kHostCount];
 static bool         g_hostParamsInit = false;
-static float        g_fresnelGlareStrength = 0.5f;
 static float        g_coverSheetCornerRadiusPoints = 64.0f;
 
 struct LGRadiusRoute { int host; float radiusRatio; bool dark; };
@@ -1252,9 +1173,6 @@ static void lgReloadHostPrefs(void) {
     NSNumber *debugLogging = prefs[@"Debug.Logging.Enabled"];
     gLGBackboardDebugLogging = [debugLogging isKindOfClass:NSNumber.class]
         ? debugLogging.boolValue : false;
-    NSNumber *fresnelStrength = prefs[@"Renderer.FresnelGlareStrength"];
-    g_fresnelGlareStrength = [fresnelStrength isKindOfClass:NSNumber.class]
-        ? fminf(1.0f, fmaxf(0.0f, fresnelStrength.floatValue)) : 0.5f;
     g_coverSheetCornerRadiusPoints = 64.0f;
     NSNumber *coverSheetCornerRadius = prefs[@"CoverSheet.CornerRadius"];
     if ([coverSheetCornerRadius isKindOfClass:[NSNumber class]]) {
@@ -1330,7 +1248,7 @@ static void lgStartPrefsObserver(void) {
         NULL, CFNotificationSuspensionBehaviorCoalesce);
 }
 
-static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
+static void CR13(void *self, void *filter, void *layer, void *ctx,
                                float opacity, void *surface, float scale,
                                bool flag, void *cm, void *shape, float *out)
 {
@@ -1348,7 +1266,7 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
     auto *surf     = (uint8_t *)surface;
 
     if (g_cmdBufOffset < 0) {
-        lglog("ourCustomRender13: command-buffer offset unresolved, skipping");
+        lglog("CR13: command-buffer offset unresolved, skipping");
         return;
     }
 
@@ -1357,7 +1275,7 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
         ? *(void **)(surf + g_sourceTextureOffset) : nullptr;
 
     if (!rawCmdBuf || !rawOrigTex) {
-        lglog("ourCustomRender13: early exit, cmdBuf=%p origTex=%p", rawCmdBuf, rawOrigTex);
+        lglog("CR13: early exit, cmdBuf=%p origTex=%p", rawCmdBuf, rawOrigTex);
         return;
     }
 
@@ -1365,18 +1283,18 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
     __unsafe_unretained id<MTLTexture>       origTex = (__bridge id<MTLTexture>)rawOrigTex;
 
     __unsafe_unretained id<MTLDevice> device = origTex.device;
-    if (!device) { lglog("ourCustomRender13: origTex has no device, skip"); return; }
+    if (!device) { lglog("CR13: origTex has no device, skip"); return; }
 
     uint64_t w = (uint64_t)origTex.width;
     uint64_t h = (uint64_t)origTex.height;
-    if (w == 0 || h == 0) { lglog("ourCustomRender13: zero dims, skip"); return; }
+    if (w == 0 || h == 0) { lglog("CR13: zero dims, skip"); return; }
     R13TRACE("R13[%llu] cmdBuf=%p origTex=%p device=%p dims=%llux%llu", callN, rawCmdBuf, rawOrigTex, (__bridge void *)device, w, h);
 
     ensurePipeline(device);
-    if (!g_shaderLibrary) { lglog("ourCustomRender13: no shader library"); return; }
+    if (!g_shaderLibrary) { lglog("CR13: no shader library"); return; }
 
     ensureUniforms(device, w, h);
-    if (!g_uniformsBuf) { lglog("ourCustomRender13: no uniforms buf"); return; }
+    if (!g_uniformsBuf) { lglog("CR13: no uniforms buf"); return; }
     updateUniformsForFrame(w, h);
     R13TRACE("R13[%llu] pipeline+uniforms ready", callN);
 
@@ -1399,8 +1317,6 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
     lu.refractionScale    = hp->refractionScale;
     lu.refractiveIndex    = hp->refractiveIndex;
     lu.dispersionStrength = hp->dispersionStrength;
-    lu.fresnelGlareStrength = !strcmp(hp->prefPrefix, "Clock")
-        ? g_fresnelGlareStrength : 0.0f;
     lu.tintColor          = darkTint ? simd_make_float4(hp->darkTintR, hp->darkTintG, hp->darkTintB, hp->darkTintStrength)
                                   : simd_make_float4(hp->tintR, hp->tintG, hp->tintB, hp->tintStrength);
 
@@ -1577,7 +1493,7 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
         !(destTex.usage & MTLTextureUsageRenderTarget)) {
         static int sBadDestinationLogs = 0;
         if (__sync_fetch_and_add(&sBadDestinationLogs, 1) < 20) {
-            lglog("ourCustomRender13: unusable CA destination atom=0x%x surf=%p tex=%p src=%llux%llu dst=%lux%lu usage=%lu; kept stock pass",
+            lglog("CR13: unusable CA destination atom=0x%x surf=%p tex=%p src=%llux%llu dst=%lux%lu usage=%lu; kept stock pass",
                   ftype, destSurf, rawDestTex, w, h,
                   (unsigned long)destTex.width, (unsigned long)destTex.height,
                   (unsigned long)destTex.usage);
@@ -1600,7 +1516,7 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
              callN, destSurf, rawDestTex,
              (unsigned long)destTex.width, (unsigned long)destTex.height);
 
-    if (!g_stopEncoders) { lglog("ourCustomRender13: null stopEncoders"); return; }
+    if (!g_stopEncoders) { lglog("CR13: null stopEncoders"); return; }
     R13TRACE("R13[%llu] before stopEncoders(%p)", callN, (void *)g_stopEncoders);
     g_stopEncoders(ctx);
     uint64_t t_afterStop = mach_absolute_time();
@@ -1609,7 +1525,7 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
     rawCmdBuf = *(void **)(metalCtx + g_cmdBufOffset);
     cmdBuf = rawCmdBuf ? (__bridge id<MTLCommandBuffer>)rawCmdBuf : nil;
     if (!cmdBuf) {
-        lglog("ourCustomRender13: command buffer unavailable after stopEncoders");
+        lglog("CR13: command buffer unavailable after stopEncoders");
         return;
     }
 
@@ -1618,7 +1534,7 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
     id<MTLRenderPipelineState> renderPipeline =
         renderPipelineForFormat(device, destTex.pixelFormat);
     if (!renderPipeline) {
-        lglog("ourCustomRender13: no render pipeline, kept stock pass");
+        lglog("CR13: no render pipeline, kept stock pass");
         return;
     }
 
@@ -1627,7 +1543,7 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
     pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
     pass.colorAttachments[0].storeAction = MTLStoreActionStore;
     id<MTLRenderCommandEncoder> enc = [cmdBuf renderCommandEncoderWithDescriptor:pass];
-    if (!enc) { lglog("ourCustomRender13: nil render encoder"); return; }
+    if (!enc) { lglog("CR13: nil render encoder"); return; }
     [enc setRenderPipelineState:renderPipeline];
     [enc setFragmentTexture:glassSourceTexture atIndex:0];
     [enc setFragmentTexture:clockMask atIndex:1];
@@ -1661,11 +1577,11 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
 }
 
 // cloned descriptors must report non identity while hooked descriptors keep stock identity
-static int ourIdentityStub(void *self, void *filter) {
+static int identityStub(void *self, void *filter) {
     static bool identityLogged = false;
     if (!identityLogged) {
         identityLogged = true;
-        lglog("ourIdentityStub: first call, CA is dispatching into our vtable (self=%p filter=%p)", self, filter);
+        lglog("identityStub: first call, CA is dispatching into our vtable (self=%p filter=%p)", self, filter);
     }
     return 0;
 }
@@ -1677,7 +1593,7 @@ static bool lgIsCustomAtom(uint32_t atom) {
     return found;
 }
 
-static uint64_t ourCustomEdgeInfo(void *self, void *filter, void *layer,
+static uint64_t customEdgeInfo(void *self, void *filter, void *layer,
                                   void *ctx, void *bounds,
                                   simd_float2 *edge, bool *flag) {
     return g_origGaussEdgeInfo
@@ -1685,7 +1601,7 @@ static uint64_t ourCustomEdgeInfo(void *self, void *filter, void *layer,
         : 0;
 }
 
-static uint64_t ourGaussianEdgeInfoHook(void *self, void *filter, void *layer,
+static uint64_t gaussEdgeInfoHook(void *self, void *filter, void *layer,
                                         void *ctx, void *bounds,
                                         simd_float2 *edge, bool *flag) {
     return g_origGaussEdgeInfo
@@ -1693,7 +1609,7 @@ static uint64_t ourGaussianEdgeInfoHook(void *self, void *filter, void *layer,
         : 0;
 }
 
-static void ourGaussianRenderHook(void *self, void *filter, void *layer, void *ctx,
+static void gaussRenderHook(void *self, void *filter, void *layer, void *ctx,
                                   float opacity, void *surface, float scale,
                                   bool flag, void *cm, void *shape, float *out) {
     uint32_t atom = filter
@@ -1704,7 +1620,7 @@ static void ourGaussianRenderHook(void *self, void *filter, void *layer, void *c
             lglog("hook: first custom render atom=0x%x self=%p filter=%p",
                   atom, self, filter);
         }
-        ourCustomRender13(self, filter, layer, ctx, opacity, surface,
+        CR13(self, filter, layer, ctx, opacity, surface,
                           scale, flag, cm, shape, out);
         return;
     }
@@ -1719,7 +1635,7 @@ static void ourGaussianRenderHook(void *self, void *filter, void *layer, void *c
     }
 }
 
-static void ourGaussianRender14Hook(void *self, void *filter, void *layer, void *ctx,
+static void gaussRender14Hook(void *self, void *filter, void *layer, void *ctx,
                                     float opacity, void *surface, float scale,
                                     simd_float2 offset, void *cm, void *shape,
                                     float *out) {
@@ -1733,7 +1649,7 @@ static void ourGaussianRender14Hook(void *self, void *filter, void *layer, void 
         }
         g_inLegacyRender = true;
         g_legacyRenderOffset = offset;
-        ourCustomRender13(self, filter, layer, ctx, opacity, surface,
+        CR13(self, filter, layer, ctx, opacity, surface,
                           scale, false, cm, shape, out);
         g_inLegacyRender = false;
         return;
@@ -1744,7 +1660,7 @@ static void ourGaussianRender14Hook(void *self, void *filter, void *layer, void 
     }
 }
 
-static int ourGaussianIdentityHook(void *self, void *filter) {
+static int gaussIdentityHook(void *self, void *filter) {
     uint32_t atom = filter
         ? *(uint32_t *)((uint8_t *)filter + g_filterAtomOffset) : 0;
     if (lgIsCustomAtom(atom)) {
@@ -1832,7 +1748,7 @@ static bool lgInstallGaussianHooks(void *identityEntry, void *edgeInfoEntry,
         } else {
             void *identityTrampoline = nullptr;
             void *identityReplacement =
-                LGSymStripCode((void *)&ourGaussianIdentityHook);
+                LGSymStripCode((void *)&gaussIdentityHook);
             lglog("hook: installing Gaussian identity target=%p replacement=%p",
                   identityTarget, identityReplacement);
             g_hookFunction(identityTarget, identityReplacement, &identityTrampoline);
@@ -1858,7 +1774,7 @@ static bool lgInstallGaussianHooks(void *identityEntry, void *edgeInfoEntry,
         g_origGaussEdgeInfo = (EdgeInfoFn)LGSymMakeCallable(edgeInfoEntry);
         lglog("hook: edge-info probe state unavailable; skipping hook");
     } else {
-        void *edgeReplacement = LGSymStripCode((void *)&ourGaussianEdgeInfoHook);
+        void *edgeReplacement = LGSymStripCode((void *)&gaussEdgeInfoHook);
         lglog("hook: installing Gaussian edge-info target=%p replacement=%p",
               edgeTarget, edgeReplacement);
         g_hookFunction(edgeTarget, edgeReplacement, &edgeTrampoline);
@@ -1889,8 +1805,8 @@ static bool lgInstallGaussianHooks(void *identityEntry, void *edgeInfoEntry,
         lglog("hook: render probe state unavailable; skipping hook");
     } else {
         void *replacement = LGSymStripCode(g_legacyRenderABI
-            ? (void *)&ourGaussianRender14Hook
-            : (void *)&ourGaussianRenderHook);
+            ? (void *)&gaussRender14Hook
+            : (void *)&gaussRenderHook);
         lglog("hook: installing Gaussian render target=%p replacement=%p",
               target, replacement);
         g_hookFunction(target, replacement, &trampoline);
@@ -2129,10 +2045,10 @@ static bool registerCustomFilter(void) {
             return false;
         }
         memcpy(g_customVtable, gaussVtable, kVtableSlots * sizeof(void *));
-        g_customVtable[0]          = LGSymStripCode((void *)&ourIdentityStub);
+        g_customVtable[0]          = LGSymStripCode((void *)&identityStub);
         g_customVtable[edgeInfoSlot] =
-            LGSymStripCode((void *)&ourCustomEdgeInfo);
-        g_customVtable[renderSlot] = LGSymStripCode((void *)&ourCustomRender13);
+            LGSymStripCode((void *)&customEdgeInfo);
+        g_customVtable[renderSlot] = LGSymStripCode((void *)&CR13);
 
         g_customCtx = mmap(NULL, 256, PROT_READ | PROT_WRITE,
                            MAP_ANON | MAP_PRIVATE, -1, 0);

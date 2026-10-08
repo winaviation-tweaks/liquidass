@@ -9,7 +9,6 @@
 "prefs.control.refractive_index" = "Refractive Index";
 "prefs.control.refraction" = "Refraction";
 "prefs.control.chromatic_dispersion" = "Chromatic Dispersion";
-"prefs.control.dispersion_strength" = "Dispersion Strength";
 "prefs.control.specular" = "Specular";
 "prefs.control.quality" = "Quality";
 "prefs.control.variable_font" = "iOS 26 Clock";
@@ -29,7 +28,6 @@
 "prefs.subtitle.refractive_index" = "Optical density of the glass effect.";
 "prefs.subtitle.refraction" = "Backdrop bending through the glass view.";
 "prefs.subtitle.chromatic_dispersion" = "Split refracted light into subtle red, green, and blue effects on this surface.";
-"prefs.subtitle.dispersion_strength" = "Amount of RGB separation applied to this surface.";
 "prefs.subtitle.specular" = "Show adaptive rim highlights on this glass surface.";
 "prefs.subtitle.quality" = "Texture downscale for the glass view. Lower values improve performance but reduce visual quality.";
 "prefs.subtitle.motion_highlights" = "Rotate the glass rim with device compass.";
@@ -82,8 +80,6 @@
 "prefs.export_prefs.error" = "Could not build a shareable preferences export.";
 "prefs.reopen_settings.title" = "Reopen Settings";
 "prefs.reopen_settings.body" = "This change applies the next time Settings starts. Reopen Settings now?";
-"prefs.respring_bar.title" = "Respring Recommended";
-"prefs.respring_bar.subtitle" = "It is recommended to respring with the changes you made.";
 "prefs.info.title" = "Info";
 "prefs.jump_to.title" = "Jump To";
 "prefs.value_prompt.title" = "Set Value";
@@ -125,8 +121,6 @@
 "prefs.misc.prefs_settings.subtitle" = "Language, version details, donate, etc.";
 "prefs.misc.options_section.title" = "Extra stuff";
 "prefs.misc.options_section.subtitle" = "Experimental features and other stuff.";
-"prefs.control.fresnel_glare" = "Fresnel Glare";
-"prefs.subtitle.fresnel_glare" = "Controls the edge glare added by the glass shader.";
 "prefs.misc.rwb_third_party.title" = "RWB list";
 "prefs.misc.rwb_third_party.subtitle" = "Enter widget bundle ids for the RWB allowlist.";
 "prefs.misc.rwb_third_party.editor_body" = "Enter one bundle id per line.";
@@ -149,8 +143,6 @@
 "prefs.global_controls.exclusions.subtitle" = "Choose apps that should keep their stock controls.";
 "prefs.tab_bar.exclusions.title" = "Excluded Apps";
 "prefs.tab_bar.exclusions.subtitle" = "Choose apps that should keep their stock tab bar.";
-"prefs.global_controls.section.title" = "Custom Controls";
-"prefs.global_controls.section.subtitle" = "Choose which system controls are replaced across apps.";
 "prefs.global_controls.switches.title" = "Switches";
 "prefs.global_controls.switches.subtitle" = "Replace standard switches with liquid switches.";
 "prefs.global_controls.sliders.title" = "Sliders";
@@ -196,3 +188,50 @@
 /* TODO: Translate synced English fallback strings. */
 "prefs.control.clock_fps_limit" = "FPS Limit";
 "prefs.subtitle.clock_fps_limit" = "Limits clock animation updates.";
+
+/* TODO: Translate synced English fallback strings. */
+"prefs.control.specular_type" = "Specular Type";
+"prefs.specular.ios26" = "iOS 26";
+"prefs.specular.ios27" = "iOS 27";
+"prefs.specular.none" = "None";
+"prefs.specular.border" = "Border";
+"prefs.specular.glass" = "Glass";
+"prefs.control.scale_budget" = "Scale Budget";
+"prefs.control.force_custom_scale" = "Force Custom Scale";
+"prefs.subtitle.scale_budget" = "Pixel-area budget used to choose adaptive glass scale.";
+"prefs.subtitle.force_custom_scale" = "Override adaptive scaling for this surface.";
+"prefs.apply_bar.title" = "Save changes?";
+"prefs.apply_bar.subtitle" = "Tap No to undo all changes.";
+"prefs.apply_bar.saving" = "Saving changes...";
+"prefs.button.yes" = "Yes";
+"prefs.button.no" = "No";
+"prefs.surface.navigation_bar.title" = "Navigation Bar";
+"prefs.navigation_bar.exclusions.title" = "Excluded Apps";
+"prefs.navigation_bar.exclusions.subtitle" = "Choose apps that should keep their stock navigation bar.";
+"prefs.navigation_bar.top_fade.section" = "Top Fade";
+"prefs.navigation_bar.top_fade.title" = "Enabled";
+"prefs.navigation_bar.top_fade.subtitle" = "Adds a fading glass blur behind the navigation bar.";
+"prefs.navigation_bar.text_buttons.section" = "Text Buttons";
+"prefs.navigation_bar.text_buttons.subtitle" = "Customize the glass behind navigation bar buttons.";
+"prefs.custom_views.title" = "Custom Views";
+"prefs.custom_views.subtitle" = "Inject glass into views matched by class hierarchy rules.";
+"prefs.custom_views.general.title" = "General";
+"prefs.custom_views.general.subtitle" = "Global controls for custom view injection.";
+"prefs.custom_views.add_rule.title" = "Add Rule";
+"prefs.custom_views.add_rule.subtitle" = "Create a new custom view injection rule.";
+"prefs.custom_views.rule_empty.subtitle" = "No target class set.";
+"prefs.custom_views.rule_name.title" = "Name";
+"prefs.custom_views.rule_name.subtitle" = "Optional label shown in the rule list.";
+"prefs.custom_views.rule_name.placeholder" = "Volume Slider";
+"prefs.custom_views.rule_format" = "Rule %ld";
+"prefs.custom_views.enabled.subtitle" = "Enable custom view matching.";
+"prefs.custom_views.rule_enabled.subtitle" = "Enable this match rule.";
+"prefs.custom_views.class_filters.title" = "Class Filters";
+"prefs.custom_views.class_filters.subtitle" = "Target a view, then filter by its view or view controller hierarchy.";
+"prefs.custom_views.clear_background.title" = "Suppress Target";
+"prefs.custom_views.clear_background.subtitle" = "Hide the matched view and replace it with glass.";
+"prefs.custom_views.appearance.title" = "Appearance";
+"prefs.custom_views.appearance.subtitle" = "Glass parameters for this rule.";
+"prefs.custom_views.delete_rule.title" = "Delete Rule";
+"prefs.custom_views.delete_rule.subtitle" = "Remove this custom view rule.";
+"prefs.custom_views.delete_rule.confirm" = "Delete this custom view rule and all of its settings?";

@@ -9,8 +9,10 @@
 "prefs.control.refractive_index" = "Refractive Index";
 "prefs.control.refraction" = "Refraction";
 "prefs.control.chromatic_dispersion" = "Chromatic Dispersion";
-"prefs.control.dispersion_strength" = "Dispersion Strength";
 "prefs.control.specular" = "Specular";
+"prefs.control.specular_type" = "Specular Type";
+"prefs.specular.ios26" = "iOS 26";
+"prefs.specular.ios27" = "iOS 27";
 "prefs.specular.none" = "None";
 "prefs.specular.border" = "Border";
 "prefs.specular.glass" = "Glass";
@@ -39,7 +41,6 @@
 "prefs.subtitle.refractive_index" = "Optical density of the glass effect.";
 "prefs.subtitle.refraction" = "Backdrop bending through the glass view.";
 "prefs.subtitle.chromatic_dispersion" = "Split refracted light into subtle red, green, and blue effects on this surface.";
-"prefs.subtitle.dispersion_strength" = "Amount of RGB separation applied to this surface.";
 "prefs.subtitle.specular" = "Show adaptive rim highlights on this glass surface.";
 "prefs.subtitle.quality" = "Texture downscale for the glass view. Lower values improve performance but reduce visual quality.";
 "prefs.subtitle.scale_budget" = "Pixel-area budget used to choose adaptive glass scale.";
@@ -97,8 +98,11 @@
 "prefs.export_prefs.error" = "Could not build a shareable preferences export.";
 "prefs.reopen_settings.title" = "Reopen Settings";
 "prefs.reopen_settings.body" = "This change applies the next time Settings starts. Reopen Settings now?";
-"prefs.respring_bar.title" = "Respring?";
-"prefs.respring_bar.subtitle" = "Wanna restart SpringBoard?";
+"prefs.apply_bar.title" = "Save changes?";
+"prefs.apply_bar.subtitle" = "Tap No to undo all changes.";
+"prefs.apply_bar.saving" = "Saving changes...";
+"prefs.button.yes" = "Yes";
+"prefs.button.no" = "No";
 "prefs.info.title" = "Info";
 "prefs.jump_to.title" = "Jump To";
 "prefs.value_prompt.title" = "Set Value";
@@ -150,8 +154,6 @@
 "prefs.misc.prefs_settings.subtitle" = "Language, version details, donate, etc.";
 "prefs.misc.options_section.title" = "Extra stuff";
 "prefs.misc.options_section.subtitle" = "Experimental features and other stuff.";
-"prefs.control.fresnel_glare" = "Fresnel Glare";
-"prefs.subtitle.fresnel_glare" = "Controls the edge glare added by the glass shader.";
 "prefs.misc.rwb_third_party.title" = "RWB list";
 "prefs.misc.rwb_third_party.subtitle" = "Enter widget bundle ids for the RWB allowlist.";
 "prefs.misc.rwb_third_party.editor_body" = "Enter one bundle id per line.";
@@ -181,8 +183,6 @@
 "prefs.navigation_bar.top_fade.subtitle" = "Adds a fading glass blur behind the navigation bar.";
 "prefs.navigation_bar.text_buttons.section" = "Text Buttons";
 "prefs.navigation_bar.text_buttons.subtitle" = "Customize the glass behind navigation bar buttons.";
-"prefs.global_controls.section.title" = "Custom Controls";
-"prefs.global_controls.section.subtitle" = "Choose which system controls are replaced across apps.";
 "prefs.global_controls.switches.title" = "Switches";
 "prefs.global_controls.switches.subtitle" = "Replace standard switches with liquid switches.";
 "prefs.global_controls.sliders.title" = "Sliders";
@@ -216,8 +216,6 @@
 "prefs.custom_views.subtitle" = "Inject glass into views matched by class hierarchy rules.";
 "prefs.custom_views.general.title" = "General";
 "prefs.custom_views.general.subtitle" = "Global controls for custom view injection.";
-"prefs.custom_views.rules.title" = "Rules";
-"prefs.custom_views.rules.subtitle" = "Each rule has its own match filters and glass parameters.";
 "prefs.custom_views.add_rule.title" = "Add Rule";
 "prefs.custom_views.add_rule.subtitle" = "Create a new custom view injection rule.";
 "prefs.custom_views.rule_empty.subtitle" = "No target class set.";
@@ -229,14 +227,6 @@
 "prefs.custom_views.rule_enabled.subtitle" = "Enable this match rule.";
 "prefs.custom_views.class_filters.title" = "Class Filters";
 "prefs.custom_views.class_filters.subtitle" = "Target a view, then filter by its view or view controller hierarchy.";
-"prefs.custom_views.target_class.title" = "Target Class";
-"prefs.custom_views.parent_class.title" = "Parent Class";
-"prefs.custom_views.grandparent_class.title" = "Grandparent Class";
-"prefs.custom_views.ancestor_class.title" = "Ancestor Class";
-"prefs.custom_views.child_class.title" = "Child Class";
-"prefs.custom_views.grandchild_class.title" = "Grandchild Class";
-"prefs.custom_views.descendant_class.title" = "Descendant Class";
-"prefs.custom_views.sibling_class.title" = "Sibling Class";
 "prefs.custom_views.clear_background.title" = "Suppress Target";
 "prefs.custom_views.clear_background.subtitle" = "Hide the matched view and replace it with glass.";
 "prefs.custom_views.appearance.title" = "Appearance";

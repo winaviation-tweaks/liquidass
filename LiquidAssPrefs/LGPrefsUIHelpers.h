@@ -37,16 +37,20 @@ void LGInstallScrollableStack(UIViewController *controller,
                               CGFloat stackSpacing,
                               UIScrollView *__strong *scrollViewOut,
                               UIStackView *__strong *stackViewOut);
-void LGInstallBottomRespringBar(UIViewController *controller, UIView *__strong *respringBarOut);
-void LGRefreshRespringBarGlass(UIView *respringBar);
-void LGScheduleRespringBarGlassRefresh(UIView *respringBar);
+void LGInstallBottomApplyBar(UIViewController *controller, UIView *__strong *applyBarOut);
+void LGRefreshApplyBarGlass(UIView *applyBar);
+void LGScheduleApplyBarGlassRefresh(UIView *applyBar);
+void LGApplyBarBeginSaving(UIView *applyBar);
+void LGApplyBarFinishSaving(UIView *applyBar);
+void LGApplyBarShowEditing(UIView *applyBar);
+BOOL LGApplyBarIsSaving(UIView *applyBar);
 void LGPresentSliderValuePrompt(UIViewController *controller,
                                 UILabel *valueLabel,
                                 void (^commitBlock)(CGFloat value));
 void LGAnimateSliderToDefault(UISlider *slider, CGFloat targetValue, UILabel *valueLabel, NSInteger decimals);
 UIBarButtonItem *LGMakeCircularBackItem(id target, SEL action);
 void LGRefreshCircularBackItem(UIBarButtonItem *item);
-UIBarButtonItem *LGMakeCircularMenuItem(id target, SEL applyAction, SEL resetAction, NSString *resetTitle);
+UIBarButtonItem *LGMakeCircularMenuItem(id target, SEL respringAction, SEL resetAction, NSString *resetTitle);
 void LGPresentResetConfirmation(UIViewController *controller);
 void LGPresentResetConfirmationWithBody(UIViewController *controller, NSString *body, SEL resetSelector);
 void LGPresentRespringConfirmation(UIViewController *controller);
