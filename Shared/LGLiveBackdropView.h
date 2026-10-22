@@ -26,6 +26,7 @@ LGGlassRimMode LGGlassRimModeForFilterType(NSString *filterType);
 @interface LGLiveBackdropView : UIView
 
 @property (nonatomic, copy) NSString *lgFilterType;
+@property (nonatomic, readonly) CALayer *lgBackdropLayer;
 
 @property (nonatomic, copy) NSNumber *lgSpecularEnabledOverride;
 @property (nonatomic, copy) NSNumber *lgSpecularOpacityOverride;

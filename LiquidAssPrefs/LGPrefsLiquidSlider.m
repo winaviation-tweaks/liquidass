@@ -52,17 +52,6 @@ static NSArray<NSNumber *> *LGSliderEndpointCenters(UISlider *slider) {
     return [value isKindOfClass:[NSArray class]] ? value : nil;
 }
 
-static BOOL LGSliderIsRTL(UIView *view) {
-    if (@available(iOS 9.0, *)) {
-        if (view && view.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft)
-            return YES;
-        if ([UIView userInterfaceLayoutDirectionForSemanticContentAttribute:
-                view ? view.semanticContentAttribute : UISemanticContentAttributeUnspecified] == UIUserInterfaceLayoutDirectionRightToLeft)
-            return YES;
-    }
-    return [UIApplication sharedApplication].userInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
-}
-
 static CGFloat LGSliderThumbCenterXForValue(UISlider *slider, float value) {
 
     NSInteger snapPointCount = LGSliderSnapPointCount(slider);
@@ -88,7 +77,7 @@ static CGFloat LGSliderThumbCenterXForValue(UISlider *slider, float value) {
         CGFloat thumbWidth = kLGPrefsSliderContractedThumbWidth;
         CGFloat minCenterX = CGRectGetMinX(trackRect) + thumbWidth * 0.5;
         CGFloat maxCenterX = CGRectGetMaxX(trackRect) - thumbWidth * 0.5;
-        if (LGSliderIsRTL(slider)) {
+        if (LGViewIsRTL(slider)) {
             CGFloat temp = minCenterX;
             minCenterX = maxCenterX;
             maxCenterX = temp;
@@ -127,20 +116,6 @@ static float LGSliderNearestSegmentValueForCenterX(UISlider *slider, CGFloat cen
     return bestValue;
 }
 
-static BOOL LGSliderColorLooksTooDarkForAccent(UIColor *color) {
-    if (!color) return YES;
-    CGFloat r = 0.0, g = 0.0, b = 0.0, a = 0.0;
-    if (![color getRed:&r green:&g blue:&b alpha:&a]) {
-        CGFloat white = 0.0;
-        if ([color getWhite:&white alpha:&a]) {
-            r = g = b = white;
-        } else {
-            return NO;
-        }
-    }
-    return a > 0.01 && r < 0.12 && g < 0.12 && b < 0.12;
-}
-
 static UIColor *LGSliderEffectiveAccentColor(UISlider *slider) {
     NSArray<UIColor *> *candidates = @[
         slider.minimumTrackTintColor ?: UIColor.clearColor,
@@ -151,7 +126,7 @@ static UIColor *LGSliderEffectiveAccentColor(UISlider *slider) {
     ];
     for (UIColor *candidate in candidates) {
         if (!candidate || candidate == UIColor.clearColor) continue;
-        if (LGSliderColorLooksTooDarkForAccent(candidate)) continue;
+        if (LGColorLooksTooDarkForAccent(candidate)) continue;
         return candidate;
     }
     return UIColor.systemBlueColor;
@@ -541,7 +516,10 @@ static UIColor *LGSliderInactiveTrackColor(UITraitCollection *traitCollection) {
     if (self.contractedThumbView) return;
     UIView *thumb = [[UIView alloc] initWithFrame:CGRectZero];
     thumb.userInteractionEnabled = NO;
-    thumb.backgroundColor = LGSliderIdleThumbColor(self.traitCollection);
+    if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion == 13)
+        thumb.layer.backgroundColor = LGSliderIdleThumbColor(self.traitCollection).CGColor;
+    else
+        thumb.backgroundColor = LGSliderIdleThumbColor(self.traitCollection);
     thumb.layer.shadowColor = UIColor.blackColor.CGColor;
     thumb.layer.shadowOpacity = 0.12;
     thumb.layer.shadowRadius = 5.0;
@@ -571,15 +549,24 @@ static UIColor *LGSliderInactiveTrackColor(UITraitCollection *traitCollection) {
 
 - (void)updateThumbMaterialColors {
     BOOL darkMode = LGSliderIsDarkMode(self.traitCollection);
-    self.contractedThumbView.backgroundColor = LGSliderIdleThumbColor(self.traitCollection);
+    BOOL legacy = NSProcessInfo.processInfo.operatingSystemVersion.majorVersion == 13;
+    if (legacy)
+        self.contractedThumbView.layer.backgroundColor = LGSliderIdleThumbColor(self.traitCollection).CGColor;
+    else
+        self.contractedThumbView.backgroundColor = LGSliderIdleThumbColor(self.traitCollection);
     self.contractedThumbView.layer.shadowOpacity = 0.12;
     self.contractedThumbView.layer.shadowRadius = 5.0;
     self.glassThumbView.layer.shadowOpacity = darkMode ? 0.12 : 0.08;
     self.glassThumbView.layer.shadowRadius = darkMode ? 7.0 : 4.0;
     self.glassThumbView.layer.shadowOffset = darkMode ? CGSizeMake(0.0, 2.0) : CGSizeMake(0.0, 1.0);
     self.glassThumbView.layer.shadowColor = UIColor.blackColor.CGColor;
-    self.magneticFillView.backgroundColor = self.liquidAccentColor ?: LGSliderEffectiveAccentColor(self);
-    self.trackBackgroundView.backgroundColor = self.liquidTrackColor ?: LGSliderInactiveTrackColor(self.traitCollection);
+    if (legacy) {
+        self.magneticFillView.layer.backgroundColor = (self.liquidAccentColor ?: LGSliderEffectiveAccentColor(self)).CGColor;
+        self.trackBackgroundView.layer.backgroundColor = (self.liquidTrackColor ?: LGSliderInactiveTrackColor(self.traitCollection)).CGColor;
+    } else {
+        self.magneticFillView.backgroundColor = self.liquidAccentColor ?: LGSliderEffectiveAccentColor(self);
+        self.trackBackgroundView.backgroundColor = self.liquidTrackColor ?: LGSliderInactiveTrackColor(self.traitCollection);
+    }
 }
 
 - (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
@@ -715,7 +702,7 @@ static UIColor *LGSliderInactiveTrackColor(UITraitCollection *traitCollection) {
     CGFloat minimumThumbX = [self minimumThumbCenterX];
     CGFloat maximumThumbX = [self maximumThumbCenterX];
 
-    BOOL isRTL = LGSliderIsRTL(self);
+    BOOL isRTL = LGViewIsRTL(self);
 
     CGFloat startSnapZone = fmin(8.0, CGRectGetWidth(track) * 0.05);
     CGFloat endSnapZone = fmin(8.0, CGRectGetWidth(track) * 0.05);

@@ -2,4 +2,6 @@
 packages/
 .DS_Store
 .git-pr/*
+*.log
+*.txt
 install.exp

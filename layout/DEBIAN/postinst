@@ -1,0 +1,16 @@
+#!/bin/sh
+
+if [ "$1" = configure ]; then
+    if [ ! -d /var/mobile/Library/Accessibility ]; then
+        install -d -o mobile -g mobile -m 755 /var/mobile/Library/Accessibility
+    fi
+    for field in /var/mobile/Library/Accessibility/liquidglass-clock-editor-field.bin /var/mobile/Library/Accessibility/liquidglass-clock-poster-fields.bin; do
+        if [ ! -e "$field" ] && [ ! -L "$field" ]; then
+            (umask 077; : > "$field") && chown mobile:mobile "$field"
+        fi
+    done
+    rm -f /var/mobile/Library/Caches/com.apple.keyboards/images/* 2>/dev/null
+    rm -f /var/mobile/Library/Caches/dylv.liquidass-keyboard-state.plist 2>/dev/null
+fi
+
+exit 0

@@ -2,6 +2,8 @@
 
 "prefs.control.enabled" = "Enabled";
 "prefs.control.blur" = "Blur";
+"prefs.control.liquidity" = "Liquid Glass";
+"prefs.subtitle.liquidity" = "On iOS 27, the Liquid Glass slider is pretty much a blur multiplier so this is a blur multiplier or in simple words the Liquid Glass slider.";
 "prefs.control.corner_radius" = "Corner Radius";
 "prefs.control.glass_thickness" = "Glass Thickness";
 "prefs.control.light_tint_color" = "Light Tint";
@@ -146,8 +148,10 @@
 "prefs.misc.respring.subtitle" = "Restart SpringBoard";
 "prefs.misc.exit_safe_mode.title" = "Exit Safe Mode";
 "prefs.misc.exit_safe_mode.subtitle" = "Exit Liquid (Gl)ass safe mode if active.";
-"prefs.misc.support.title" = "Join our Support Server";
-"prefs.misc.support.subtitle" = "Get help and updates on Discord";
+"prefs.misc.support.title" = "Join our Discord";
+"prefs.misc.support.subtitle" = "dylv's community server";
+"prefs.misc.support.warning.title" = "Warning";
+"prefs.misc.support.warning.body" = "Don't join if you're too sensitive, this is an unfiltered server with barely any rules.";
 "prefs.misc.about.title" = "More Options";
 "prefs.misc.about.subtitle" = "Additional controls and advanced preferences.";
 "prefs.misc.prefs_settings.title" = "About";
@@ -234,3 +238,8 @@
 "prefs.custom_views.delete_rule.title" = "Delete Rule";
 "prefs.custom_views.delete_rule.subtitle" = "Remove this custom view rule.";
 "prefs.custom_views.delete_rule.confirm" = "Delete this custom view rule and all of its settings?";
+"prefs.surface.text_loupe.title" = "Text Loupe";
+"prefs.surface.text_loupe.subtitle" = "Glass for the text cursor magnifier";
+"prefs.app_list.search" = "Search";
+"prefs.app_list.unavailable" = "Could not load installed apps. Existing selections are still available.";
+"prefs.save.error.title" = "Could not save changes";

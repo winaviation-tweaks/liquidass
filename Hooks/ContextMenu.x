@@ -2,6 +2,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import "../Shared/LGLiveBackdropView.h"
 #import "../Shared/LGGlassKit.h"
+#import "../Shared/LGFramework.h"
 #import "../Shared/LGSharedSupport.h"
 #import <objc/runtime.h>
 
@@ -51,6 +52,13 @@ static void ctxRememberFrame(UIView *view) {
         objc_setAssociatedObject(view, kCtxOriginalFrameKey, [NSValue valueWithCGRect:view.frame], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
+static NSString *ctxListClassName(void) {
+    if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion == 13 &&
+        !NSClassFromString(@"_UIContextMenuListView"))
+        return @"_UIContextMenuActionsListView";
+    return @"_UIContextMenuListView";
+}
+
 static UIView *findDescendantMatching(UIView *root, BOOL (^match)(UIView *v)) {
     for (UIView *sub in root.subviews) {
         if (match(sub)) return sub;
@@ -62,7 +70,7 @@ static UIView *findDescendantMatching(UIView *root, BOOL (^match)(UIView *v)) {
 
 static BOOL isInsideContextMenu(UIView *v) {
     return hasAncestorOfClassName(v, @"_UIContextMenuContainerView") ||
-           hasAncestorOfClassName(v, @"_UIContextMenuListView");
+           hasAncestorOfClassName(v, ctxListClassName());
 }
 
 static BOOL ctxCellContextViewIsStock(UIView *view) {
@@ -158,7 +166,7 @@ static void styleContextMenuReusableGapView(UIView *view) {
 
 static BOOL isContextMenuCutoutShadow(UIView *view) {
     return isExactClass(view, @"_UICutoutShadowView") &&
-           isExactClass(view.superview, @"_UIContextMenuListView");
+           isExactClass(view.superview, ctxListClassName());
 }
 
 static void hideContextMenuSeparators(UIView *root) {
@@ -176,6 +184,31 @@ static void hideContextMenuSeparators(UIView *root) {
 }
 
 static void setBackdropHiddenInEffectView(UIView *effectView) {
+    if ([ctxListClassName() isEqualToString:@"_UIContextMenuActionsListView"] &&
+        [effectView isKindOfClass:UIVisualEffectView.class]) {
+        UIView *content = ((UIVisualEffectView *)effectView).contentView;
+        for (UIView *sub in effectView.subviews) {
+            if (sub == content || [sub isKindOfClass:LGLiveBackdropView.class] || sub.alpha == 0.0) continue;
+            ctxRememberVisualState(sub);
+            sub.alpha = 0.0;
+        }
+        if (isExactClass(effectView.superview, @"_UIContextMenuContainerView") &&
+            effectView.backgroundColor && CGColorGetAlpha(effectView.backgroundColor.CGColor) > 0.0) {
+            if (!objc_getAssociatedObject(effectView, kCtxGapOriginalBgKey))
+                objc_setAssociatedObject(effectView, kCtxGapOriginalBgKey, effectView.backgroundColor,
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            effectView.backgroundColor = UIColor.clearColor;
+        }
+        UIView *knockout = effectView.superview;
+        if (isExactClass(knockout, @"_UIDimmingKnockoutBackdropView")) {
+            for (UIView *sub in knockout.subviews) {
+                if (sub == effectView || [sub isKindOfClass:LGLiveBackdropView.class] || sub.alpha == 0.0) continue;
+                ctxRememberVisualState(sub);
+                sub.alpha = 0.0;
+            }
+        }
+        return;
+    }
     for (UIView *sub in effectView.subviews) {
         if ([sub isKindOfClass:[LGLiveBackdropView class]]) continue;
         if ([NSStringFromClass(sub.class) containsString:@"Backdrop"]) { ctxRememberVisualState(sub); sub.alpha = 0.0; return; }
@@ -196,7 +229,7 @@ static void injectGlassIntoContextEffectView(UIVisualEffectView *fx, int attempt
     if (!lgHostEnabled(@"ContextMenu")) return;
     if (isExactClass(fx.superview, @"_UIContextMenuHeaderView")) return;
     UIView *container = fx;
-    while (container && !isExactClass(container, @"_UIContextMenuListView")) container = container.superview;
+    while (container && !isExactClass(container, ctxListClassName())) container = container.superview;
     if (!container) return;
     // springboard sometimes gives us zero-ish bounds for a bit
     if (CGRectGetWidth(container.bounds) < 10.0 || CGRectGetHeight(container.bounds) < 10.0) {
@@ -278,11 +311,7 @@ static void relayoutContextMenuCellContent(UIView *contentView) {
     textView.frame = CGRectIntegral(textFrame);
 }
 
-@interface LGCtxMenuGlowView : UIView
-@property (nonatomic, strong) CAGradientLayer *glowLayer;
-- (void)moveToPoint:(CGPoint)point;
-- (void)showAtPoint:(CGPoint)point;
-- (void)hideGlow;
+@interface LGCtxMenuGlowView : LGVibranceGlowView
 @end
 
 @implementation LGCtxMenuGlowView
@@ -292,56 +321,8 @@ static void relayoutContextMenuCellContent(UIView *contentView) {
         self.clipsToBounds = YES;
         self.layer.cornerCurve = kCACornerCurveContinuous;
         self.layer.cornerRadius = contextMenuCornerRadius();
-        _glowLayer = [CAGradientLayer layer];
-        _glowLayer.type = kCAGradientLayerRadial;
-        _glowLayer.startPoint = CGPointMake(0.5, 0.5);
-        _glowLayer.endPoint = CGPointMake(1.0, 1.0);
-        _glowLayer.colors = @[
-            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.34].CGColor,
-            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.153].CGColor,
-            (__bridge id)UIColor.clearColor.CGColor
-        ];
-        _glowLayer.locations = @[ @0.0, @0.45, @1.0 ];
-        _glowLayer.opacity = 0.0f;
-        [self.layer addSublayer:_glowLayer];
     }
     return self;
-}
-- (void)moveToPoint:(CGPoint)point {
-    CGFloat diameter = CGRectGetWidth(self.bounds) * 1.15;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    self.glowLayer.frame = CGRectMake(point.x - diameter * 0.5, point.y - diameter * 0.5,
-                                      diameter, diameter);
-    [CATransaction commit];
-}
-- (void)showAtPoint:(CGPoint)point {
-    [self moveToPoint:point];
-
-    CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
-    CALayer *presentation = self.glowLayer.presentationLayer;
-    fade.fromValue = @(presentation ? presentation.opacity : self.glowLayer.opacity);
-    fade.toValue = @1.0;
-    fade.duration = 0.16;
-    fade.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    self.glowLayer.opacity = 1.0f;
-    [CATransaction commit];
-    [self.glowLayer addAnimation:fade forKey:@"contextMenuGlow"];
-}
-- (void)hideGlow {
-    CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
-    CALayer *presentation = self.glowLayer.presentationLayer;
-    fade.fromValue = @(presentation ? presentation.opacity : self.glowLayer.opacity);
-    fade.toValue = @0.0;
-    fade.duration = 0.34;
-    fade.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    self.glowLayer.opacity = 0.0f;
-    [CATransaction commit];
-    [self.glowLayer addAnimation:fade forKey:@"contextMenuGlow"];
 }
 @end
 
@@ -418,6 +399,7 @@ static LGCtxMenuPillView *contextMenuPillView(UIView *cell) {
 }
 
 static void restoreContextMenuSubtree(UIView *view) {
+    LGRemoveSurfaceMotion(view);
     LGLiveBackdropView *glass = objc_getAssociatedObject(view, kCtxGlassKey);
     [glass removeFromSuperview];
     objc_setAssociatedObject(view, kCtxGlassKey, nil, OBJC_ASSOCIATION_ASSIGN);
@@ -569,7 +551,7 @@ static void ctxProbeMenuOpen(UIView *listView) {
     if (!isInsideContextMenu(self_)) return;
     if (!lgHostEnabled(@"ContextMenu")) { restoreContextMenuSubtree(self_); return; }
     setBackdropHiddenInEffectView(self_);
-    if (!hasAncestorOfClassName(self_, @"_UIContextMenuListView")) return;
+    if (!hasAncestorOfClassName(self_, ctxListClassName())) return;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         if (self_.window) injectGlassIntoContextEffectView((UIVisualEffectView *)self_, 0);
@@ -581,7 +563,7 @@ static void ctxProbeMenuOpen(UIView *listView) {
     if (!isInsideContextMenu(self_)) return;
     if (!lgHostEnabled(@"ContextMenu")) { restoreContextMenuSubtree(self_); return; }
     setBackdropHiddenInEffectView(self_);
-    if (hasAncestorOfClassName(self_, @"_UIContextMenuListView"))
+    if (hasAncestorOfClassName(self_, ctxListClassName()))
         injectGlassIntoContextEffectView((UIVisualEffectView *)self_, 10);
 }
 %end
@@ -591,7 +573,7 @@ static void ctxProbeMenuOpen(UIView *listView) {
     %orig;
     UIView *self_ = (UIView *)self;
     if (!isContextMenuReusableGapView(self_)) return;
-    if (!hasAncestorOfClassName(self_, @"_UIContextMenuListView")) return;
+    if (!hasAncestorOfClassName(self_, ctxListClassName())) return;
     if (!lgHostEnabled(@"ContextMenu")) { restoreContextMenuSubtree(self_); return; }
     styleContextMenuReusableGapView(self_);
 }
@@ -599,7 +581,7 @@ static void ctxProbeMenuOpen(UIView *listView) {
     %orig;
     UIView *self_ = (UIView *)self;
     if (!isContextMenuReusableGapView(self_)) return;
-    if (!hasAncestorOfClassName(self_, @"_UIContextMenuListView")) return;
+    if (!hasAncestorOfClassName(self_, ctxListClassName())) return;
     if (lgHostEnabled(@"ContextMenu")) styleContextMenuReusableGapView(self_);
     else restoreContextMenuSubtree(self_);
 }
@@ -608,7 +590,7 @@ static void ctxProbeMenuOpen(UIView *listView) {
 %hook UICollectionView
 - (void)layoutSubviews {
     %orig;
-    if (hasAncestorOfClassName((UIView *)self, @"_UIContextMenuListView") && lgHostEnabled(@"ContextMenu"))
+    if (hasAncestorOfClassName((UIView *)self, ctxListClassName()) && lgHostEnabled(@"ContextMenu"))
         hideContextMenuSeparators((UIView *)self);
 }
 %end
@@ -626,6 +608,7 @@ static void ctxProbeMenuOpen(UIView *listView) {
     %orig;
     UIView *self_ = (UIView *)self;
     if (!self_.window) {
+        LGRemoveSurfaceMotion(self_);
         removeGlassFromContextListView(self_);
         return;
     }
@@ -642,6 +625,7 @@ static void ctxProbeMenuOpen(UIView *listView) {
 - (void)layoutSubviews {
     %orig;
     if (lgHostEnabled(@"ContextMenu")) {
+        LGInstallSurfaceMotion((UIView *)self, (UIView *)self, ^BOOL { return lgHostEnabled(@"ContextMenu"); });
         styleContextMenuListSubviews((UIView *)self);
         contextMenuGlowView((UIView *)self);
         ctxScheduleLayoutProbe((UIView *)self);
@@ -669,6 +653,8 @@ static void ctxProbeMenuOpen(UIView *listView) {
     if (!lgHostEnabled(@"ContextMenu") || !gesture) return;
     UIView *listView = self.currentListView;
     if (!listView.window) return;
+    LGInstallSurfaceMotion(listView, listView, ^BOOL { return lgHostEnabled(@"ContextMenu"); });
+    LGUpdateSurfaceMotion(listView, gesture);
     LGCtxMenuGlowView *glow = contextMenuGlowView(listView);
     if (gesture.state == UIGestureRecognizerStateBegan && gesture.numberOfTouches > 0) {
         [glow showAtPoint:[gesture locationInView:listView]];

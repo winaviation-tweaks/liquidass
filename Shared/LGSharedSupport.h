@@ -21,8 +21,15 @@ BOOL LGIsSpringBoardProcess(void);
 BOOL LGIsPreferencesProcess(void);
 BOOL LGIsExcludedSystemProcess(void);
 BOOL LGIsAtLeastiOS16(void);
+BOOL LGViewIsCarPlay(UIView *view);
+BOOL LGViewIsRTL(UIView *view);
+BOOL LGViewIsInLiquidAssPrefs(UIView *view);
+BOOL LGColorLooksTooDarkForAccent(UIColor *color);
+UIColor *LGColorFromRGBAHex(NSString *hex);
 BOOL LGBackboardSafeModeActive(void);
 void LGClearBackboardSafeMode(void);
+BOOL LGPerformPreferencesTransaction(BOOL (^operation)(NSError **error), NSError **error);
+BOOL LGCommitPreferencesLocked(NSDictionary *values, NSArray<NSString *> *removals, NSError **error);
 
 NSString *LGRWBDefaultWidgetBundleIDsText(void);
 

@@ -1,7 +1,442 @@
 #import "LGFramework.h"
+#import "LGLegacyCompat.h"
+#import "LGHostRegistry.h"
 #import <objc/message.h>
 
-@implementation LGAdjustableBlurView
+CGFloat LGBlurRadiusWithLiquidity(CGFloat radius) {
+    id value = LGGlassPreferenceValue(@"Global.Liquidity");
+    CGFloat multiplier = [value respondsToSelector:@selector(doubleValue)] ? [value doubleValue] : 1.0;
+    if (!isfinite(multiplier)) multiplier = 1.0;
+    return radius * fmin(2.0, fmax(0.1, multiplier));
+}
+
+CGAffineTransform LGButtonDragTransform(CGPoint delta, CGSize size) {
+    if (!isfinite(size.width) || !isfinite(size.height) ||
+        !isfinite(delta.x) || !isfinite(delta.y) ||
+        size.width <= 0.0 || size.height <= 0.0) return CGAffineTransformIdentity;
+    CGFloat distance = hypot(delta.x, delta.y);
+    CGFloat travel = 0.05 * distance * distance / (distance + 180.0);
+    CGFloat shift = 80.0 * tanh(travel / 80.0);
+    CGFloat shiftX = distance > 0.0 ? shift * delta.x / distance : 0.0;
+    CGFloat shiftY = distance > 0.0 ? shift * delta.y / distance : 0.0;
+    CGFloat pressScale = 1.0 + 12.0 / size.height;
+    CGFloat deformation = 0.55 * (fabs(shiftX) - fabs(shiftY));
+    CGFloat limit = fmin(size.width, size.height) * pressScale * 0.45;
+    deformation = fmin(limit, fmax(-limit, deformation));
+    CGFloat scaleX = pressScale + deformation / size.width;
+    CGFloat scaleY = pressScale - deformation / size.height;
+    return CGAffineTransformMake(scaleX, 0.0, 0.0, scaleY, shiftX, shiftY);
+}
+
+CGAffineTransform LGSurfaceDragTransform(CGPoint delta, CGSize size) {
+    if (size.width <= 0.0 || size.height <= 0.0) return CGAffineTransformIdentity;
+    CGSize buttonSize = CGSizeMake(fmax(44.0, size.width), fmax(44.0, size.height));
+    CGAffineTransform motion = LGButtonDragTransform(delta, buttonSize);
+    CGFloat strength = fmin(1.0, 160.0 / sqrt(size.width * size.height));
+    CGFloat base = LGButtonDragTransform(CGPointZero, buttonSize).a;
+    CGFloat press = 1.0 + (base - 1.0) * strength * 0.1;
+    CGFloat scaleX = press * pow(motion.a / base, strength);
+    return CGAffineTransformMake(scaleX, 0.0, 0.0, press * press / scaleX,
+                                 motion.tx * strength, motion.ty * strength);
+}
+
+static void *kLGSurfaceMotionKey = &kLGSurfaceMotionKey;
+
+@interface LGSurfaceMotion : NSObject <UIGestureRecognizerDelegate>
+@property (nonatomic, weak) UIView *view;
+@property (nonatomic, strong) UILongPressGestureRecognizer *gesture;
+@property (nonatomic, assign) CGPoint startPoint;
+@property (nonatomic, assign) CATransform3D originalTransform;
+@property (nonatomic, assign) BOOL originalClipping;
+@property (nonatomic, assign) BOOL hasOriginalState;
+@property (nonatomic, copy) BOOL (^enabled)(void);
+@property (nonatomic, strong) LGVibranceGlowView *glow;
+@property (nonatomic, assign) CGFloat pressScale;
+@property (nonatomic, assign) BOOL tracking;
+@property (nonatomic, copy) void (^pressHandler)(BOOL pressed);
+@end
+
+LGLiveBackdropView *LGFindSurfaceGlass(UIView *view) {
+    if ([view isKindOfClass:LGLiveBackdropView.class]) return (LGLiveBackdropView *)view;
+    for (UIView *child in view.subviews) {
+        LGLiveBackdropView *glass = LGFindSurfaceGlass(child);
+        if (glass) return glass;
+    }
+    return nil;
+}
+@implementation LGSurfaceMotion
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldReceiveTouch:(UITouch *)touch {
+    return gesture.view == self.view || CGRectContainsPoint(self.view.bounds, [touch locationInView:self.view]);
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture
+        shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+    return YES;
+}
+- (void)handleGesture:(UIGestureRecognizer *)gesture {
+    UIView *view = self.view;
+    if (!view) return;
+    if (!self.enabled()) {
+        LGRemoveSurfaceMotion(view);
+        return;
+    }
+    CGPoint point = [gesture locationInView:view];
+    BOOL beginning = gesture.state == UIGestureRecognizerStateBegan ||
+        (gesture.state == UIGestureRecognizerStateChanged && !self.hasOriginalState);
+    if (beginning) {
+        if (!self.hasOriginalState) {
+            self.originalTransform = view.layer.sublayerTransform;
+            self.originalClipping = view.clipsToBounds;
+            self.hasOriginalState = YES;
+        }
+        self.startPoint = point;
+        self.tracking = YES;
+        if (self.pressHandler) self.pressHandler(YES);
+        if (!UIAccessibilityIsReduceMotionEnabled()) view.clipsToBounds = NO;
+        [self.glow showAtPoint:[self.glow convertPoint:point fromView:view]];
+    }
+    if (gesture.state == UIGestureRecognizerStateBegan || gesture.state == UIGestureRecognizerStateChanged) {
+        CGPoint delta = CGPointMake(point.x - self.startPoint.x, point.y - self.startPoint.y);
+        CGAffineTransform motion = LGSurfaceDragTransform(delta, view.bounds.size);
+        if (self.pressScale > 0.0) {
+            CGFloat ratio = self.pressScale / LGSurfaceDragTransform(CGPointZero, view.bounds.size).a;
+            motion.a *= ratio;
+            motion.d *= ratio;
+        }
+        CATransform3D transform = UIAccessibilityIsReduceMotionEnabled() ? self.originalTransform :
+            CATransform3DConcat(self.originalTransform, CATransform3DMakeAffineTransform(motion));
+        if (beginning) {
+            [UIView animateWithDuration:0.18 delay:0.0 usingSpringWithDamping:0.55 initialSpringVelocity:1.2
+                options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                animations:^{
+                    view.layer.sublayerTransform = transform;
+                } completion:nil];
+        } else {
+            view.layer.sublayerTransform = transform;
+            [self.glow moveToPoint:[self.glow convertPoint:point fromView:view]];
+        }
+    } else if (self.hasOriginalState) {
+        if (self.tracking) {
+            self.tracking = NO;
+            if (self.pressHandler) self.pressHandler(NO);
+        }
+        [self.glow hideGlow];
+        CATransform3D transform = self.originalTransform;
+        [UIView animateWithDuration:0.52 delay:0.0 usingSpringWithDamping:0.44 initialSpringVelocity:1.8
+            options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+            animations:^{
+                view.layer.sublayerTransform = transform;
+            }
+            completion:^(BOOL finished) {
+                if (finished && gesture.state != UIGestureRecognizerStateBegan &&
+                    gesture.state != UIGestureRecognizerStateChanged) {
+                    view.clipsToBounds = self.originalClipping;
+                    self.hasOriginalState = NO;
+                }
+            }];
+    }
+}
+@end
+
+void LGInstallSurfaceMotion(UIView *view, UIView *touchHost, BOOL (^enabled)(void)) {
+    LGSurfaceMotion *existing = objc_getAssociatedObject(view, kLGSurfaceMotionKey);
+    if (existing && existing.gesture.view != touchHost) LGRemoveSurfaceMotion(view);
+    else if (existing) return;
+    if (!enabled || !view.window || !touchHost) return;
+    LGSurfaceMotion *motion = [LGSurfaceMotion new];
+    motion.view = view;
+    motion.enabled = enabled;
+    UILongPressGestureRecognizer *gesture = [[UILongPressGestureRecognizer alloc]
+        initWithTarget:motion action:@selector(handleGesture:)];
+    gesture.minimumPressDuration = 0.0;
+    gesture.allowableMovement = CGFLOAT_MAX;
+    gesture.cancelsTouchesInView = NO;
+    gesture.delaysTouchesBegan = NO;
+    gesture.delaysTouchesEnded = NO;
+    gesture.delegate = motion;
+    motion.gesture = gesture;
+    [touchHost addGestureRecognizer:gesture];
+    objc_setAssociatedObject(view, kLGSurfaceMotionKey, motion, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+void LGUpdateSurfaceMotion(UIView *view, UIGestureRecognizer *gesture) {
+    LGSurfaceMotion *motion = objc_getAssociatedObject(view, kLGSurfaceMotionKey);
+    if (motion && gesture) [motion handleGesture:gesture];
+}
+
+void LGSetSurfaceGlow(UIView *view, LGVibranceGlowView *glow) {
+    LGSurfaceMotion *motion = objc_getAssociatedObject(view, kLGSurfaceMotionKey);
+    motion.glow = glow;
+}
+
+void LGSetSurfacePressScale(UIView *view, CGFloat scale) {
+    LGSurfaceMotion *motion = objc_getAssociatedObject(view, kLGSurfaceMotionKey);
+    motion.pressScale = scale;
+}
+
+void LGSetSurfacePressHandler(UIView *view, void (^handler)(BOOL pressed)) {
+    LGSurfaceMotion *motion = objc_getAssociatedObject(view, kLGSurfaceMotionKey);
+    motion.pressHandler = handler;
+}
+
+BOOL LGSurfaceMotionIsTracking(UIView *view) {
+    LGSurfaceMotion *motion = objc_getAssociatedObject(view, kLGSurfaceMotionKey);
+    return motion.tracking;
+}
+
+void LGRemoveSurfaceMotion(UIView *view) {
+    LGSurfaceMotion *motion = objc_getAssociatedObject(view, kLGSurfaceMotionKey);
+    if (!motion) return;
+    objc_setAssociatedObject(view, kLGSurfaceMotionKey, nil, OBJC_ASSOCIATION_ASSIGN);
+    if (motion.tracking) {
+        motion.tracking = NO;
+        if (motion.pressHandler) motion.pressHandler(NO);
+    }
+    [motion.gesture.view removeGestureRecognizer:motion.gesture];
+    [motion.glow removeFromSuperview];
+    if (motion.hasOriginalState) {
+        [view.layer removeAnimationForKey:@"sublayerTransform"];
+        view.layer.sublayerTransform = motion.originalTransform;
+        view.clipsToBounds = motion.originalClipping;
+    }
+}
+
+CGRect LGSearchPillFrame(CGRect column, UIEdgeInsets safeArea, CGRect keyboard) {
+    CGRect available = UIEdgeInsetsInsetRect(column, safeArea);
+    CGFloat bottom = CGRectGetMaxY(available) - 12.0;
+    CGRect overlap = CGRectIntersection(column, keyboard);
+    if (!CGRectIsNull(overlap) && CGRectGetHeight(overlap) > 0.0 &&
+        CGRectGetMaxY(overlap) >= CGRectGetMaxY(column))
+        bottom = MIN(bottom, CGRectGetMinY(overlap) - 12.0);
+    return CGRectMake(CGRectGetMinX(available) + 16.0,
+        MAX(CGRectGetMinY(available), bottom - 48.0), MAX(0.0, available.size.width - 32.0), 48.0);
+}
+
+CGRect LGSearchPillBottomFadeFrame(CGRect bounds, CGRect search) {
+    CGFloat top = MAX(CGRectGetMinY(bounds), CGRectGetMinY(search) - 20.0);
+    return CGRectMake(CGRectGetMinX(bounds), top, bounds.size.width, MAX(0.0, CGRectGetMaxY(bounds) - top));
+}
+
+CGFloat LGSearchPillContentInset(CGRect bounds, CGRect search, CGFloat safeBottom) {
+    return MAX(0.0, CGRectGetMaxY(bounds) - CGRectGetMinY(search) - safeBottom + 12.0);
+}
+
+@implementation LGSearchPillView {
+    LGLiveBackdropView *_glass;
+    UIImage *_emptyBackground;
+    UIImage *_originalBackground;
+    UIFont *_originalFont;
+    UIColor *_originalFieldBackground;
+    UIView *_originalBacking;
+    BOOL _originalBackingHidden;
+    UISearchBarStyle _originalStyle;
+    CGAffineTransform _originalTransform;
+    CGFloat _originalAlpha;
+    BOOL _originalHidden;
+}
+- (instancetype)initWithSearchBar:(UISearchBar *)searchBar {
+    self = [super initWithFrame:CGRectZero];
+    if (!self || !searchBar) return nil;
+    _searchBar = searchBar;
+    _glassEnabled = YES;
+    _emptyBackground = [UIImage new];
+    _originalBackground = searchBar.backgroundImage;
+    _originalStyle = searchBar.searchBarStyle;
+    _originalTransform = searchBar.transform;
+    _originalAlpha = searchBar.alpha;
+    _originalHidden = searchBar.hidden;
+    _originalFont = searchBar.searchTextField.font;
+    _originalFieldBackground = searchBar.searchTextField.backgroundColor;
+    SEL selector = NSSelectorFromString(@"_backgroundView");
+    if ([searchBar.searchTextField respondsToSelector:selector]) {
+        id backing = ((id (*)(id, SEL))objc_msgSend)(searchBar.searchTextField, selector);
+        if ([backing isKindOfClass:UIView.class]) _originalBacking = backing;
+    }
+    _originalBackingHidden = _originalBacking.hidden;
+    self.layer.cornerRadius = 24.0;
+    self.layer.cornerCurve = kCACornerCurveContinuous;
+    [self addSubview:searchBar];
+    [self refreshAppearance];
+    return self;
+}
+- (void)setGlassEnabled:(BOOL)glassEnabled {
+    if (_glassEnabled == glassEnabled) return;
+    _glassEnabled = glassEnabled;
+    [self setNeedsLayout];
+}
+- (void)refreshAppearance {
+    if (!CGAffineTransformIsIdentity(self.searchBar.transform)) self.searchBar.transform = CGAffineTransformIdentity;
+    if (self.searchBar.hidden) self.searchBar.hidden = NO;
+    if (self.searchBar.alpha != 1.0) self.searchBar.alpha = 1.0;
+    if (self.searchBar.searchBarStyle != UISearchBarStyleMinimal)
+        self.searchBar.searchBarStyle = UISearchBarStyleMinimal;
+    if (self.searchBar.backgroundImage != _emptyBackground) self.searchBar.backgroundImage = _emptyBackground;
+    UITextField *field = self.searchBar.searchTextField;
+    UIFont *font = [UIFont systemFontOfSize:20.0];
+    if (![field.font isEqual:font]) field.font = font;
+    field.backgroundColor = UIColor.clearColor;
+    SEL selector = NSSelectorFromString(@"_backgroundView");
+    if ([field respondsToSelector:selector]) {
+        UIView *backing = ((id (*)(id, SEL))objc_msgSend)(field, selector);
+        if ([backing isKindOfClass:UIView.class]) backing.hidden = YES;
+    }
+}
+- (void)restoreAppearance {
+    self.searchBar.searchBarStyle = _originalStyle;
+    self.searchBar.transform = _originalTransform;
+    self.searchBar.alpha = _originalAlpha;
+    self.searchBar.hidden = _originalHidden;
+    self.searchBar.backgroundImage = _originalBackground;
+    self.searchBar.searchTextField.font = _originalFont;
+    self.searchBar.searchTextField.backgroundColor = _originalFieldBackground;
+    _originalBacking.hidden = _originalBackingHidden;
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    if (self.glassEnabled && !_glass) {
+        const LGHostDefinition *host = &kLGHostRegistry[LGHostIdentifierSpotlight];
+        _glass = [[LGLiveBackdropView alloc] initWithFrame:self.bounds groupName:nil
+            filterType:[NSString stringWithUTF8String:host->filterType]];
+        if (_glass) [self insertSubview:_glass atIndex:0];
+    }
+    _glass.hidden = !self.glassEnabled;
+    _glass.frame = self.bounds;
+    _glass.layer.cornerRadius = CGRectGetHeight(self.bounds) * 0.5;
+    _glass.layer.cornerCurve = kCACornerCurveContinuous;
+    self.backgroundColor = _glass && self.glassEnabled ? UIColor.clearColor : UIColor.secondarySystemGroupedBackgroundColor;
+    CGRect frame = CGRectInset(self.bounds, 8.0, 0.0);
+    if (!CGRectEqualToRect(self.searchBar.frame, frame)) self.searchBar.frame = frame;
+    [self refreshAppearance];
+}
+@end
+
+NSArray *LGVibranceFilters(CGFloat saturation, CGFloat contrast) {
+    Class filterClass = NSClassFromString(@"CAFilter");
+    if (!filterClass) return nil;
+    NSMutableArray *filters = [NSMutableArray array];
+    NSArray *types = @[@"colorSaturate", @"colorContrast"];
+    NSArray *amounts = @[@(saturation), @(contrast)];
+    for (NSUInteger index = 0; index < types.count; index++) {
+        @try {
+            id filter = ((id (*)(Class, SEL, NSString *))objc_msgSend)(filterClass,
+                NSSelectorFromString(@"filterWithType:"), types[index]);
+            if (filter) {
+                @try { [filter setValue:amounts[index] forKey:@"inputAmount"]; }
+                @catch (__unused NSException *exception) {}
+                [filters addObject:filter];
+            }
+        } @catch (__unused NSException *exception) {}
+    }
+    return filters;
+}
+
+@implementation LGVibranceView {
+    CGSize _baseSize;
+    CGFloat _saturation;
+    CGFloat _contrast;
+    CGFloat _brightness;
+    NSArray *_filters;
+    BOOL _backdropConfigured;
+}
++ (Class)layerClass {
+    return NSClassFromString(@"CABackdropLayer") ?: CALayer.class;
+}
+- (instancetype)initWithFrame:(CGRect)frame {
+    return [self initWithFrame:frame saturation:1.85 contrast:1.06];
+}
+- (instancetype)initWithFrame:(CGRect)frame saturation:(CGFloat)saturation contrast:(CGFloat)contrast {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+    _baseSize = frame.size;
+    _saturation = saturation;
+    _contrast = contrast;
+    self.userInteractionEnabled = NO;
+    self.backgroundColor = UIColor.clearColor;
+    self.opaque = NO;
+    self.clipsToBounds = YES;
+    self.layer.cornerRadius = frame.size.height * 0.5;
+    self.layer.cornerCurve = kCACornerCurveContinuous;
+    [self applyFilters];
+    return self;
+}
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    [self applyFilters];
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    [self applyFilters];
+}
+- (CGFloat)brightness {
+    return _brightness;
+}
+- (void)setBrightness:(CGFloat)brightness {
+    if (fabs(_brightness - brightness) < 0.001) return;
+    _brightness = brightness;
+    _filters = nil;
+    [self applyFilters];
+}
+- (void)applyFilters {
+    Class backdrop = NSClassFromString(@"CABackdropLayer");
+    if (!backdrop || ![self.layer isKindOfClass:backdrop]) return;
+    @try {
+        if (!_backdropConfigured) {
+            [self.layer setValue:@NO forKey:@"layerUsesCoreImageFilters"];
+            [self.layer setValue:@YES forKey:@"windowServerAware"];
+            [self.layer setValue:@1.0 forKey:@"scale"];
+            _backdropConfigured = YES;
+        }
+        if (!_filters.count) {
+            NSMutableArray *filters = [LGVibranceFilters(_saturation, _contrast) mutableCopy];
+            if (fabs(_brightness) > 0.001) {
+                Class filterClass = NSClassFromString(@"CAFilter");
+                id filter = filterClass ? ((id (*)(id, SEL, NSString *))objc_msgSend)(filterClass,
+                    NSSelectorFromString(@"filterWithType:"), @"colorBrightness") : nil;
+                if (filter) {
+                    [filter setValue:@(_brightness) forKey:@"inputAmount"];
+                    [filters addObject:filter];
+                }
+            }
+            _filters = [filters copy];
+        }
+        if (_filters.count && ![self.layer.filters isEqualToArray:_filters]) self.layer.filters = _filters;
+    } @catch (__unused NSException *exception) {}
+}
+- (void)updateShapeForBounds:(CGRect)bounds {
+    _baseSize = bounds.size;
+    self.frame = bounds;
+    [self updateShapeWithScale:1.0 stretchX:1.0 stretchY:1.0 shiftX:0.0 shiftY:0.0];
+}
+- (void)updateShapeWithScale:(CGFloat)baseScale stretchX:(CGFloat)stretchX stretchY:(CGFloat)stretchY
+                    shiftX:(CGFloat)shiftX shiftY:(CGFloat)shiftY {
+    CGSize size = self.superview ? self.superview.bounds.size : _baseSize;
+    CGFloat width = size.width > 0.0 ? size.width : 60.0;
+    CGFloat height = size.height > 0.0 ? size.height : 60.0;
+    self.bounds = CGRectMake(0.0, 0.0, width * baseScale * stretchX, height * baseScale * stretchY);
+    self.center = CGPointMake(width * 0.5 + shiftX, height * 0.5 + shiftY);
+    self.layer.cornerRadius = CGRectGetHeight(self.bounds) * 0.5;
+}
+@end
+
+UIImage *LGCreateRadialGlowImage(CGFloat diameter, NSArray *colors, const CGFloat *locations) {
+    if (!(diameter > 0.0) || colors.count < 2 || !locations) return nil;
+    UIGraphicsBeginImageContextWithOptions(CGSizeMake(diameter, diameter), NO, 0.0);
+    CGContextRef context = UIGraphicsGetCurrentContext();
+    if (!context) { UIGraphicsEndImageContext(); return nil; }
+    CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
+    CGGradientRef gradient = CGGradientCreateWithColors(colorSpace, (__bridge CFArrayRef)colors, locations);
+    if (gradient) {
+        CGPoint center = CGPointMake(diameter * 0.5, diameter * 0.5);
+        CGContextDrawRadialGradient(context, gradient, center, 0.0, center, diameter * 0.5,
+                                   kCGGradientDrawsAfterEndLocation);
+        CGGradientRelease(gradient);
+    }
+    CGColorSpaceRelease(colorSpace);
+    UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return image;
+}
+
+@implementation LGBlurView
 
 + (Class)layerClass {
     return NSClassFromString(@"CABackdropLayer") ?: CALayer.class;
@@ -12,6 +447,9 @@
     if (!self) return nil;
     _blurRadius = radius;
     _qualityScale = 0.35;
+    @try { [self.layer setValue:@YES forKey:@"ignoresScreenClip"]; }
+    @catch (__unused NSException *exception) {}
+
     self.userInteractionEnabled = NO;
     self.backgroundColor = UIColor.clearColor;
     self.opaque = NO;
@@ -43,6 +481,12 @@
     [self applyFilters];
 }
 
+- (void)setFollowsSurfaceLiquidity:(BOOL)followsSurfaceLiquidity {
+    if (_followsSurfaceLiquidity == followsSurfaceLiquidity) return;
+    _followsSurfaceLiquidity = followsSurfaceLiquidity;
+    [self applyFilters];
+}
+
 - (void)applyFilters {
     Class backdrop = NSClassFromString(@"CABackdropLayer");
     if (!backdrop || ![self.layer isKindOfClass:backdrop]) return;
@@ -61,7 +505,9 @@
             ? ((id (*)(Class, SEL, NSString *))objc_msgSend)
                 (filterClass, selector, @"gaussianBlur") : nil;
         if (filter) {
-            [filter setValue:@(self.blurRadius) forKey:@"inputRadius"];
+            CGFloat radius = self.followsSurfaceLiquidity
+                ? LGBlurRadiusWithLiquidity(self.blurRadius) : self.blurRadius;
+            [filter setValue:@(radius) forKey:@"inputRadius"];
             [filter setValue:@YES forKey:@"inputNormalizeEdges"];
             self.layer.filters = @[ filter ];
         }
@@ -70,38 +516,87 @@
 
 @end
 
-static UIImage *CreateRadialGlowImage(CGFloat diameter) {
-    CGSize size = CGSizeMake(diameter, diameter);
-    UIGraphicsBeginImageContextWithOptions(size, NO, 0.0);
-    CGContextRef ctx = UIGraphicsGetCurrentContext();
-    if (!ctx) return nil;
-
-    CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
-    NSArray *colors = @[(id)[UIColor colorWithWhite:1.0 alpha:0.34].CGColor,
-                        (id)[UIColor colorWithWhite:1.0 alpha:0.12].CGColor,
-                        (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor];
-    CGFloat locations[] = {0.0, 0.55, 1.0};
-    CGGradientRef gradient = CGGradientCreateWithColors(colorSpace, (__bridge CFArrayRef)colors, locations);
-
-    CGPoint center = CGPointMake(diameter / 2.0, diameter / 2.0);
-    CGContextDrawRadialGradient(ctx, gradient, center, 0.0, center, diameter / 2.0, kCGGradientDrawsAfterEndLocation);
-
-    CGGradientRelease(gradient);
-    CGColorSpaceRelease(colorSpace);
-
-    UIImage *img = UIGraphicsGetImageFromCurrentImageContext();
-    UIGraphicsEndImageContext();
-    return img;
-}
-
 @interface LGButtonView ()
 @property (nonatomic, assign) NSTimeInterval touchDownTime;
 @property (nonatomic, assign) uint64_t touchCycleId;
+@property (nonatomic, assign) BOOL stretchActive;
 @end
 
 @interface LGSpecularHighlightView ()
 @property (nonatomic, strong) CAGradientLayer *specularRim;
 @property (nonatomic, strong) CAShapeLayer *rimMask;
+@end
+
+@implementation LGVibranceGlowView {
+    LGVibranceView *_vibrance;
+    CAGradientLayer *_glowMask;
+    CGPoint _glowPoint;
+}
+- (CGPoint)glowPoint { return _glowPoint; }
+- (CGFloat)brightness { return _vibrance.brightness; }
+- (void)setBrightness:(CGFloat)brightness { _vibrance.brightness = brightness; }
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+    self.userInteractionEnabled = NO;
+    self.accessibilityElementsHidden = YES;
+    self.clipsToBounds = YES;
+    self.alpha = 0.0;
+    self.hidden = YES;
+    _vibrance = [[LGVibranceView alloc] initWithFrame:self.bounds saturation:2.2 contrast:1.08];
+    _vibrance.brightness = 0.20;
+    _vibrance.layer.cornerRadius = 0.0;
+    _glowMask = [CAGradientLayer layer];
+    _glowMask.type = kCAGradientLayerRadial;
+    _glowMask.startPoint = CGPointMake(0.5, 0.5);
+    _glowMask.endPoint = CGPointMake(1.0, 1.0);
+    _glowMask.colors = @[(__bridge id)UIColor.whiteColor.CGColor,
+        (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.45].CGColor, (__bridge id)UIColor.clearColor.CGColor];
+    _glowMask.locations = @[@0.0, @0.45, @1.0];
+    _vibrance.layer.mask = _glowMask;
+    [self addSubview:_vibrance];
+    return self;
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    _vibrance.frame = self.bounds;
+    [self moveToPoint:_glowPoint];
+}
+- (void)moveToPoint:(CGPoint)point {
+    _glowPoint = point;
+    CGFloat diameter = self.diameter > 0.0 ? self.diameter : CGRectGetWidth(self.bounds) * 1.6;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _glowMask.frame = CGRectMake(point.x - diameter * 0.5, point.y - diameter * 0.5, diameter, diameter);
+    [CATransaction commit];
+}
+- (void)showAtPoint:(CGPoint)point {
+    [self moveToPoint:point];
+    self.hidden = NO;
+    [self animateMaskOpacity:1.0 duration:0.16];
+    [UIView animateWithDuration:0.16 delay:0.0
+        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+        animations:^{ self.alpha = 1.0; } completion:nil];
+}
+- (void)hideGlow {
+    [self animateMaskOpacity:0.0 duration:0.34];
+    [UIView animateWithDuration:0.34 delay:0.0
+        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+        animations:^{ self.alpha = 0.0; }
+        completion:^(BOOL finished) { if (finished && self.alpha == 0.0) self.hidden = YES; }];
+}
+- (void)animateMaskOpacity:(float)opacity duration:(CFTimeInterval)duration {
+    CABasicAnimation *animation = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    animation.fromValue = @(((CALayer *)_glowMask.presentationLayer ?: _glowMask).opacity);
+    animation.toValue = @(opacity);
+    animation.duration = duration;
+    animation.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _glowMask.opacity = opacity;
+    [_glowMask addAnimation:animation forKey:@"opacity"];
+    [CATransaction commit];
+}
 @end
 
 @implementation LGSpecularHighlightView
@@ -199,12 +694,10 @@ static UIImage *CreateRadialGlowImage(CGFloat diameter) {
     }];
     [self.backgroundContainer addSubview:self.darkTintView];
 
-    CGFloat glowDiameter = MAX(self.bounds.size.width, self.bounds.size.height) * 3.2;
-    self.innerGlowView = [[UIImageView alloc] initWithImage:CreateRadialGlowImage(glowDiameter)];
-    self.innerGlowView.frame = CGRectMake(0, 0, glowDiameter, glowDiameter);
-    self.innerGlowView.center = CGPointMake(self.bounds.size.width / 2.0, self.bounds.size.height / 2.0);
-    self.innerGlowView.alpha = 0.0;
-    self.innerGlowView.layer.compositingFilter = @"plusL";
+    self.innerGlowView = [[LGVibranceGlowView alloc] initWithFrame:self.backgroundContainer.bounds];
+    self.innerGlowView.brightness = 0.30;
+    self.innerGlowView.diameter = MAX(self.bounds.size.width, self.bounds.size.height) * 3.2;
+    self.innerGlowView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [self.backgroundContainer addSubview:self.innerGlowView];
 
 }
@@ -242,7 +735,8 @@ static UIImage *CreateRadialGlowImage(CGFloat diameter) {
 
 - (void)updateLayoutWithFrame:(CGRect)frame {
     self.frame = frame;
-    [self updateShapeWithTransform:CGAffineTransformIdentity shiftX:0 shiftY:0];
+    if (!self.isPressed && !self.backgroundContainer.layer.animationKeys.count)
+        [self updateShapeWithTransform:CGAffineTransformIdentity shiftX:0 shiftY:0];
     if (self.titleLabel) self.titleLabel.frame = self.bounds;
     if (self.glyphImageView) self.glyphImageView.frame = self.bounds;
     if (self.menuAnchorButton) self.menuAnchorButton.frame = self.bounds;
@@ -400,7 +894,7 @@ static void LGDumpButtonHierarchy(UIView *view) {
         dy = (dy / dist) * R;
     }
 
-    self.innerGlowView.center = CGPointMake(cx + dx, cy + dy);
+    [self.innerGlowView moveToPoint:CGPointMake(cx + dx, cy + dy)];
 }
 
 - (void)setPrimaryMenu:(UIMenu *)menu {
@@ -419,8 +913,7 @@ static void LGDumpButtonHierarchy(UIView *view) {
             [self addSubview:self.menuAnchorButton];
             [self bringSubviewToFront:self.menuAnchorButton];
         }
-        self.menuAnchorButton.menu = menu;
-        self.menuAnchorButton.showsMenuAsPrimaryAction = YES;
+        LGSetButtonPrimaryMenu(self.menuAnchorButton, menu);
     } else {
         [self.menuAnchorButton removeFromSuperview];
         self.menuAnchorButton = nil;
@@ -450,10 +943,7 @@ static void LGDumpButtonHierarchy(UIView *view) {
 
 - (void)presentMenu {
     if (!self.primaryMenu) return;
-    if (self.menuAnchorButton && self.menuAnchorButton.contextMenuInteraction && [self.menuAnchorButton.contextMenuInteraction respondsToSelector:@selector(_presentMenuAtLocation:)]) {
-        CGPoint center = CGPointMake(CGRectGetMidX(self.menuAnchorButton.bounds), CGRectGetMidY(self.menuAnchorButton.bounds));
-        ((void (*)(id, SEL, CGPoint))objc_msgSend)(self.menuAnchorButton.contextMenuInteraction, @selector(_presentMenuAtLocation:), center);
-    }
+    LGPresentButtonPrimaryMenu(self.menuAnchorButton);
 }
 
 - (BOOL)beginTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
@@ -503,7 +993,9 @@ static void LGDumpButtonHierarchy(UIView *view) {
 }
 
 - (void)handleTouchDownAtPoint:(CGPoint)point {
+    if (self.isPressed) return;
     self.isPressed = YES;
+    self.stretchActive = NO;
     self.touchStartPoint = point;
     self.touchDownTime = CACurrentMediaTime();
     self.touchCycleId++;
@@ -521,22 +1013,24 @@ static void LGDumpButtonHierarchy(UIView *view) {
         [feedback impactOccurred];
     }
 
+    self.innerGlowView.diameter = MAX(self.bounds.size.width, self.bounds.size.height) * 3.2;
     [self updateGlowPositionWithTouchPoint:point shiftX:0 shiftY:0];
+    self.innerGlowView.hidden = NO;
 
-    [UIView animateWithDuration:0.18 delay:0 usingSpringWithDamping:0.55 initialSpringVelocity:1.2 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
-        CGAffineTransform pressTransform = CGAffineTransformMakeScale(1.10, 1.10);
-        [self updateShapeWithTransform:pressTransform shiftX:0 shiftY:0];
+    [UIView animateWithDuration:0.24 delay:0 usingSpringWithDamping:0.85 initialSpringVelocity:0.0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
         self.innerGlowView.transform = CGAffineTransformIdentity;
-        self.innerGlowView.alpha = 0.22;
+        self.innerGlowView.alpha = 1.0;
     } completion:nil];
+    uint64_t currentCycle = self.touchCycleId;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (self.isPressed && self.touchCycleId == currentCycle && !self.stretchActive)
+            [self handleTouchMovedToPoint:self.touchStartPoint];
+    });
 }
 
 - (void)handleTouchMovedToPoint:(CGPoint)point {
     if (!self.isPressed) {
-        self.isPressed = YES;
-        self.touchStartPoint = point;
-        self.touchDownTime = CACurrentMediaTime();
-        self.touchCycleId++;
+        [self handleTouchDownAtPoint:point];
     }
 
     [self unclipHierarchy];
@@ -545,37 +1039,30 @@ static void LGDumpButtonHierarchy(UIView *view) {
     CGFloat dy = point.y - self.touchStartPoint.y;
     CGFloat dist = sqrt(dx * dx + dy * dy);
 
-    CGFloat shiftX = 0;
-    CGFloat shiftY = 0;
-    CGAffineTransform transform = CGAffineTransformIdentity;
-
-    if (dist > 0.5) {
-        CGFloat angle = atan2(dy, dx);
-
-        CGFloat maxShift = 28.0;
-        CGFloat pullFactor = 1.0 - (1.0 / ((dist * 0.025) + 1.0));
-        CGFloat currentShift = pullFactor * maxShift;
-
-        shiftX = cos(angle) * currentShift;
-        shiftY = sin(angle) * currentShift;
-
-        CGFloat stretchFactor = 1.10 * (1.0 + (pullFactor * 0.28));
-        CGFloat squashFactor = 1.10 * (1.0 - (pullFactor * 0.08));
-
-        transform = CGAffineTransformMakeTranslation(shiftX, shiftY);
-        transform = CGAffineTransformRotate(transform, angle);
-        transform = CGAffineTransformScale(transform, stretchFactor, squashFactor);
-        transform = CGAffineTransformRotate(transform, -angle);
-    } else {
-        transform = CGAffineTransformMakeScale(1.10, 1.10);
+    BOOL activatingStretch = !self.stretchActive;
+    if (activatingStretch) {
+        [self updateGlowPositionWithTouchPoint:point shiftX:0 shiftY:0];
+        if (dist < 2.0 && CACurrentMediaTime() - self.touchDownTime < 0.05) return;
+        self.stretchActive = YES;
     }
+    CGAffineTransform transform = LGButtonDragTransform(CGPointMake(dx, dy), self.bounds.size);
+    CGFloat shiftX = transform.tx;
+    CGFloat shiftY = transform.ty;
 
-    [self updateShapeWithTransform:transform shiftX:shiftX shiftY:shiftY];
+    if (activatingStretch) {
+        [UIView animateWithDuration:0.18 delay:0.0 usingSpringWithDamping:0.55 initialSpringVelocity:1.2
+            options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+            animations:^{ [self updateShapeWithTransform:transform shiftX:shiftX shiftY:shiftY]; }
+            completion:nil];
+    } else {
+        [self updateShapeWithTransform:transform shiftX:shiftX shiftY:shiftY];
+    }
     [self updateGlowPositionWithTouchPoint:point shiftX:shiftX shiftY:shiftY];
 
     CGFloat scaleSpread = 1.0 + MIN(dist * 0.006, 0.45);
-    self.innerGlowView.transform = CGAffineTransformMakeScale(scaleSpread, scaleSpread);
-    self.innerGlowView.alpha = MIN(0.22 + (dist * 0.0004), 0.30);
+    self.innerGlowView.diameter = MAX(self.bounds.size.width, self.bounds.size.height) * 3.2 * scaleSpread;
+    [self.innerGlowView moveToPoint:self.innerGlowView.glowPoint];
+    self.innerGlowView.alpha = 1.0;
 }
 
 - (void)handleTouchEnded {
@@ -597,7 +1084,10 @@ static void LGDumpButtonHierarchy(UIView *view) {
             [self updateShapeWithTransform:CGAffineTransformIdentity shiftX:0 shiftY:0];
             self.innerGlowView.transform = CGAffineTransformIdentity;
             self.innerGlowView.alpha = 0.0;
-        } completion:nil];
+        } completion:^(BOOL finished) {
+            if (finished && !self.isPressed && self.innerGlowView.alpha == 0.0)
+                self.innerGlowView.hidden = YES;
+        }];
     };
 
     if (delay > 0.001) {

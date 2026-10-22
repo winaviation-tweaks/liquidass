@@ -1,9 +1,12 @@
 #import "../Shared/LGSharedSupport.h"
 #import "../Shared/LGGlassKit.h"
 #import "../Shared/LGLiveBackdropView.h"
+#import "../Shared/LGFramework.h"
 #import <objc/runtime.h>
 
 static void *kLGAlertGlassKey = &kLGAlertGlassKey;
+static void *kLGAlertGlowKey = &kLGAlertGlowKey;
+static void *kLGAlertTransitionBackgroundKey = &kLGAlertTransitionBackgroundKey;
 static void *kLGAlertSuppressedViewsKey = &kLGAlertSuppressedViewsKey;
 static void *kLGAlertActionBackgroundKey = &kLGAlertActionBackgroundKey;
 static void *kLGAlertActionPressGestureKey = &kLGAlertActionPressGestureKey;
@@ -21,6 +24,32 @@ static void *kLGAlertHierarchyProbeKey = &kLGAlertHierarchyProbeKey;
 
 static BOOL LGAlertsEnabled(void) {
     return lgHostEnabled(@"Alerts");
+}
+
+static BOOL LGAlertTransitionDimTarget(UIView *view) {
+    if (view.class != UIView.class) return NO;
+    Class transitionClass = NSClassFromString(@"UITransitionView");
+    Class windowClass = NSClassFromString(@"SBAlertItemWindow");
+    return transitionClass && windowClass && view.superview.class == transitionClass &&
+        [view.superview.superview isKindOfClass:windowClass];
+}
+
+static UIColor *LGAlertTransitionDimColor(void) {
+    return [UIColor colorWithWhite:0.0 alpha:122.0 / 255.0];
+}
+
+static void LGUpdateAlertTransitionDim(UIView *view) {
+    UIColor *original = objc_getAssociatedObject(view, kLGAlertTransitionBackgroundKey);
+    if (LGAlertTransitionDimTarget(view) && LGAlertsEnabled() && view.backgroundColor) {
+        if (!original)
+            objc_setAssociatedObject(view, kLGAlertTransitionBackgroundKey, view.backgroundColor,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        UIColor *dim = LGAlertTransitionDimColor();
+        if (![view.backgroundColor isEqual:dim]) view.backgroundColor = dim;
+    } else if (original) {
+        objc_setAssociatedObject(view, kLGAlertTransitionBackgroundKey, nil, OBJC_ASSOCIATION_ASSIGN);
+        view.backgroundColor = original;
+    }
 }
 
 static BOOL LGAlertViewUsesAlertStyle(UIView *view) {
@@ -126,6 +155,9 @@ static void LGAlertRestoreStockBackdrops(UIAlertController *controller) {
 static void LGAlertRemoveNativeGlass(UIAlertController *controller) {
     LGLiveBackdropView *glass =
         objc_getAssociatedObject(controller, kLGAlertGlassKey);
+    if (glass.superview)
+        objc_setAssociatedObject(glass.superview, kLGAlertGlowKey, nil, OBJC_ASSOCIATION_ASSIGN);
+    LGRemoveSurfaceMotion(glass.superview);
     [glass removeFromSuperview];
     objc_setAssociatedObject(controller, kLGAlertGlassKey, nil,
                              OBJC_ASSOCIATION_ASSIGN);
@@ -154,10 +186,21 @@ static void LGAlertInstallNativeGlass(UIAlertController *controller) {
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (glass.superview != chrome) [chrome insertSubview:glass atIndex:0];
+    LGInstallSurfaceMotion(chrome, chrome, ^BOOL { return LGAlertsEnabled(); });
     glass.frame = chrome.bounds;
     glass.layer.cornerRadius = 35.0;
     if (@available(iOS 13.0, *)) glass.layer.cornerCurve = kCACornerCurveContinuous;
     glass.layer.masksToBounds = YES;
+    LGVibranceGlowView *glow = objc_getAssociatedObject(chrome, kLGAlertGlowKey);
+    if (!glow) {
+        glow = [[LGVibranceGlowView alloc] initWithFrame:chrome.bounds];
+        glow.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        glow.layer.cornerRadius = glass.layer.cornerRadius;
+        glow.layer.cornerCurve = kCACornerCurveContinuous;
+        [chrome insertSubview:glow aboveSubview:glass];
+        objc_setAssociatedObject(chrome, kLGAlertGlowKey, glow, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    LGSetSurfaceGlow(chrome, glow);
     [glass applyFilters];
 
     LGAlertSuppressStockBackdrops(controller, chrome);
@@ -668,6 +711,28 @@ static void LGAlertProbeHierarchy(UIAlertController *controller, NSString *reaso
 
 %group LGAlertsSpringBoard
 
+%hook UIView
+- (void)didMoveToSuperview {
+    %orig;
+    LGUpdateAlertTransitionDim(self);
+}
+- (void)layoutSubviews {
+    %orig;
+    LGUpdateAlertTransitionDim(self);
+}
+- (void)setBackgroundColor:(UIColor *)color {
+    if (color && LGAlertTransitionDimTarget(self) && LGAlertsEnabled()) {
+        if (!objc_getAssociatedObject(self, kLGAlertTransitionBackgroundKey))
+            objc_setAssociatedObject(self, kLGAlertTransitionBackgroundKey, color,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        %orig(LGAlertTransitionDimColor());
+    } else {
+        objc_setAssociatedObject(self, kLGAlertTransitionBackgroundKey, nil, OBJC_ASSOCIATION_ASSIGN);
+        %orig(color);
+    }
+}
+%end
+
 %hook UILabel
 
 - (CGRect)textRectForBounds:(CGRect)bounds
@@ -856,4 +921,10 @@ static void LGAlertProbeHierarchy(UIAlertController *controller, NSString *reaso
 
 %ctor {
     %init(LGAlertsSpringBoard);
+    lgObservePreferenceReload(^{
+        for (UIWindow *window in UIApplication.sharedApplication.windows)
+            for (UIView *transition in window.subviews)
+                for (UIView *view in transition.subviews)
+                    LGUpdateAlertTransitionDim(view);
+    });
 }

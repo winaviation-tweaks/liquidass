@@ -9,12 +9,6 @@
 #import "../Shared/LGFramework.h"
 
 static UIImage *CreateExposureGlowImage(CGFloat diameter) {
-    CGSize size = CGSizeMake(diameter, diameter);
-    UIGraphicsBeginImageContextWithOptions(size, NO, 0.0);
-    CGContextRef ctx = UIGraphicsGetCurrentContext();
-    if (!ctx) return nil;
-
-    CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
     NSArray *colors = @[
         (id)[UIColor colorWithWhite:1.0 alpha:0.95].CGColor,
         (id)[UIColor colorWithWhite:1.0 alpha:0.65].CGColor,
@@ -22,22 +16,12 @@ static UIImage *CreateExposureGlowImage(CGFloat diameter) {
         (id)[UIColor colorWithWhite:1.0 alpha:0.00].CGColor
     ];
     CGFloat locations[] = {0.0, 0.28, 0.65, 1.0};
-    CGGradientRef gradient = CGGradientCreateWithColors(colorSpace, (__bridge CFArrayRef)colors, locations);
-
-    CGPoint center = CGPointMake(diameter / 2.0, diameter / 2.0);
-    CGContextDrawRadialGradient(ctx, gradient, center, 0.0, center, diameter / 2.0, kCGGradientDrawsAfterEndLocation);
-
-    CGGradientRelease(gradient);
-    CGColorSpaceRelease(colorSpace);
-
-    UIImage *img = UIGraphicsGetImageFromCurrentImageContext();
-    UIGraphicsEndImageContext();
-    return img;
+    return LGCreateRadialGlowImage(diameter, colors, locations);
 }
 
 @interface ASSHeldGlassView : UIView
 @property (nonatomic, strong) UIView *backgroundContainer;
-@property (nonatomic, strong) LGAdjustableBlurView *blurView;
+@property (nonatomic, strong) LGBlurView *blurView;
 @property (nonatomic, strong) LGLiveBackdropView *lgView;
 @property (nonatomic, strong) UIView *darkTintView;
 @property (nonatomic, strong) UIImageView *exposureGlowView;
@@ -64,7 +48,8 @@ static UIImage *CreateExposureGlowImage(CGFloat diameter) {
         self.backgroundContainer.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.20];
         [self addSubview:self.backgroundContainer];
 
-        self.blurView = [[LGAdjustableBlurView alloc] initWithFrame:self.backgroundContainer.bounds blurRadius:1.0];
+        self.blurView = [[LGBlurView alloc] initWithFrame:self.backgroundContainer.bounds blurRadius:1.0];
+        self.blurView.followsSurfaceLiquidity = YES;
         self.blurView.qualityScale = 0.75;
         self.blurView.clipsToBounds = YES;
         self.blurView.layer.cornerRadius = radius;
@@ -134,132 +119,13 @@ static UIImage *CreateExposureGlowImage(CGFloat diameter) {
 
 @end
 
-@interface ASSVibranceOverlayView : UIView
-@property (nonatomic, assign) CGSize baseSize;
-- (void)updateShapeForBounds:(CGRect)bounds;
-- (void)updateShapeWithScale:(CGFloat)baseScale stretchX:(CGFloat)stretchX stretchY:(CGFloat)stretchY shiftX:(CGFloat)shiftX shiftY:(CGFloat)shiftY;
-- (void)forceReapplyForRegistrationRace;
-@end
-
-@implementation ASSVibranceOverlayView
-
-+ (Class)layerClass {
-    return NSClassFromString(@"CABackdropLayer") ?: [CALayer class];
-}
-
-- (instancetype)initWithFrame:(CGRect)frame {
-    self = [super initWithFrame:frame];
-    if (self) {
-        self.userInteractionEnabled = NO;
-        self.backgroundColor = [UIColor clearColor];
-        self.opaque = NO;
-        self.clipsToBounds = YES;
-        self.alpha = 0.0;
-        _baseSize = frame.size;
-        self.layer.cornerCurve = kCACornerCurveContinuous;
-        self.layer.masksToBounds = YES;
-        [self applyFilters];
-    }
-    return self;
-}
-
-- (void)didMoveToWindow {
-    [super didMoveToWindow];
-    [self applyFilters];
-}
-
-- (void)layoutSubviews {
-    [super layoutSubviews];
-    [self applyFilters];
-}
-
-- (void)applyFilters {
-    CALayer *layer = self.layer;
-    Class backdropCls = NSClassFromString(@"CABackdropLayer");
-    if (!backdropCls || ![layer isKindOfClass:backdropCls]) return;
-
-    @try {
-        [layer setValue:@NO forKey:@"layerUsesCoreImageFilters"];
-        [layer setValue:@YES forKey:@"windowServerAware"];
-        [layer setValue:@(1.0) forKey:@"scale"];
-
-        Class filterCls = NSClassFromString(@"CAFilter");
-        if (!filterCls) return;
-
-        NSMutableArray *filters = [NSMutableArray array];
-
-        id satFilter = ((id (*)(Class, SEL, NSString *))objc_msgSend)(
-            filterCls, NSSelectorFromString(@"filterWithType:"), @"colorSaturate");
-        if (satFilter) {
-            @try { [satFilter setValue:@(5.00) forKey:@"inputAmount"]; } @catch (...) {}
-            [filters addObject:satFilter];
-        }
-
-        id contrastFilter = ((id (*)(Class, SEL, NSString *))objc_msgSend)(
-            filterCls, NSSelectorFromString(@"filterWithType:"), @"colorContrast");
-        if (contrastFilter) {
-            @try { [contrastFilter setValue:@(1.22) forKey:@"inputAmount"]; } @catch (...) {}
-            [filters addObject:contrastFilter];
-        }
-
-        layer.filters = filters;
-    } @catch (NSException *e) {}
-}
-
-- (void)forceReapplyForRegistrationRace {
-    [self applyFilters];
-}
-
-- (void)updateShapeForBounds:(CGRect)bounds {
-    self.baseSize = bounds.size;
-    self.frame = bounds;
-    [self updateShapeWithScale:1.0 stretchX:1.0 stretchY:1.0 shiftX:0 shiftY:0];
-}
-
-- (void)updateShapeWithScale:(CGFloat)baseScale stretchX:(CGFloat)stretchX stretchY:(CGFloat)stretchY shiftX:(CGFloat)shiftX shiftY:(CGFloat)shiftY {
-    UIView *superv = self.superview;
-    CGFloat superW = superv ? superv.bounds.size.width : self.baseSize.width;
-    CGFloat superH = superv ? superv.bounds.size.height : self.baseSize.height;
-    CGFloat baseW = (superW > 0) ? superW : 60.0;
-    CGFloat baseH = (superH > 0) ? superH : 60.0;
-    CGFloat newW = baseW * baseScale * stretchX;
-    CGFloat newH = baseH * baseScale * stretchY;
-    CGFloat newRadius = newH / 2.0;
-
-    CGRect newBounds = CGRectMake(0, 0, newW, newH);
-    CGPoint center = CGPointMake(baseW / 2.0 + shiftX, baseH / 2.0 + shiftY);
-
-    self.bounds = newBounds;
-    self.center = center;
-    self.layer.cornerRadius = newRadius;
-    self.layer.cornerCurve = kCACornerCurveContinuous;
-    self.layer.masksToBounds = YES;
-}
-
-@end
 
 static UIImage *CreateRadialGlowImage(CGFloat diameter) {
-    CGSize size = CGSizeMake(diameter, diameter);
-    UIGraphicsBeginImageContextWithOptions(size, NO, 0.0);
-    CGContextRef ctx = UIGraphicsGetCurrentContext();
-    if (!ctx) return nil;
-
-    CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
     NSArray *colors = @[(id)[UIColor colorWithWhite:1.0 alpha:0.40].CGColor,
                         (id)[UIColor colorWithWhite:1.0 alpha:0.16].CGColor,
                         (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor];
     CGFloat locations[] = {0.0, 0.45, 1.0};
-    CGGradientRef gradient = CGGradientCreateWithColors(colorSpace, (__bridge CFArrayRef)colors, locations);
-
-    CGPoint center = CGPointMake(diameter / 2.0, diameter / 2.0);
-    CGContextDrawRadialGradient(ctx, gradient, center, 0.0, center, diameter / 2.0, kCGGradientDrawsAfterEndLocation);
-
-    CGGradientRelease(gradient);
-    CGColorSpaceRelease(colorSpace);
-
-    UIImage *img = UIGraphicsGetImageFromCurrentImageContext();
-    UIGraphicsEndImageContext();
-    return img;
+    return LGCreateRadialGlowImage(diameter, colors, locations);
 }
 
 @interface ASSMenuInnerGlowView : UIView
@@ -340,7 +206,7 @@ static UIImage *CreateRadialGlowImage(CGFloat diameter) {
 - (void)ass_handleTouchEnded;
 - (void)ass_enforceCircularShape;
 - (ASSHeldGlassView *)ass_glassView;
-- (ASSVibranceOverlayView *)ass_vibranceView;
+- (LGVibranceView *)ass_vibranceView;
 - (ASSMenuInnerGlowView *)ass_menuGlowView;
 - (UIImageView *)ass_nubbitForeground;
 - (UIVisualEffectView *)ass_backdropView;
@@ -581,9 +447,9 @@ static __weak HNDRocker *sCurrentActiveRocker = nil;
         glass.alpha = 0.0;
         glass.hidden = YES;
 
-        ASSVibranceOverlayView *vibe = [self ass_vibranceView];
+        LGVibranceView *vibe = [self ass_vibranceView];
         if (!vibe) {
-            vibe = [[ASSVibranceOverlayView alloc] initWithFrame:self.bounds];
+            vibe = [[LGVibranceView alloc] initWithFrame:self.bounds saturation:5.00 contrast:1.22];
             objc_setAssociatedObject(self, kAssVibranceViewKey, vibe, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             [self addSubview:vibe];
         }
@@ -612,7 +478,7 @@ static __weak HNDRocker *sCurrentActiveRocker = nil;
     } else {
         [self ass_enforceCircularShape];
     }
-    ASSVibranceOverlayView *vibe = [self ass_vibranceView];
+    LGVibranceView *vibe = [self ass_vibranceView];
     if (vibe) {
         if (![self isFullMenuVisible] && ![objc_getAssociatedObject(self, kAssIsHeldKey) boolValue]) {
             [vibe updateShapeForBounds:self.bounds];
@@ -629,7 +495,7 @@ static __weak HNDRocker *sCurrentActiveRocker = nil;
     if (glass) {
         [glass updateShapeForBounds:self.bounds];
     }
-    ASSVibranceOverlayView *vibe = [self ass_vibranceView];
+    LGVibranceView *vibe = [self ass_vibranceView];
     if (vibe) {
         [vibe updateShapeForBounds:self.bounds];
         [self bringSubviewToFront:vibe];
@@ -643,7 +509,7 @@ static __weak HNDRocker *sCurrentActiveRocker = nil;
     if (glass) {
         [glass updateShapeForBounds:self.bounds];
     }
-    ASSVibranceOverlayView *vibe = [self ass_vibranceView];
+    LGVibranceView *vibe = [self ass_vibranceView];
     if (vibe) {
         [vibe updateShapeForBounds:self.bounds];
         [self bringSubviewToFront:vibe];
@@ -657,7 +523,7 @@ static __weak HNDRocker *sCurrentActiveRocker = nil;
     if (![held boolValue]) {
         ASSHeldGlassView *glass = [self ass_glassView];
         if (glass) glass.alpha = 0.0;
-        ASSVibranceOverlayView *vibe = [self ass_vibranceView];
+        LGVibranceView *vibe = [self ass_vibranceView];
         if (vibe) vibe.alpha = 0.0;
     }
     [self ass_enforceCircularShape];
@@ -669,7 +535,7 @@ static __weak HNDRocker *sCurrentActiveRocker = nil;
     if (![held boolValue]) {
         ASSHeldGlassView *glass = [self ass_glassView];
         if (glass) glass.alpha = 0.0;
-        ASSVibranceOverlayView *vibe = [self ass_vibranceView];
+        LGVibranceView *vibe = [self ass_vibranceView];
         if (vibe) vibe.alpha = 0.0;
     }
     [self ass_enforceCircularShape];
@@ -739,7 +605,7 @@ static __weak HNDRocker *sCurrentActiveRocker = nil;
         glass.exposureGlowView.alpha = 0.0;
     }
 
-    ASSVibranceOverlayView *vibe = [self ass_vibranceView];
+    LGVibranceView *vibe = [self ass_vibranceView];
     if (vibe) {
         [vibe.layer removeAllAnimations];
         vibe.alpha = 0.0;
@@ -782,7 +648,7 @@ static __weak HNDRocker *sCurrentActiveRocker = nil;
         glass.exposureGlowView.alpha = 0.0;
     }
 
-    ASSVibranceOverlayView *vibe = [self ass_vibranceView];
+    LGVibranceView *vibe = [self ass_vibranceView];
     if (vibe) {
         [vibe.layer removeAllAnimations];
         vibe.alpha = 0.0;
@@ -830,7 +696,7 @@ static __weak HNDRocker *sCurrentActiveRocker = nil;
 }
 
 %new
-- (ASSVibranceOverlayView *)ass_vibranceView {
+- (LGVibranceView *)ass_vibranceView {
     return objc_getAssociatedObject(self, kAssVibranceViewKey);
 }
 
@@ -871,7 +737,7 @@ static __weak HNDRocker *sCurrentActiveRocker = nil;
     objc_setAssociatedObject(self, kAssStartPointKey, [NSValue valueWithCGPoint:pt], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     ASSHeldGlassView *glass = [self ass_glassView];
-    ASSVibranceOverlayView *vibe = [self ass_vibranceView];
+    LGVibranceView *vibe = [self ass_vibranceView];
     UIImageView *fg = [self ass_nubbitForeground];
     UIVisualEffectView *backdrop = [self ass_backdropView];
 
@@ -881,7 +747,7 @@ static __weak HNDRocker *sCurrentActiveRocker = nil;
     }
     if (vibe) {
         [self bringSubviewToFront:vibe];
-        [vibe forceReapplyForRegistrationRace];
+        [vibe applyFilters];
     }
 
     [CATransaction begin];
@@ -964,7 +830,7 @@ static __weak HNDRocker *sCurrentActiveRocker = nil;
     }
 
     ASSHeldGlassView *glass = [self ass_glassView];
-    ASSVibranceOverlayView *vibe = [self ass_vibranceView];
+    LGVibranceView *vibe = [self ass_vibranceView];
     UIImageView *fg = [self ass_nubbitForeground];
 
     [glass updateShapeWithScale:1.35 stretchX:stretchX stretchY:stretchY shiftX:shiftX shiftY:shiftY];
@@ -985,7 +851,7 @@ static __weak HNDRocker *sCurrentActiveRocker = nil;
     objc_setAssociatedObject(self, kAssIsHeldKey, @(NO), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     ASSHeldGlassView *glass = [self ass_glassView];
-    ASSVibranceOverlayView *vibe = [self ass_vibranceView];
+    LGVibranceView *vibe = [self ass_vibranceView];
     UIImageView *fg = [self ass_nubbitForeground];
     UIVisualEffectView *backdrop = [self ass_backdropView];
 

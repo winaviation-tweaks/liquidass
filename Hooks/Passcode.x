@@ -2,18 +2,17 @@
 #import <QuartzCore/QuartzCore.h>
 #import "../Shared/LGLiveBackdropView.h"
 #import "../Shared/LGGlassKit.h"
+#import "../Shared/LGFramework.h"
 #import <objc/runtime.h>
 
-static const CGFloat kPCActiveScale         = 1.16;
-static const CGFloat kPCActiveLightTint     = 0.66;
-static const CGFloat kPCRestDarkTint        = 0.12;
+static const CGFloat kPCActiveScale = 1.16;
 static const CGFloat kPCBackgroundDarkTint  = 0.2;
 static const CGFloat kPCPressMass = 0.8, kPCPressStiff = 300.0, kPCPressDamp = 18.0, kPCPressVel = 0.5, kPCPressDur = 0.3;
 static const CGFloat kPCRelMass   = 0.8, kPCRelStiff   = 300.0, kPCRelDamp   = 12.0, kPCRelVel   = 1.0, kPCRelDur   = 0.5;
 static const CFTimeInterval kPCMinLightHold = 0.2;
 
 static void *kPCGlassKey          = &kPCGlassKey;
-static void *kPCTintKey           = &kPCTintKey;
+static void *kPCVibranceKey       = &kPCVibranceKey;
 static void *kPCBgTintKey         = &kPCBgTintKey;
 static void *kPCAnimatorKey       = &kPCAnimatorKey;
 static void *kPCHostKey           = &kPCHostKey;
@@ -25,6 +24,7 @@ static void *kPCBgAlphaKey        = &kPCBgAlphaKey;
 static void *kPCBgOpaqueKey       = &kPCBgOpaqueKey;
 
 static BOOL sPasscodeVisible = NO;
+static void setPasscodeButtonHighlighted(UIView *button, BOOL highlighted);
 
 static BOOL isPasscodeBackgroundMaterial(UIView *mat) {
     return isExactClass(mat, @"MTMaterialView") &&
@@ -52,6 +52,8 @@ static void handlePasscodeBackgroundMaterial(UIView *mat) {
 }
 
 static UIView *pcButtonHost(UIView *button) {
+    UIView *existing = objc_getAssociatedObject(button, kPCHostKey);
+    if (existing.superview == button && !CGRectIsEmpty(existing.bounds)) return existing;
     UIView *best = nil; CGFloat bestScore = CGFLOAT_MAX;
     for (UIView *sub in button.subviews) {
         if (!isExactClass(sub, @"UIView") || CGRectIsEmpty(sub.bounds)) continue;
@@ -66,30 +68,20 @@ static UIView *pcButtonHost(UIView *button) {
     return best;
 }
 
-static UIColor *pcTargetTint(BOOL highlighted) {
-    return highlighted
-        ? [UIColor colorWithWhite:1.0 alpha:kPCActiveLightTint]
-        : [UIColor colorWithWhite:0.0 alpha:kPCRestDarkTint];
-}
-
-static CGFloat pcCurrentScale(UIView *v) {
-    CALayer *p = v.layer.presentationLayer;
-    NSNumber *s = [p valueForKeyPath:@"transform.scale.x"];
-    return [s isKindOfClass:[NSNumber class]] ? s.doubleValue : v.transform.a;
-}
-
 static void pcSyncPresentation(UIView *v) {
-    CGFloat s = pcCurrentScale(v);
+    CALayer *presentation = v.layer.presentationLayer;
+    CGAffineTransform current = presentation && CATransform3DIsAffine(presentation.transform)
+        ? CATransform3DGetAffineTransform(presentation.transform) : v.transform;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     [v.layer removeAllAnimations];
-    v.transform = CGAffineTransformMakeScale(s, s);
+    v.transform = current;
     [CATransaction commit];
 }
 
 static void pcApplyVisualState(UIView *host, BOOL highlighted, BOOL animated) {
     if (!host) return;
-    UIView *tint = objc_getAssociatedObject(host, kPCTintKey);
+    LGVibranceView *vibrance = objc_getAssociatedObject(host, kPCVibranceKey);
     CGAffineTransform target = CGAffineTransformMakeScale(highlighted ? kPCActiveScale : 1.0,
                                                           highlighted ? kPCActiveScale : 1.0);
     void (^stopAnimator)(void) = ^{
@@ -98,11 +90,10 @@ static void pcApplyVisualState(UIView *host, BOOL highlighted, BOOL animated) {
     };
     void (^changes)(void) = ^{
         host.transform = target;
-        tint.backgroundColor = pcTargetTint(highlighted);
+        vibrance.alpha = highlighted ? 1.0 : 0.0;
     };
 
-    [host.layer removeAllAnimations];
-    [tint.layer removeAllAnimations];
+    [vibrance.layer removeAllAnimations];
 
     if (!animated) { stopAnimator(); pcSyncPresentation(host); changes(); return; }
 
@@ -144,12 +135,21 @@ static void injectPasscodeButton(UIView *button) {
     if (!lgHostEnabled(@"Passcode")) return;
     UIView *host = pcButtonHost(button);
     if (!host) return;
+    LGInstallSurfaceMotion(button, button.superview, ^BOOL { return lgHostEnabled(@"Passcode"); });
+    LGSetSurfacePressScale(button, 1.0);
+    __weak UIView *weakButton = button;
+    LGSetSurfacePressHandler(button, ^(BOOL pressed) {
+        UIView *strongButton = weakButton;
+        if (strongButton) setPasscodeButtonHighlighted(strongButton, pressed);
+    });
 
     UIView *prev = objc_getAssociatedObject(button, kPCHostKey);
     if (prev && prev != host) {
         UIViewPropertyAnimator *a = objc_getAssociatedObject(prev, kPCAnimatorKey);
         if (a) { [a stopAnimation:YES]; objc_setAssociatedObject(prev, kPCAnimatorKey, nil, OBJC_ASSOCIATION_ASSIGN); }
         prev.transform = CGAffineTransformIdentity;
+        [objc_getAssociatedObject(prev, kPCVibranceKey) removeFromSuperview];
+        objc_setAssociatedObject(prev, kPCVibranceKey, nil, OBJC_ASSOCIATION_ASSIGN);
         pcRestoreBg(prev);
     }
 
@@ -181,27 +181,30 @@ static void injectPasscodeButton(UIView *button) {
     [glass applyFilters];
     lgTrackGlass(glass, @"Passcode", nil);
 
-    UIView *tint = objc_getAssociatedObject(host, kPCTintKey);
-    if (!tint) {
-        tint = [[UIView alloc] initWithFrame:host.bounds];
-        tint.userInteractionEnabled = NO;
-        tint.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        objc_setAssociatedObject(host, kPCTintKey, tint, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    LGVibranceView *vibrance = objc_getAssociatedObject(host, kPCVibranceKey);
+    if (!vibrance) {
+        vibrance = [[LGVibranceView alloc] initWithFrame:host.bounds saturation:2.2 contrast:1.08];
+        vibrance.brightness = 0.30;
+        vibrance.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        vibrance.alpha = 0.0;
+        objc_setAssociatedObject(host, kPCVibranceKey, vibrance, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        lgTrackGlass(vibrance, @"Passcode", nil);
     }
-    if (tint.superview != host) [host addSubview:tint];
-    tint.frame = host.bounds;
-    tint.layer.cornerRadius  = r;
-    tint.layer.cornerCurve   = kCACornerCurveCircular;
-    tint.layer.masksToBounds = YES;
-    [host bringSubviewToFront:tint];
+    if (vibrance.superview != host) [host insertSubview:vibrance aboveSubview:glass];
+    vibrance.frame = host.bounds;
+    vibrance.layer.cornerRadius = r;
+    vibrance.layer.cornerCurve = kCACornerCurveCircular;
 
     objc_setAssociatedObject(button, kPCHostKey, host, OBJC_ASSOCIATION_ASSIGN);
     BOOL highlighted = [objc_getAssociatedObject(button, kPCHighlightedKey) boolValue];
     if (freshInject || prev != host) pcApplyVisualState(host, highlighted, NO);
-    else tint.backgroundColor = pcTargetTint(highlighted);
+    else {
+        vibrance.alpha = highlighted ? 1.0 : 0.0;
+    }
 }
 
 static void resetPasscodeButton(UIView *button) {
+    LGRemoveSurfaceMotion(button);
     UIView *host = objc_getAssociatedObject(button, kPCHostKey) ?: pcButtonHost(button);
     if (!host) return;
     UIViewPropertyAnimator *a = objc_getAssociatedObject(host, kPCAnimatorKey);
@@ -209,9 +212,8 @@ static void resetPasscodeButton(UIView *button) {
     LGLiveBackdropView *glass = objc_getAssociatedObject(host, kPCGlassKey);
     [glass removeFromSuperview];
     objc_setAssociatedObject(host, kPCGlassKey, nil, OBJC_ASSOCIATION_ASSIGN);
-    UIView *tint = objc_getAssociatedObject(host, kPCTintKey);
-    [tint removeFromSuperview];
-    objc_setAssociatedObject(host, kPCTintKey, nil, OBJC_ASSOCIATION_ASSIGN);
+    [objc_getAssociatedObject(host, kPCVibranceKey) removeFromSuperview];
+    objc_setAssociatedObject(host, kPCVibranceKey, nil, OBJC_ASSOCIATION_ASSIGN);
     host.transform = CGAffineTransformIdentity;
     pcRestoreBg(host);
     objc_setAssociatedObject(button, kPCHostKey, nil, OBJC_ASSOCIATION_ASSIGN);
@@ -223,6 +225,7 @@ static void setPasscodeButtonHighlighted(UIView *button, BOOL highlighted) {
         resetPasscodeButton(button);
         return;
     }
+    if (!highlighted && LGSurfaceMotionIsTracking(button)) return;
     UIView *host = objc_getAssociatedObject(button, kPCHostKey) ?: pcButtonHost(button);
     if (!host) return;
     NSNumber *cur = objc_getAssociatedObject(button, kPCHighlightedKey);
@@ -348,6 +351,13 @@ static void restorePasscodeForDisable(void) {
 }
 %end
 
+%hook UIView
+- (void)setAlpha:(CGFloat)alpha {
+    if (objc_getAssociatedObject(self, kPCGlassKey) && lgHostEnabled(@"Passcode")) alpha = 1.0;
+    %orig(alpha);
+}
+%end
+
 %hook SBPasscodeNumberPadButton
 - (void)didMoveToWindow {
     %orig;
@@ -364,6 +374,7 @@ static void restorePasscodeForDisable(void) {
     setPasscodeButtonHighlighted((UIView *)self, highlighted);
 }
 %end
+
 
 %hook CSPasscodeBackgroundView
 - (void)didMoveToWindow { %orig; updatePasscodeVisible(passcodeBackgroundVisible((UIView *)self)); }

@@ -1,5 +1,3 @@
-
-
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <fcntl.h>
@@ -205,7 +203,6 @@ static void LG_requestRespring(void) {
         "WidgetRenderer_Default",
         "WidgetRenderer_CarPlay",
         "backboardd",
-        "SpringBoard",
         NULL,
     };
 
@@ -236,7 +233,6 @@ static void LG_requestRespring(void) {
             }
         }
     }
-
 }
 
 static void LG_respringRequested(CFNotificationCenterRef center, void *observer,

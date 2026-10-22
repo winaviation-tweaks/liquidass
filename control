@@ -6,7 +6,7 @@ Description: next level diarrhea
 Maintainer: dylv
 Author: dylv
 Section: Tweaks
-Depends: mobilesubstrate (>= 0.9.5000), firmware (>= 14.0), firmware (<< 26.0), preferenceloader, com.opa334.altlist
+Depends: mobilesubstrate (>= 0.9.5000), firmware (>= 13.0), preferenceloader, com.opa334.libsandy (>= 1.1.6)
 Icon: https://winaviation.github.io/repo/depictions/dylv.liquidass/icon.png
-Replaces: dylv.blurless
-Conflicts: dylv.blurless
+Replaces: dylv.blurless, com.ngkhoi.liquidass27
+Conflicts: dylv.blurless, com.ngkhoi.liquidass27

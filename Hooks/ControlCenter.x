@@ -3,7 +3,12 @@
 #import "../Shared/LGLiveBackdropView.h"
 #import "../Shared/LGGlassKit.h"
 #import "../Shared/LGSharedSupport.h"
+#import "../Shared/LGFramework.h"
 #import <objc/runtime.h>
+
+@interface LGLiveBackdropView (CCFilterRefresh)
+- (void)updateSpecular;
+@end
 
 static CGFloat sCCSmallModuleRadius = 0.0;
 
@@ -117,10 +122,22 @@ static BOOL ccIsSliderFillMaterial(UIView *mat) {
     return NO;
 }
 
+static BOOL ccContainerHasWholeSlider(UIView *container);
+
+static BOOL ccUsesLegacyWholeSliderPill(void) {
+    NSInteger version = NSProcessInfo.processInfo.operatingSystemVersion.majorVersion;
+    return version == 13 || version == 15 || version == 16;
+}
+
 static CGFloat ccGlassRadiusForMaterial(UIView *mat) {
     if (ccHasSBElasticHierarchy(mat)) return -1.0;
     if (!isExactClass(mat, @"MTMaterialView")) return -1.0;
     BOOL inModule = hasAncestorOfClassName(mat, @"CCUIContentModuleContainerView");
+    UIView *parent = mat.superview;
+    if (ccUsesLegacyWholeSliderPill() &&
+        (isExactClass(parent, @"CCUIContentModuleContentContainer") ||
+         isExactClass(parent, @"CCUIContentModuleContentContainerView")) &&
+        ccContainerHasWholeSlider(parent)) return ccPillRadius(parent);
 
     if (ccIsInsideSlider(mat)) {
         if (!inModule && !LGMaterialHasGlass(mat, kGlassKey)) return -1.0;
@@ -144,7 +161,11 @@ static CGFloat ccGlassRadiusForMaterial(UIView *mat) {
     if (w < 30.0 || h < 30.0) return -1.0;
 
     UIView *module = ccModuleAncestor(mat);
-    if (module && ccIsModuleCandidate(module)) return ccModuleCornerRadius(module);
+    if (module && ccIsModuleCandidate(module)) {
+        CGFloat radius = ccModuleCornerRadius(module);
+        return NSProcessInfo.processInfo.operatingSystemVersion.majorVersion == 13
+            ? fmin(radius, ccPillRadius(mat)) : radius;
+    }
     if (w > 100.0 && h < 100.0) return h * 0.5;
     if (h > 100.0 && w < 100.0) return w * 0.5;
     return ccPillRadius(mat);
@@ -169,31 +190,8 @@ static CGFloat ccFullscreenBlurRadius(void) {
 }
 
 static UIColor *ccColorFromRGBAHex(NSString *hex, NSString *fallback) {
-    NSString *source = [hex isKindOfClass:NSString.class] && hex.length ? hex : fallback;
-    NSString *value = [[[source ?: @"" stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]
-        stringByReplacingOccurrencesOfString:@"#" withString:@""] uppercaseString];
-    if (value.length != 6 && value.length != 8) {
-        NSString *fallbackSource = fallback.length ? fallback : @"#00000099";
-        value = [[[fallbackSource stringByReplacingOccurrencesOfString:@"#" withString:@""] uppercaseString] copy];
-    }
-    if (value.length != 6 && value.length != 8) return [UIColor colorWithWhite:0.0 alpha:0.20];
-
-    unsigned parsed = 0;
-    NSScanner *scanner = [NSScanner scannerWithString:value];
-    if (![scanner scanHexInt:&parsed]) return [UIColor colorWithWhite:0.0 alpha:0.20];
-
-    CGFloat red = 0.0, green = 0.0, blue = 0.0, alpha = 1.0;
-    if (value.length == 6) {
-        red = ((parsed >> 16) & 0xff) / 255.0;
-        green = ((parsed >> 8) & 0xff) / 255.0;
-        blue = (parsed & 0xff) / 255.0;
-    } else {
-        red = ((parsed >> 24) & 0xff) / 255.0;
-        green = ((parsed >> 16) & 0xff) / 255.0;
-        blue = ((parsed >> 8) & 0xff) / 255.0;
-        alpha = (parsed & 0xff) / 255.0;
-    }
-    return [UIColor colorWithRed:red green:green blue:blue alpha:alpha];
+    return LGColorFromRGBAHex(hex) ?: LGColorFromRGBAHex(fallback.length ? fallback : @"#00000099")
+        ?: [UIColor colorWithWhite:0.0 alpha:0.20];
 }
 
 static UIColor *ccFullscreenDimColor(void) {
@@ -272,9 +270,33 @@ static void ccAssociateOverlayRootWithFilters(id filters, UIView *overlayRoot) {
     }
 }
 
+static void *kCCFullscreenOriginalScaleKey = &kCCFullscreenOriginalScaleKey;
+
+static void ccSetBackdropCaptureScale(CALayer *layer, BOOL enabled) {
+    if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion != 13) return;
+    Class backdropClass = NSClassFromString(@"CABackdropLayer");
+    if (!backdropClass || ![layer isKindOfClass:backdropClass]) return;
+    @try {
+        NSNumber *original = objc_getAssociatedObject(layer, kCCFullscreenOriginalScaleKey);
+        CGFloat current = [[layer valueForKey:@"scale"] doubleValue];
+        if (enabled) {
+            if (current >= 0.5 - 0.001) return;
+            if (!original)
+                objc_setAssociatedObject(layer, kCCFullscreenOriginalScaleKey, @(current),
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [layer setValue:@0.5 forKey:@"scale"];
+        } else if (original) {
+            [layer setValue:original forKey:@"scale"];
+            objc_setAssociatedObject(layer, kCCFullscreenOriginalScaleKey, nil,
+                                     OBJC_ASSOCIATION_ASSIGN);
+        }
+    } @catch (__unused NSException *exception) {}
+}
+
 static void ccSetBlurCapOnLayerTree(CALayer *layer, BOOL enabled, CGFloat radius) {
     if (!layer) return;
     ccSetBlurCapMarker(layer, enabled);
+    ccSetBackdropCaptureScale(layer, enabled);
     ccSetBlurCapOnFilters(layer.filters, enabled, radius);
     @try {
         ccSetBlurCapOnFilters([layer valueForKey:@"backgroundFilters"], enabled, radius);
@@ -772,9 +794,17 @@ static void roundSliderMaterialsImpl(UIView *slider) {
     }
 }
 
+static void ccRefreshContentContainerGlass(UIView *container);
+
 static void roundSliderMaterials(UIView *slider) {
     CFTimeInterval started = CACurrentMediaTime();
     roundSliderMaterialsImpl(slider);
+    for (UIView *parent = slider.superview; parent; parent = parent.superview) {
+        if (isExactClass(parent, @"CCUIContentModuleContentContainerView")) {
+            ccRefreshContentContainerGlass(parent);
+            break;
+        }
+    }
     ccProfileRecord(CCProfileSliderRound, started);
 }
 
@@ -805,6 +835,14 @@ static void roundModuleContainer(UIView *module) {
     ccProfileRecord(CCProfileModuleRound, started);
 }
 
+static void ccRefreshWholeSliderFilter(LGLiveBackdropView *glass) {
+    if (!glass) return;
+    NSArray *previous = glass.lgBackdropLayer.filters;
+    [glass applyFilters];
+    if (previous != glass.lgBackdropLayer.filters && ![previous isEqual:glass.lgBackdropLayer.filters])
+        [glass updateSpecular];
+}
+
 static void ccRefreshContentContainerGlassImpl(UIView *container) {
     for (UIView *material in container.subviews) {
         if (!isExactClass(material, @"MTMaterialView") ||
@@ -812,17 +850,234 @@ static void ccRefreshContentContainerGlassImpl(UIView *container) {
         CGFloat radius = ccGlassRadiusForMaterial(material);
         if (radius >= 0.0) {
             ccApplyOrRestoreRound(material, radius, YES);
-            LGInstallRegisteredGlassInMaterial(material, kGlassKey, @"ControlCenter",
-                                               UIEdgeInsetsZero, radius, nil);
+            LGLiveBackdropView *glass = LGInstallRegisteredGlassInMaterial(
+                material, kGlassKey, @"ControlCenter", UIEdgeInsetsZero, radius, nil);
+            if (ccUsesLegacyWholeSliderPill() && ccContainerHasWholeSlider(container))
+                ccRefreshWholeSliderFilter(glass);
         }
     }
 }
 
+static UIView *ccFindWholeSliderContent(UIView *root, BOOL findGlass, NSUInteger depth) {
+    if (depth > 4) return nil;
+    Class legacySlider = NSProcessInfo.processInfo.operatingSystemVersion.majorVersion == 13
+        ? NSClassFromString(@"CCUIBaseSliderView") : Nil;
+    for (UIView *view in root.subviews) {
+        if (findGlass ? ([view isKindOfClass:LGLiveBackdropView.class] && !view.hidden)
+                      : (ccIsSliderView(view) || (legacySlider && [view isKindOfClass:legacySlider]))) return view;
+        UIView *found = ccFindWholeSliderContent(view, findGlass, depth + 1);
+        if (found) return found;
+    }
+    return nil;
+}
+
+static BOOL ccContainerHasWholeSlider(UIView *container) {
+    CGSize size = container.bounds.size;
+    if (size.height <= 220.0 || size.width <= 60.0) return NO;
+    UIView *slider = ccFindWholeSliderContent(container, NO, 0);
+    return slider && !slider.hidden &&
+        fabs(slider.bounds.size.width - size.width) < 16.0 &&
+        fabs(slider.bounds.size.height - size.height) < 16.0;
+}
+
+static void ccUpdateWholeSliderGlass(UIView *container) {
+    NSInteger version = NSProcessInfo.processInfo.operatingSystemVersion.majorVersion;
+    if (!ccUsesLegacyWholeSliderPill() && version != 17) return;
+    static void *hiddenKey = &hiddenKey;
+    static void *pillKey = &pillKey;
+    UIView *slider = ccFindWholeSliderContent(container, NO, 0);
+    BOOL whole = ccContainerHasWholeSlider(container);
+    if (ccUsesLegacyWholeSliderPill()) {
+        if (!whole && [objc_getAssociatedObject(container, pillKey) boolValue])
+            for (UIView *material in container.subviews)
+                if (isExactClass(material, @"MTMaterialView")) ccRestoreRoundState(material);
+        objc_setAssociatedObject(container, pillKey, whole ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    BOOL duplicate = lgHostEnabled(@"ControlCenter") && container.window && slider &&
+        (version == 13 || version == 17) && whole &&
+        ccFindWholeSliderContent(slider, YES, 0);
+    for (UIView *view in container.subviews) {
+        if (![view isKindOfClass:LGLiveBackdropView.class]) continue;
+        NSNumber *original = objc_getAssociatedObject(view, hiddenKey);
+        if (duplicate) {
+            if (!original)
+                objc_setAssociatedObject(view, hiddenKey, @(view.hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            view.hidden = YES;
+        } else if (original) {
+            view.hidden = original.boolValue;
+            objc_setAssociatedObject(view, hiddenKey, nil, OBJC_ASSOCIATION_ASSIGN);
+        }
+    }
+}
+
+static void ccScheduleWholeSliderSettling(UIView *container) {
+    if (!ccUsesLegacyWholeSliderPill() || !lgHostEnabled(@"ControlCenter") || !container.window) return;
+    static void *sizeKey = &sizeKey;
+    static void *generationKey = &generationKey;
+    CGSize size = container.bounds.size;
+    NSValue *previous = objc_getAssociatedObject(container, sizeKey);
+    if (previous && CGSizeEqualToSize(previous.CGSizeValue, size)) return;
+    objc_setAssociatedObject(container, sizeKey, [NSValue valueWithCGSize:size], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSUInteger generation = [objc_getAssociatedObject(container, generationKey) unsignedIntegerValue] + 1;
+    objc_setAssociatedObject(container, generationKey, @(generation), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (size.height <= 220.0 && (!previous || previous.CGSizeValue.height <= 220.0)) return;
+    __weak UIView *weakContainer = container;
+    for (NSNumber *delay in @[@0.12, @0.4, @0.9, @1.5]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            UIView *current = weakContainer;
+            if (!current.window || !lgHostEnabled(@"ControlCenter") ||
+                [objc_getAssociatedObject(current, generationKey) unsignedIntegerValue] != generation) return;
+            UIView *slider = ccFindWholeSliderContent(current, NO, 0);
+            [slider setNeedsLayout];
+            [slider layoutIfNeeded];
+            ccRefreshContentContainerGlass(current);
+        });
+    }
+}
+
+static void ccScheduleNowPlayingRefresh(UIView *view);
+
 static void ccRefreshContentContainerGlass(UIView *container) {
     CFTimeInterval started = CACurrentMediaTime();
+    ccUpdateWholeSliderGlass(container);
     ccRefreshContentContainerGlassImpl(container);
+    ccScheduleWholeSliderSettling(container);
+    ccScheduleNowPlayingRefresh(container);
     ccProfileRecord(CCProfileGlassRefresh, started);
 }
+
+static void *kCCMediaBackdropMaskKey = &kCCMediaBackdropMaskKey;
+static void *kCCMediaOriginalStyleKey = &kCCMediaOriginalStyleKey;
+static void *kCCMediaPendingKey = &kCCMediaPendingKey;
+static NSHashTable<UIView *> *sCCMediaBackdrops;
+static NSHashTable<UIView *> *sCCMediaGlasses;
+static UIUserInterfaceStyle sCCMediaReferenceStyle = UIUserInterfaceStyleUnspecified;
+
+static UIView *ccFindMediaView(UIView *root, Class target, NSUInteger depth) {
+    if (!root || !target || depth > 20) return nil;
+    if ([root isKindOfClass:target]) return root;
+    for (UIView *view in root.subviews) {
+        UIView *found = ccFindMediaView(view, target, depth + 1);
+        if (found) return found;
+    }
+    return nil;
+}
+
+static void ccSetMediaBackdropMasked(UIView *view, BOOL masked) {
+    CALayer *owned = objc_getAssociatedObject(view, kCCMediaBackdropMaskKey);
+    if (masked) {
+        if (view.layer.mask) return;
+        if (!owned) {
+            owned = [CALayer layer];
+            objc_setAssociatedObject(view, kCCMediaBackdropMaskKey, owned, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [sCCMediaBackdrops addObject:view];
+        }
+        view.layer.mask = owned;
+    } else if (owned) {
+        if (view.layer.mask == owned) view.layer.mask = nil;
+        objc_setAssociatedObject(view, kCCMediaBackdropMaskKey, nil, OBJC_ASSOCIATION_ASSIGN);
+        [sCCMediaBackdrops removeObject:view];
+    }
+}
+
+static void ccUpdateMediaBackdrops(UIView *root, NSUInteger depth) {
+    if (depth > 8) return;
+    BOOL glassVisible = NO;
+    for (UIView *view in root.subviews)
+        if ([view isKindOfClass:LGLiveBackdropView.class] && !view.hidden && view.alpha > 0.01)
+            glassVisible = YES;
+    Class backdrop = NSClassFromString(@"_UIBackdropView");
+    for (UIView *view in root.subviews) {
+        if (backdrop && [view isKindOfClass:backdrop])
+            ccSetMediaBackdropMasked(view, glassVisible && lgHostEnabled(@"ControlCenter"));
+        else if (![view isKindOfClass:LGLiveBackdropView.class])
+            ccUpdateMediaBackdrops(view, depth + 1);
+    }
+}
+
+static void ccSetMediaGlassStyle(UIView *root, UIUserInterfaceStyle style, NSUInteger depth) {
+    if (depth > 8) return;
+    for (UIView *view in root.subviews) {
+        if ([view isKindOfClass:LGLiveBackdropView.class]) {
+            if (!objc_getAssociatedObject(view, kCCMediaOriginalStyleKey)) {
+                objc_setAssociatedObject(view, kCCMediaOriginalStyleKey, @(view.overrideUserInterfaceStyle),
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                [sCCMediaGlasses addObject:view];
+            }
+            if (view.overrideUserInterfaceStyle != style) view.overrideUserInterfaceStyle = style;
+        } else {
+            ccSetMediaGlassStyle(view, style, depth + 1);
+        }
+    }
+}
+
+static void ccRestoreNowPlayingChanges(void) {
+    for (UIView *view in sCCMediaBackdrops.allObjects) ccSetMediaBackdropMasked(view, NO);
+    for (UIView *view in sCCMediaGlasses.allObjects) {
+        NSNumber *original = objc_getAssociatedObject(view, kCCMediaOriginalStyleKey);
+        if (original) view.overrideUserInterfaceStyle = original.integerValue;
+        objc_setAssociatedObject(view, kCCMediaOriginalStyleKey, nil, OBJC_ASSOCIATION_ASSIGN);
+    }
+    [sCCMediaGlasses removeAllObjects];
+    sCCMediaReferenceStyle = UIUserInterfaceStyleUnspecified;
+}
+
+static void ccApplyNowPlayingChanges(UIView *module) {
+    if (!module.window || !lgHostEnabled(@"ControlCenter")) return;
+    Class mediaClass = NSClassFromString(@"MRUControlCenterView");
+    UIView *media = ccFindMediaView(module, mediaClass, 0);
+    if (!media) media = ccFindMediaView(module, NSClassFromString(@"MRUNowPlayingView"), 0);
+    if (!media) return;
+    NSInteger version = NSProcessInfo.processInfo.operatingSystemVersion.majorVersion;
+    if (version == 15 || version == 16) {
+        ccUpdateMediaBackdrops(media, 0);
+    } else if (version == 17) {
+        Class moduleClass = NSClassFromString(@"CCUIContentModuleContainerView");
+        for (UIView *other in module.superview.subviews) {
+            if (other == module || ![other isKindOfClass:moduleClass] || ccFindMediaView(other, mediaClass, 0)) continue;
+            UIView *glass = ccFindMediaView(other, LGLiveBackdropView.class, 0);
+            if (!glass || glass.hidden) continue;
+            sCCMediaReferenceStyle = glass.traitCollection.userInterfaceStyle;
+            break;
+        }
+        if (sCCMediaReferenceStyle == UIUserInterfaceStyleLight || sCCMediaReferenceStyle == UIUserInterfaceStyleDark)
+            ccSetMediaGlassStyle(media, sCCMediaReferenceStyle, 0);
+    }
+}
+
+static void ccScheduleNowPlayingRefresh(UIView *view) {
+    NSInteger version = NSProcessInfo.processInfo.operatingSystemVersion.majorVersion;
+    if (version < 15 || version > 17 || !view.window || !lgHostEnabled(@"ControlCenter")) return;
+    UIView *module = ccModuleAncestor(view);
+    if (!module || [objc_getAssociatedObject(module, kCCMediaPendingKey) boolValue]) return;
+    if (!ccFindMediaView(module, NSClassFromString(@"MRUControlCenterView"), 0) &&
+        !ccFindMediaView(module, NSClassFromString(@"MRUNowPlayingView"), 0)) return;
+    objc_setAssociatedObject(module, kCCMediaPendingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    ccApplyNowPlayingChanges(module);
+    __weak UIView *weakModule = module;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 350 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        UIView *current = weakModule;
+        if (!current) return;
+        objc_setAssociatedObject(current, kCCMediaPendingKey, nil, OBJC_ASSOCIATION_ASSIGN);
+        ccApplyNowPlayingChanges(current);
+    });
+}
+
+%group LGCCNowPlayingHooks
+%hook MRUControlCenterView
+- (void)layoutSubviews {
+    %orig;
+    ccScheduleNowPlayingRefresh((UIView *)self);
+}
+%end
+%hook MRUNowPlayingView
+- (void)layoutSubviews {
+    %orig;
+    ccScheduleNowPlayingRefresh((UIView *)self);
+}
+%end
+%end
 
 %hook CCUIContentModuleContainerView
 - (void)layoutSubviews { %orig; roundModuleContainer((UIView *)self); }
@@ -1006,8 +1261,23 @@ static void ccRefreshContentContainerGlass(UIView *container) {
 %end
 
 %ctor {
+    %init;
+    NSInteger version = NSProcessInfo.processInfo.operatingSystemVersion.majorVersion;
+    if (LGIsSpringBoardProcess() && version >= 15 && version <= 17) {
+        sCCMediaBackdrops = [NSHashTable weakObjectsHashTable];
+        sCCMediaGlasses = [NSHashTable weakObjectsHashTable];
+        %init(LGCCNowPlayingHooks);
+    }
     lgObservePreferenceReload(^{
-        if (!lgHostEnabled(@"ControlCenter")) ccRestoreAllRoundedViews();
+        if (!lgHostEnabled(@"ControlCenter")) {
+            ccRestoreAllRoundedViews();
+            ccRestoreNowPlayingChanges();
+        } else {
+            for (UIWindow *window in UIApplication.sharedApplication.windows) {
+                UIView *media = ccFindMediaView(window, NSClassFromString(@"MRUControlCenterView"), 0);
+                if (media) ccScheduleNowPlayingRefresh(media);
+            }
+        }
         for (UIView *root in ccOverlayRoots().allObjects) {
             ccApplyFullscreenBackdropStyle(root);
             ccKickFullscreenDimSync(root);

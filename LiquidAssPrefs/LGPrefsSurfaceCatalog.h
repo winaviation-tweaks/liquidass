@@ -30,6 +30,7 @@ FOUNDATION_EXPORT NSString * const LGPrefsSurfaceNavigationBar;
 FOUNDATION_EXPORT NSString * const LGPrefsSurfaceAssistiveTouch;
 FOUNDATION_EXPORT NSString * const LGPrefsSurfaceVolumeHUD;
 FOUNDATION_EXPORT NSString * const LGPrefsSurfacePillHUD;
+FOUNDATION_EXPORT NSString * const LGPrefsSurfaceTextLoupe;
 FOUNDATION_EXPORT NSString * const LGPrefsSurfaceGlobalControls;
 FOUNDATION_EXPORT NSString * const LGPrefsSurfaceMoreOptions;
 FOUNDATION_EXPORT NSString * const LGPrefsSurfaceCustomViews;

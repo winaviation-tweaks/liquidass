@@ -1,4 +1,5 @@
 #import "LGPRootListController.h"
+#import "../Shared/LGLegacyCompat.h"
 #import "LGPSurfaceController.h"
 #import "LGPrefsSurfaceCatalog.h"
 #import "LGPrefsDataSupport.h"
@@ -15,6 +16,7 @@
 @property (nonatomic, strong) NSArray<UIButton *> *lg_menuButtons;
 @property (nonatomic, strong) UIView *lg_applyBar;
 @property (nonatomic, strong) UISwitch *lg_globalToggle;
+@property (nonatomic, strong) LGPSurfaceController *lg_liquidityControls;
 @property (nonatomic, strong) UIButton *lg_safeModeButton;
 @property (nonatomic, assign) CFTimeInterval lg_lastFloatingGlassScrollRefreshTime;
 @end
@@ -44,7 +46,9 @@
     self.lg_menuButtons = @[surfacesButton];
     [self.lg_stackView addArrangedSubview:mainSection];
     [self.lg_stackView addArrangedSubview:[self globalToggleCard]];
-    [self.lg_stackView addArrangedSubview:[self groupedRootNavPanelForButtons:@[surfacesButton]]];
+    surfacesButton.backgroundColor = UIColor.clearColor;
+    surfacesButton.layer.cornerRadius = 0.0;
+    [self.lg_stackView addArrangedSubview:LGMakeGroupedPanel(@[[self liquidityControl], surfacesButton])];
     [self.lg_stackView addArrangedSubview:miscSection];
     [self.lg_stackView addArrangedSubview:[self groupedRootNavPanelForButtons:@[moreOptionsButton, respringButton, safeModeButton, aboutButton]]];
     [self.lg_stackView addArrangedSubview:[self groupedRootNavPanelForButtons:@[supportButton]]];
@@ -61,10 +65,9 @@
     self.title = LGPrefsAppName();
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
     if ([self respondsToSelector:@selector(table)] && self.table) self.table.hidden = YES;
-    self.navigationItem.rightBarButtonItem = LGMakeCircularMenuItem(self, @selector(handleRespringPressed),
+    self.navigationItem.rightBarButtonItem = LGMakeMenuItem(self, @selector(handleRespringPressed),
                                                                       @selector(handleResetPressed),
                                                                       LGLocalized(@"prefs.button.reset"));
-    LGRefreshCircularBackItem(self.navigationItem.rightBarButtonItem);
     [self applyNavigationBarStyle];
     LGInstallScrollableStack(self, 32.0, 14.0, &_lg_scrollView, &_lg_stackView);
     self.lg_scrollView.delegate = self;
@@ -89,7 +92,6 @@
     [self updateMenuAvailability];
     [self updateSafeModeAvailability];
     [self updateApplyBarAnimated:NO];
-    LGRefreshCircularBackItem(self.navigationItem.rightBarButtonItem);
     LGScheduleApplyBarGlassRefresh(self.lg_applyBar);
 }
 
@@ -163,54 +165,7 @@
 }
 
 - (void)updateApplyBarAnimated:(BOOL)animated {
-    BOOL shouldShow = LGHasPendingPreferences();
-    if (!self.lg_applyBar) return;
-    LGRefreshApplyBarGlass(self.lg_applyBar);
-    if (shouldShow && LGApplyBarIsSaving(self.lg_applyBar))
-        LGApplyBarShowEditing(self.lg_applyBar);
-    if (!shouldShow && LGApplyBarIsSaving(self.lg_applyBar)) {
-        LGScheduleApplyBarGlassRefresh(self.lg_applyBar);
-        return;
-    }
-    if (shouldShow == !self.lg_applyBar.hidden) {
-        [self.view layoutIfNeeded];
-        if (shouldShow) {
-            LGScheduleApplyBarGlassRefresh(self.lg_applyBar);
-        }
-        return;
-    }
-    if (shouldShow) {
-        self.lg_applyBar.hidden = NO;
-        LGRefreshApplyBarGlass(self.lg_applyBar);
-        if (animated) {
-            [UIView animateWithDuration:0.22 animations:^{
-                self.lg_applyBar.alpha = 1.0;
-                self.lg_applyBar.transform = CGAffineTransformIdentity;
-            } completion:^(__unused BOOL finished) {
-                LGRefreshApplyBarGlass(self.lg_applyBar);
-            }];
-        } else {
-            self.lg_applyBar.alpha = 1.0;
-            self.lg_applyBar.transform = CGAffineTransformIdentity;
-            LGRefreshApplyBarGlass(self.lg_applyBar);
-        }
-        LGScheduleApplyBarGlassRefresh(self.lg_applyBar);
-    } else {
-        void (^hideBlock)(void) = ^{
-            self.lg_applyBar.alpha = 0.0;
-            self.lg_applyBar.transform = CGAffineTransformMakeTranslation(0.0, 10.0);
-        };
-        void (^completion)(BOOL) = ^(BOOL finished) {
-            (void)finished;
-            self.lg_applyBar.hidden = YES;
-        };
-        if (animated) {
-            [UIView animateWithDuration:0.18 animations:hideBlock completion:completion];
-        } else {
-            hideBlock();
-            completion(YES);
-        }
-    }
+    LGUpdateApplyBarVisibility(self.lg_applyBar, LGHasPendingPreferences(), animated, self.view);
 }
 
 - (void)scrollViewDidScroll:(UIScrollView *)scrollView {
@@ -218,20 +173,17 @@
     CFTimeInterval now = CACurrentMediaTime();
     if (now - self.lg_lastFloatingGlassScrollRefreshTime < (1.0 / 30.0)) return;
     self.lg_lastFloatingGlassScrollRefreshTime = now;
-    LGRefreshCircularBackItem(self.navigationItem.rightBarButtonItem);
     LGRefreshApplyBarGlass(self.lg_applyBar);
 }
 
 - (void)scrollViewDidEndDragging:(UIScrollView *)scrollView willDecelerate:(BOOL)decelerate {
     if (scrollView == self.lg_scrollView && !decelerate) {
-        LGRefreshCircularBackItem(self.navigationItem.rightBarButtonItem);
         LGRefreshApplyBarGlass(self.lg_applyBar);
     }
 }
 
 - (void)scrollViewDidEndDecelerating:(UIScrollView *)scrollView {
     if (scrollView == self.lg_scrollView) {
-        LGRefreshCircularBackItem(self.navigationItem.rightBarButtonItem);
         LGRefreshApplyBarGlass(self.lg_applyBar);
     }
 }
@@ -262,12 +214,12 @@
     toggle.onTintColor = [UIColor systemBlueColor];
     toggle.on = [self isGlobalEnabled];
     self.lg_globalToggle = toggle;
-    [toggle addAction:[UIAction actionWithHandler:^(__kindof UIAction * _Nonnull action) {
-        UISwitch *sender = (UISwitch *)action.sender;
+    LGAddControlHandler(toggle, UIControlEventValueChanged, ^(__kindof UIControl * _Nonnull action) {
+        UISwitch *sender = (UISwitch *)action;
         LGWritePreferenceAndMaybeRequireRespring(@"Global.Enabled", @(sender.isOn));
         [self updateMenuAvailability];
         [self updateApplyBarAnimated:YES];
-    }] forControlEvents:UIControlEventValueChanged];
+    });
 
     UIView *headerRow = [[UIView alloc] initWithFrame:CGRectZero];
     headerRow.translatesAutoresizingMaskIntoConstraints = NO;
@@ -341,77 +293,24 @@
 }
 
 - (UIView *)rootSectionViewWithTitle:(NSString *)title subtitle:(NSString *)subtitle {
-    UIView *sectionView = [[UIView alloc] initWithFrame:CGRectZero];
-    sectionView.backgroundColor = UIColor.clearColor;
+    return LGMakeSectionHeader(title, subtitle);
+}
 
-    UIStackView *sectionStack = [[UIStackView alloc] initWithFrame:CGRectZero];
-    sectionStack.axis = UILayoutConstraintAxisVertical;
-    sectionStack.spacing = 3.0;
-    sectionStack.translatesAutoresizingMaskIntoConstraints = NO;
-
-    UILabel *titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    titleLabel.text = title;
-    titleLabel.font = [UIFont systemFontOfSize:22.0 weight:UIFontWeightBold];
-
-    [sectionStack addArrangedSubview:titleLabel];
-    if (subtitle.length) {
-        UILabel *subtitleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-        subtitleLabel.text = subtitle;
-        subtitleLabel.numberOfLines = 0;
-        subtitleLabel.textColor = [UIColor secondaryLabelColor];
-        subtitleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightMedium];
-        [sectionStack addArrangedSubview:subtitleLabel];
-    }
-    [sectionView addSubview:sectionStack];
-    [NSLayoutConstraint activateConstraints:@[
-        [sectionStack.topAnchor constraintEqualToAnchor:sectionView.topAnchor constant:4.0],
-        [sectionStack.leadingAnchor constraintEqualToAnchor:sectionView.leadingAnchor constant:2.0],
-        [sectionStack.trailingAnchor constraintEqualToAnchor:sectionView.trailingAnchor constant:-2.0],
-        [sectionStack.bottomAnchor constraintEqualToAnchor:sectionView.bottomAnchor constant:-1.0],
-    ]];
-    return sectionView;
+- (UIView *)liquidityControl {
+    NSDictionary *item = LGSliderSetting(@"Global.Liquidity", LGLocalized(@"prefs.control.liquidity"),
+        LGLocalized(@"prefs.subtitle.liquidity"), 1.0, 0.1, 2.0, 2);
+    self.lg_liquidityControls = [[LGPSurfaceController alloc] initWithTitle:@"" subtitle:@""
+        tintColor:LGPrefsSurfaceTintColor(LGPrefsSurfaceSurfaces) identifier:@"" items:@[item]];
+    self.lg_liquidityControls.controlPresenter = self;
+    return [self.lg_liquidityControls controlBodyForItem:item];
 }
 
 - (UIView *)groupedRootNavPanelForButtons:(NSArray<UIButton *> *)buttons {
-    UIView *card = [[UIView alloc] initWithFrame:CGRectZero];
-    card.backgroundColor = LGSubpageCardBackgroundColor();
-    card.layer.cornerRadius = 23.25;
-    card.layer.cornerCurve = kCACornerCurveContinuous;
-    card.layer.masksToBounds = YES;
-
-    UIStackView *stack = [[UIStackView alloc] initWithFrame:CGRectZero];
-    stack.axis = UILayoutConstraintAxisVertical;
-    stack.spacing = 0.0;
-    stack.translatesAutoresizingMaskIntoConstraints = NO;
-    [card addSubview:stack];
-
-    [NSLayoutConstraint activateConstraints:@[
-        [stack.topAnchor constraintEqualToAnchor:card.topAnchor],
-        [stack.leadingAnchor constraintEqualToAnchor:card.leadingAnchor],
-        [stack.trailingAnchor constraintEqualToAnchor:card.trailingAnchor],
-        [stack.bottomAnchor constraintEqualToAnchor:card.bottomAnchor],
-    ]];
-
-    for (NSUInteger i = 0; i < buttons.count; i++) {
-        UIButton *button = buttons[i];
+    for (UIButton *button in buttons) {
         button.backgroundColor = UIColor.clearColor;
         button.layer.cornerRadius = 0.0;
-        [stack addArrangedSubview:button];
-        if (i + 1 < buttons.count) {
-            UIView *dividerRow = [[UIView alloc] initWithFrame:CGRectZero];
-            dividerRow.translatesAutoresizingMaskIntoConstraints = NO;
-            UIView *divider = LGMakeSectionDivider();
-            [dividerRow addSubview:divider];
-            [NSLayoutConstraint activateConstraints:@[
-                [divider.leadingAnchor constraintEqualToAnchor:dividerRow.leadingAnchor constant:14.0],
-                [divider.trailingAnchor constraintEqualToAnchor:dividerRow.trailingAnchor constant:-14.0],
-                [divider.centerYAnchor constraintEqualToAnchor:dividerRow.centerYAnchor],
-            ]];
-            [stack addArrangedSubview:dividerRow];
-        }
     }
-
-    return card;
+    return LGMakeGroupedPanel(buttons);
 }
 
 - (UIView *)navCardWithTitle:(NSString *)title subtitle:(NSString *)subtitle color:(UIColor *)color symbolName:(NSString *)symbolName action:(SEL)action {
@@ -473,9 +372,14 @@
     [chevron setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     [chevron setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
 
+    UIStackView *textStack = [[UIStackView alloc] initWithArrangedSubviews:@[titleLabel, subtitleLabel]];
+    textStack.axis = UILayoutConstraintAxisVertical;
+    textStack.spacing = 3.0;
+    textStack.userInteractionEnabled = NO;
+    textStack.translatesAutoresizingMaskIntoConstraints = NO;
+
     [button addSubview:chip];
-    [button addSubview:titleLabel];
-    [button addSubview:subtitleLabel];
+    [button addSubview:textStack];
     [button addSubview:chevron];
 
     [NSLayoutConstraint activateConstraints:@[
@@ -486,13 +390,11 @@
         [chip.heightAnchor constraintEqualToConstant:34.0],
         [glyph.centerXAnchor constraintEqualToAnchor:chip.centerXAnchor],
         [glyph.centerYAnchor constraintEqualToAnchor:chip.centerYAnchor],
-        [titleLabel.topAnchor constraintEqualToAnchor:button.topAnchor constant:14.0],
-        [titleLabel.leadingAnchor constraintEqualToAnchor:chip.trailingAnchor constant:12.0],
-        [titleLabel.trailingAnchor constraintLessThanOrEqualToAnchor:chevron.leadingAnchor constant:-10.0],
-        [subtitleLabel.topAnchor constraintEqualToAnchor:titleLabel.bottomAnchor constant:3.0],
-        [subtitleLabel.leadingAnchor constraintEqualToAnchor:titleLabel.leadingAnchor],
-        [subtitleLabel.trailingAnchor constraintLessThanOrEqualToAnchor:chevron.leadingAnchor constant:-10.0],
-        [subtitleLabel.bottomAnchor constraintEqualToAnchor:button.bottomAnchor constant:-14.0],
+        [textStack.centerYAnchor constraintEqualToAnchor:button.centerYAnchor],
+        [textStack.topAnchor constraintGreaterThanOrEqualToAnchor:button.topAnchor constant:14.0],
+        [textStack.bottomAnchor constraintLessThanOrEqualToAnchor:button.bottomAnchor constant:-14.0],
+        [textStack.leadingAnchor constraintEqualToAnchor:chip.trailingAnchor constant:12.0],
+        [textStack.trailingAnchor constraintEqualToAnchor:chevron.leadingAnchor constant:-10.0],
         [chevron.widthAnchor constraintEqualToConstant:12.0],
         [chevron.heightAnchor constraintEqualToConstant:20.0],
         [chevron.trailingAnchor constraintEqualToAnchor:button.trailingAnchor constant:-14.0],
@@ -539,11 +441,12 @@
     LGLog(@"[prefs-apply-ui] root Yes tapped");
     LGApplyBarBeginSaving(self.lg_applyBar);
     __weak typeof(self) weakSelf = self;
-    LGForceSynchronizePreferencesWithCompletion(^{
+    LGForceSynchronizePreferencesWithCompletion(^(NSError *error) {
         __strong typeof(weakSelf) strongSelf = weakSelf;
         if (!strongSelf || !LGApplyBarIsSaving(strongSelf.lg_applyBar)) return;
         LGApplyBarFinishSaving(strongSelf.lg_applyBar);
         [strongSelf updateApplyBarAnimated:YES];
+        if (error) LGPresentInfoSheet(strongSelf, LGLocalized(@"prefs.save.error.title"), error.localizedDescription);
     });
 }
 
@@ -562,8 +465,20 @@
 }
 
 - (void)handleSupportPressed {
-    NSURL *url = [NSURL URLWithString:@"https://discord.gg/YWp5DVb4kC"];
-    [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+    if (!self.view.window || self.presentedViewController) return;
+    UIAlertController *alert = [UIAlertController
+        alertControllerWithTitle:LGLocalized(@"prefs.misc.support.warning.title")
+                         message:LGLocalized(@"prefs.misc.support.warning.body")
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:LGLocalized(@"prefs.button.cancel")
+                                            style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:LGLocalized(@"prefs.button.ok")
+                                            style:UIAlertActionStyleDefault
+                                          handler:^(__unused UIAlertAction *action) {
+        NSURL *url = [NSURL URLWithString:@"https://discord.gg/YWp5DVb4kC"];
+        [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)handleDiscardPressed {

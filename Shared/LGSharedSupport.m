@@ -1,9 +1,175 @@
+#import "LGPreferenceStorage.h"
 #import "LGSharedSupport.h"
+#import "LGHostRegistry.h"
 #import <objc/runtime.h>
 #import <os/lock.h>
 #import <stdlib.h>
 #import <sys/sysctl.h>
 #import <unistd.h>
+#import <fcntl.h>
+#import <sys/file.h>
+#import <errno.h>
+
+BOOL LGViewIsCarPlay(UIView *view) {
+    if (!view) return NO;
+    if (view.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomCarPlay) return YES;
+    UIWindow *window = view.window;
+    if (window) {
+        if (window.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomCarPlay) return YES;
+        if (window.screen.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomCarPlay) return YES;
+        NSString *windowClass = NSStringFromClass(window.class);
+        if ([windowClass containsString:@"CarPlay"] || [windowClass hasPrefix:@"CP"]) return YES;
+        if (@available(iOS 13.0, *)) {
+            UIScene *scene = window.windowScene;
+            if ([scene.session.role containsString:@"CarPlay"] ||
+                [NSStringFromClass(scene.class) containsString:@"CarPlay"]) return YES;
+        }
+    }
+    return NO;
+}
+
+BOOL LGViewIsRTL(UIView *view) {
+    if (@available(iOS 9.0, *)) {
+        if (view && view.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft)
+            return YES;
+        if ([UIView userInterfaceLayoutDirectionForSemanticContentAttribute:
+                view ? view.semanticContentAttribute : UISemanticContentAttributeUnspecified] == UIUserInterfaceLayoutDirectionRightToLeft)
+            return YES;
+    }
+    return UIApplication.sharedApplication.userInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
+}
+
+BOOL LGViewIsInLiquidAssPrefs(UIView *view) {
+    for (UIResponder *responder = view; responder; responder = responder.nextResponder) {
+        if (![responder isKindOfClass:UIViewController.class]) continue;
+        NSBundle *bundle = [NSBundle bundleForClass:responder.class];
+        if ([bundle.bundleIdentifier isEqualToString:@"dylv.liquidassprefs"] ||
+            [NSStringFromClass(responder.class) hasPrefix:@"LG"]) return YES;
+    }
+    return NO;
+}
+
+BOOL LGColorLooksTooDarkForAccent(UIColor *color) {
+    if (!color) return YES;
+    CGFloat red = 0.0, green = 0.0, blue = 0.0, alpha = 0.0;
+    if (![color getRed:&red green:&green blue:&blue alpha:&alpha]) {
+        CGFloat white = 0.0;
+        if (![color getWhite:&white alpha:&alpha]) return NO;
+        red = green = blue = white;
+    }
+    return alpha > 0.01 && red < 0.12 && green < 0.12 && blue < 0.12;
+}
+
+UIColor *LGColorFromRGBAHex(NSString *hex) {
+    float components[4];
+    if (![hex isKindOfClass:NSString.class] || !LGDecodeRGBAHex(hex.UTF8String, components)) return nil;
+    return [UIColor colorWithRed:components[0] green:components[1]
+                            blue:components[2] alpha:components[3]];
+}
+
+BOOL LGPerformPreferencesTransaction(BOOL (^operation)(NSError **error), NSError **error) {
+    if (error) *error = nil;
+    NSString *path = [[LGPreferencesPath() stringByDeletingPathExtension] stringByAppendingPathExtension:@"lock"];
+#if TARGET_OS_SIMULATOR
+    if (![NSFileManager.defaultManager createDirectoryAtPath:path.stringByDeletingLastPathComponent
+        withIntermediateDirectories:YES attributes:nil error:error]) return NO;
+#endif
+    int descriptor = open(path.fileSystemRepresentation, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (descriptor < 0) {
+        if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:nil];
+        return NO;
+    }
+    int status;
+    do { status = flock(descriptor, LOCK_EX); } while (status < 0 && errno == EINTR);
+    if (status < 0) {
+        if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:nil];
+        close(descriptor);
+        return NO;
+    }
+    @try {
+#if !TARGET_OS_SIMULATOR
+        if (!CFPreferencesAppSynchronize((__bridge CFStringRef)LGPrefsDomain)) {
+            if (error) *error = [NSError errorWithDomain:NSCocoaErrorDomain
+                code:NSFileReadUnknownError userInfo:nil];
+            return NO;
+        }
+#endif
+        return operation(error);
+    } @catch (NSException *exception) {
+        if (error) *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSPropertyListWriteInvalidError
+            userInfo:@{NSLocalizedDescriptionKey: exception.reason ?: @"Invalid preferences"}];
+        return NO;
+    } @finally {
+        flock(descriptor, LOCK_UN);
+        close(descriptor);
+    }
+}
+
+BOOL LGCommitPreferencesLocked(NSDictionary *values, NSArray<NSString *> *removals, NSError **error) {
+    NSString *path = LGPreferencesPath();
+    NSDictionary *disk = [NSDictionary dictionaryWithContentsOfFile:path];
+    if (!disk && [NSFileManager.defaultManager fileExistsAtPath:path]) {
+        if (error) *error = [NSError errorWithDomain:NSCocoaErrorDomain
+            code:NSFileReadCorruptFileError userInfo:@{NSFilePathErrorKey: path}];
+        return NO;
+    }
+#if TARGET_OS_SIMULATOR
+    NSDictionary *before = disk ?: @{};
+#else
+    CFStringRef domain = (__bridge CFStringRef)LGPrefsDomain;
+    NSDictionary *before = CFBridgingRelease(CFPreferencesCopyMultiple(NULL, domain,
+        kCFPreferencesCurrentUser, kCFPreferencesAnyHost)) ?: @{};
+#endif
+    NSMutableDictionary *updates = values.mutableCopy;
+    NSMutableDictionary *merged = [before mutableCopy];
+    [merged addEntriesFromDictionary:disk ?: @{}];
+    if ([updates[@"CustomViews.RuleIDs"] isKindOfClass:NSArray.class]) {
+        NSMutableOrderedSet *ids = [NSMutableOrderedSet orderedSetWithArray:updates[@"CustomViews.RuleIDs"]];
+        id currentIDs = merged[@"CustomViews.RuleIDs"];
+        for (id identifier in [currentIDs isKindOfClass:NSArray.class] ? currentIDs : @[]) {
+            if (![identifier isKindOfClass:NSString.class]) continue;
+            NSString *managed = [NSString stringWithFormat:@"CustomViews.Rule.%@.APIManaged", identifier];
+            id flag = merged[managed];
+            if ([flag isKindOfClass:NSNumber.class] && [flag boolValue] &&
+                ![removals containsObject:managed]) [ids addObject:identifier];
+        }
+        updates[@"CustomViews.RuleIDs"] = ids.array;
+    }
+    [merged addEntriesFromDictionary:updates];
+    [merged removeObjectsForKeys:removals ?: @[]];
+    if (![NSPropertyListSerialization propertyList:merged isValidForFormat:NSPropertyListBinaryFormat_v1_0]) {
+        if (error) *error = [NSError errorWithDomain:NSCocoaErrorDomain
+            code:NSPropertyListWriteInvalidError userInfo:nil];
+        return NO;
+    }
+#if TARGET_OS_SIMULATOR
+    BOOL synchronized = YES;
+#else
+    CFPreferencesSetMultiple((__bridge CFDictionaryRef)updates,
+        (__bridge CFArrayRef)removals, domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+    BOOL synchronized = CFPreferencesAppSynchronize(domain);
+#endif
+    BOOL written = synchronized && [merged writeToFile:path atomically:YES];
+    if (written) return YES;
+#if !TARGET_OS_SIMULATOR
+    NSMutableDictionary *rollback = [NSMutableDictionary dictionary];
+    NSMutableArray *unset = [NSMutableArray array];
+    NSMutableSet *touched = [NSMutableSet setWithArray:updates.allKeys];
+    [touched addObjectsFromArray:removals ?: @[]];
+    for (NSString *key in touched) {
+        if (before[key]) rollback[key] = before[key];
+        else [unset addObject:key];
+    }
+    CFPreferencesSetMultiple((__bridge CFDictionaryRef)rollback, (__bridge CFArrayRef)unset,
+        domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+    CFPreferencesAppSynchronize(domain);
+#endif
+    if (disk) [disk writeToFile:path atomically:YES];
+    if (error) *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileWriteUnknownError
+        userInfo:@{NSFilePathErrorKey: path,
+            NSLocalizedDescriptionKey: @"Could not save preferences. Your pending changes have been kept."}];
+    return NO;
+}
 
 static const char *kLGBackboardSafeModeStatePath =
     "/var/mobile/Library/Accessibility/liquidass-backboardd-guard.bin";
@@ -112,8 +278,8 @@ static NSString *LGLogFilePath(void) {
         sPath = @"/tmp/lg-springboard.log";
 #else
 
-        if ([NSBundle.mainBundle.bundleIdentifier
-                isEqualToString:@"com.apple.mobilesafari"]) {
+        if ([NSHomeDirectory() containsString:@"/Containers/Data/Application/"] ||
+            [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.mobilesafari"]) {
             NSString *temporaryDirectory = NSTemporaryDirectory();
             sPath = [temporaryDirectory
                 stringByAppendingPathComponent:@"lg-springboard.log"];
@@ -183,18 +349,22 @@ static void LGAppendLogLine(NSString *line) {
 }
 
 static NSDictionary<NSString *, id> *LGCopyPreferencesDictionary(void) {
+#if TARGET_OS_SIMULATOR
+    return [NSDictionary dictionaryWithContentsOfFile:LGPreferencesPath()] ?: @{};
+#else
     CFPreferencesAppSynchronize((__bridge CFStringRef)LGPrefsDomain);
     CFDictionaryRef values = CFPreferencesCopyMultiple(NULL,
                                                        (__bridge CFStringRef)LGPrefsDomain,
                                                        kCFPreferencesCurrentUser,
                                                        kCFPreferencesAnyHost);
     NSMutableDictionary *dictionary = [CFBridgingRelease(values) mutableCopy] ?: [NSMutableDictionary dictionary];
-    NSString *plistPath = jbroot(@"/var/mobile/Library/Preferences/dylv.liquidassprefs.plist");
+    NSString *plistPath = LGPreferencesPath();
     NSDictionary *diskDict = [NSDictionary dictionaryWithContentsOfFile:plistPath];
     if (diskDict.count) {
         [dictionary addEntriesFromDictionary:diskDict];
     }
     return [dictionary copy];
+#endif
 }
 
 static void LGPreferencesChanged(CFNotificationCenterRef center,
@@ -298,6 +468,8 @@ NSString *LGRWBDefaultWidgetBundleIDsText(void) {
             @"com.apple.tv.TVWidgetExtension",
             @"com.apple.news.widget",
             @"com.apple.Maps.GeneralMapsWidget",
+            @"com.apple.stocks.widget",
+            @"com.apple.Batteries.BatteriesAvocadoWidgetExtension",
         ] componentsJoinedByString:@"\n"];
     });
     return text;

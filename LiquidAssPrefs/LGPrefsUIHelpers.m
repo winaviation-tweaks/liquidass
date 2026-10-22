@@ -1,12 +1,10 @@
 #import "LGPrefsUIHelpers.h"
+#import "../Shared/LGLegacyCompat.h"
 #import "LGPrefsDataSupport.h"
 #import "../Shared/LGLiveBackdropView.h"
 #import "../Shared/LGSharedSupport.h"
 #import "../Shared/LGFramework.h"
-#if !TARGET_OS_SIMULATOR
-#import <AltList/ATLApplicationListMultiSelectionController.h>
-#endif
-#import <Preferences/PSSpecifier.h>
+#import "LGAppListController.h"
 #import <notify.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
@@ -142,8 +140,7 @@ static void LGPerformSoftHaptic(void) {
 
 - (CGSize)intrinsicContentSize { return CGSizeMake(44.0, 44.0); }
 - (void)setPrimaryMenu:(UIMenu *)menu {
-    _button.menu = menu;
-    _button.showsMenuAsPrimaryAction = YES;
+    LGSetButtonPrimaryMenu(_button, menu);
 }
 - (void)layoutSubviews {
     [super layoutSubviews];
@@ -287,6 +284,111 @@ void LGScheduleApplyBarGlassRefresh(UIView *applyBar) {
 
 BOOL LGApplyBarIsSaving(UIView *applyBar) {
     return [objc_getAssociatedObject(applyBar, kLGApplyBarSavingKey) boolValue];
+}
+
+void LGUpdateApplyBarVisibility(UIView *applyBar, BOOL visible, BOOL animated, UIView *layoutView) {
+    if (!applyBar) return;
+    LGRefreshApplyBarGlass(applyBar);
+    if (visible && LGApplyBarIsSaving(applyBar)) LGApplyBarShowEditing(applyBar);
+    if (!visible && LGApplyBarIsSaving(applyBar)) {
+        LGScheduleApplyBarGlassRefresh(applyBar);
+        return;
+    }
+    if (visible == !applyBar.hidden && applyBar.alpha == (visible ? 1.0 : 0.0)) {
+        if (animated) [UIView animateWithDuration:0.22 animations:^{ [layoutView layoutIfNeeded]; }];
+        else [layoutView layoutIfNeeded];
+        if (visible) LGScheduleApplyBarGlassRefresh(applyBar);
+        return;
+    }
+    if (visible) {
+        applyBar.hidden = NO;
+        LGRefreshApplyBarGlass(applyBar);
+    }
+    void (^changes)(void) = ^{
+        applyBar.alpha = visible ? 1.0 : 0.0;
+        applyBar.transform = visible ? CGAffineTransformIdentity : CGAffineTransformMakeTranslation(0.0, 10.0);
+        [layoutView layoutIfNeeded];
+    };
+    void (^completion)(BOOL) = ^(BOOL finished) {
+        if (visible) LGRefreshApplyBarGlass(applyBar);
+        else if (finished && applyBar.alpha == 0.0) applyBar.hidden = YES;
+    };
+    if (animated) [UIView animateWithDuration:visible ? 0.22 : 0.18 animations:changes completion:completion];
+    else { changes(); completion(YES); }
+    if (visible) LGScheduleApplyBarGlassRefresh(applyBar);
+}
+
+UIView *LGMakeSectionHeader(NSString *title, NSString *subtitle) {
+    UIView *section = [[UIView alloc] initWithFrame:CGRectZero];
+    section.backgroundColor = UIColor.clearColor;
+    UIStackView *stack = [[UIStackView alloc] initWithFrame:CGRectZero];
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.spacing = 3.0;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    UILabel *titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    titleLabel.text = title;
+    titleLabel.font = [UIFont systemFontOfSize:22.0 weight:UIFontWeightBold];
+    [stack addArrangedSubview:titleLabel];
+    if (subtitle.length) {
+        UILabel *subtitleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        subtitleLabel.text = subtitle;
+        subtitleLabel.numberOfLines = 0;
+        subtitleLabel.textColor = UIColor.secondaryLabelColor;
+        subtitleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightMedium];
+        [stack addArrangedSubview:subtitleLabel];
+    }
+    [section addSubview:stack];
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.topAnchor constraintEqualToAnchor:section.topAnchor constant:4.0],
+        [stack.leadingAnchor constraintEqualToAnchor:section.leadingAnchor constant:2.0],
+        [stack.trailingAnchor constraintEqualToAnchor:section.trailingAnchor constant:-2.0],
+        [stack.bottomAnchor constraintEqualToAnchor:section.bottomAnchor constant:-1.0],
+    ]];
+    return section;
+}
+
+UIView *LGMakeGroupedCard(UIStackView *__strong *stackOut) {
+    UIView *card = [[UIView alloc] initWithFrame:CGRectZero];
+    card.backgroundColor = LGSubpageCardBackgroundColor();
+    card.layer.cornerRadius = 23.25;
+    card.layer.cornerCurve = kCACornerCurveContinuous;
+    card.layer.masksToBounds = YES;
+    UIStackView *stack = [[UIStackView alloc] initWithFrame:CGRectZero];
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.spacing = 0.0;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:stack];
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.topAnchor constraintEqualToAnchor:card.topAnchor],
+        [stack.leadingAnchor constraintEqualToAnchor:card.leadingAnchor],
+        [stack.trailingAnchor constraintEqualToAnchor:card.trailingAnchor],
+        [stack.bottomAnchor constraintEqualToAnchor:card.bottomAnchor],
+    ]];
+    if (stackOut) *stackOut = stack;
+    return card;
+}
+
+UIView *LGMakeCardDividerRow(CGFloat leadingInset) {
+    UIView *row = [[UIView alloc] initWithFrame:CGRectZero];
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+    UIView *divider = LGMakeSectionDivider();
+    [row addSubview:divider];
+    [NSLayoutConstraint activateConstraints:@[
+        [divider.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:leadingInset],
+        [divider.trailingAnchor constraintEqualToAnchor:row.trailingAnchor constant:-14.0],
+        [divider.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
+    ]];
+    return row;
+}
+
+UIView *LGMakeGroupedPanel(NSArray<UIView *> *rows) {
+    UIStackView *stack = nil;
+    UIView *card = LGMakeGroupedCard(&stack);
+    for (NSUInteger index = 0; index < rows.count; index++) {
+        [stack addArrangedSubview:rows[index]];
+        if (index + 1 < rows.count) [stack addArrangedSubview:LGMakeCardDividerRow(14.0)];
+    }
+    return card;
 }
 
 void LGApplyBarBeginSaving(UIView *applyBar) {
@@ -498,19 +600,7 @@ UIView *LGMakeSectionDivider(void) {
     return divider;
 }
 
-UIBarButtonItem *LGMakeCircularBackItem(id target, SEL action) {
-    LGButtonView *button = [[LGButtonView alloc] initWithFrame:CGRectMake(0.0, 0.0, 44.0, 44.0)
-                                                    symbolName:@"chevron.left"
-                                                    blurRadius:2.0];
-    button.clipsToBounds = NO;
-    button.layer.masksToBounds = NO;
-    [button addTarget:target action:action forControlEvents:UIControlEventTouchUpInside];
-    [button.widthAnchor constraintEqualToConstant:44.0].active = YES;
-    [button.heightAnchor constraintEqualToConstant:44.0].active = YES;
-    return [[UIBarButtonItem alloc] initWithCustomView:button];
-}
-
-UIBarButtonItem *LGMakeCircularMenuItem(id target, SEL respringAction, SEL resetAction, NSString *resetTitle) {
+UIBarButtonItem *LGMakeMenuItem(id target, SEL respringAction, SEL resetAction, NSString *resetTitle) {
     __weak id weakTarget = target;
     UIAction *respring = [UIAction actionWithTitle:LGLocalized(@"prefs.button.respring")
                                            image:[UIImage systemImageNamed:@"arrow.counterclockwise"]
@@ -533,24 +623,19 @@ UIBarButtonItem *LGMakeCircularMenuItem(id target, SEL respringAction, SEL reset
         }
     }];
     UIMenu *menu = [UIMenu menuWithTitle:@"" children:@[ respring, reset ]];
-    LGButtonView *button = [[LGButtonView alloc] initWithFrame:CGRectMake(0.0, 0.0, 44.0, 44.0)
-                                                    symbolName:@"line.3.horizontal"
-                                                    blurRadius:2.0];
-    button.clipsToBounds = NO;
-    button.layer.masksToBounds = NO;
-    [button setPrimaryMenu:menu];
-    button.accessibilityLabel = LGLocalized(@"prefs.button.more");
-    [button.widthAnchor constraintEqualToConstant:44.0].active = YES;
-    [button.heightAnchor constraintEqualToConstant:44.0].active = YES;
-    UIBarButtonItem *item = [[UIBarButtonItem alloc] initWithCustomView:button];
-    item.accessibilityLabel = button.accessibilityLabel;
-    return item;
-}
-
-void LGRefreshCircularBackItem(UIBarButtonItem *item) {
-    if ([item.customView respondsToSelector:@selector(refreshGlass)]) {
-        [(LGButtonView *)item.customView refreshGlass];
+    if (@available(iOS 14.0, *)) {
+        UIImage *image = [UIImage systemImageNamed:@"line.3.horizontal"];
+        UIBarButtonItem *item = [[UIBarButtonItem alloc] initWithImage:image style:UIBarButtonItemStylePlain target:nil action:nil];
+        item.menu = menu;
+        item.accessibilityLabel = LGLocalized(@"prefs.button.more");
+        return item;
     }
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    [button setImage:[UIImage systemImageNamed:@"line.3.horizontal"] forState:UIControlStateNormal];
+    [button sizeToFit];
+    LGSetButtonPrimaryMenu(button, menu);
+    button.accessibilityLabel = LGLocalized(@"prefs.button.more");
+    return [[UIBarButtonItem alloc] initWithCustomView:button];
 }
 
 static NSNumber *LGParseLocalizedDecimalString(NSString *rawText) {
@@ -642,8 +727,10 @@ void LGPresentReopenSettingsConfirmation(UIViewController *controller) {
                 handler:^(__unused UIAlertAction *action) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
             (int64_t)(0.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            LGForceSynchronizePreferences();
-            exit(0);
+            LGForceSynchronizePreferencesWithCompletion(^(NSError *error) {
+                if (error) LGPresentInfoSheet(controller, LGLocalized(@"prefs.save.error.title"), error.localizedDescription);
+                else exit(0);
+            });
         });
     }]];
     [controller presentViewController:alert animated:YES completion:nil];
@@ -882,22 +969,22 @@ void LGPresentTextInputSheet(UIViewController *controller,
         } completion:nil];
     }];
 
-    [dismissControl addAction:[UIAction actionWithHandler:^(__kindof UIAction * _Nonnull _) {
+    LGAddControlHandler(dismissControl, UIControlEventTouchUpInside, ^(__kindof UIControl * _Nonnull _) {
         [weakTextField resignFirstResponder];
         cleanupObservers();
         LGDismissOverlayPanel(overlay, panel);
-    }] forControlEvents:UIControlEventTouchUpInside];
-    [cancelButton addAction:[UIAction actionWithHandler:^(__kindof UIAction * _Nonnull _) {
+    });
+    LGAddControlHandler(cancelButton, UIControlEventTouchUpInside, ^(__kindof UIControl * _Nonnull _) {
         [weakTextField resignFirstResponder];
         cleanupObservers();
         LGDismissOverlayPanel(overlay, panel);
-    }] forControlEvents:UIControlEventTouchUpInside];
-    [applyButton addAction:[UIAction actionWithHandler:^(__kindof UIAction * _Nonnull _) {
+    });
+    LGAddControlHandler(applyButton, UIControlEventTouchUpInside, ^(__kindof UIControl * _Nonnull _) {
         [weakTextField resignFirstResponder];
         cleanupObservers();
         if (applyBlock) applyBlock(textField.text ?: @"");
         LGDismissOverlayPanel(overlay, panel);
-    }] forControlEvents:UIControlEventTouchUpInside];
+    });
 
     [controller.view addSubview:overlay];
     [UIView animateWithDuration:0.22 animations:^{
@@ -1130,24 +1217,24 @@ void LGPresentMultilineTextInputSheet(UIViewController *controller,
             [strongOverlay layoutIfNeeded];
         } completion:nil];
     }];
-    [dismissControl addAction:[UIAction actionWithHandler:^(__kindof UIAction * _Nonnull _) {
+    LGAddControlHandler(dismissControl, UIControlEventTouchUpInside, ^(__kindof UIControl * _Nonnull _) {
         [weakTextView resignFirstResponder];
         cleanupObservers();
         LGDismissOverlayPanel(overlay, panel);
-    }] forControlEvents:UIControlEventTouchUpInside];
+    });
 
-    [cancelButton addAction:[UIAction actionWithHandler:^(__kindof UIAction * _Nonnull _) {
+    LGAddControlHandler(cancelButton, UIControlEventTouchUpInside, ^(__kindof UIControl * _Nonnull _) {
         [weakTextView resignFirstResponder];
         cleanupObservers();
         LGDismissOverlayPanel(overlay, panel);
-    }] forControlEvents:UIControlEventTouchUpInside];
+    });
 
-    [applyButton addAction:[UIAction actionWithHandler:^(__kindof UIAction * _Nonnull _) {
+    LGAddControlHandler(applyButton, UIControlEventTouchUpInside, ^(__kindof UIControl * _Nonnull _) {
         [weakTextView resignFirstResponder];
         cleanupObservers();
         if (applyBlock) applyBlock(textView.text ?: @"");
         LGDismissOverlayPanel(overlay, panel);
-    }] forControlEvents:UIControlEventTouchUpInside];
+    });
 
     [controller.view addSubview:overlay];
     [UIView animateWithDuration:0.22 animations:^{
@@ -1289,29 +1376,6 @@ static UIView *LGMakeApplyBar(id target, SEL applyAction, SEL discardAction) {
     LGRefreshApplyBarGlass(card);
     return card;
 }
-UIColor *LGColorFromRGBAHex(NSString *hex) {
-    NSString *value = [[hex ?: @"" stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]
-        stringByReplacingOccurrencesOfString:@"#" withString:@""];
-    if (value.length != 6 && value.length != 8) return UIColor.clearColor;
-
-    unsigned parsed = 0;
-    if (![[NSScanner scannerWithString:value] scanHexInt:&parsed]) return UIColor.clearColor;
-
-    CGFloat red, green, blue, alpha;
-    if (value.length == 6) {
-        red = ((parsed >> 16) & 0xff) / 255.0;
-        green = ((parsed >> 8) & 0xff) / 255.0;
-        blue = (parsed & 0xff) / 255.0;
-        alpha = 1.0;
-    } else {
-        red = ((parsed >> 24) & 0xff) / 255.0;
-        green = ((parsed >> 16) & 0xff) / 255.0;
-        blue = ((parsed >> 8) & 0xff) / 255.0;
-        alpha = (parsed & 0xff) / 255.0;
-    }
-    return [UIColor colorWithRed:red green:green blue:blue alpha:alpha];
-}
-
 NSString *LGRGBAHexFromColor(UIColor *color) {
     CGFloat red = 1.0, green = 1.0, blue = 1.0, alpha = 0.0;
     if (![color getRed:&red green:&green blue:&blue alpha:&alpha]) return @"#FFFFFF00";
@@ -1411,12 +1475,12 @@ UIView *LGMakeDonationRow(UIViewController *controller,
     button.contentVerticalAlignment = UIControlContentVerticalAlignmentFill;
     button.contentEdgeInsets = UIEdgeInsetsZero;
     __weak UIViewController *weakController = controller;
-    [button addAction:[UIAction actionWithHandler:^(__kindof UIAction * _Nonnull action) {
+    LGAddControlHandler(button, UIControlEventTouchUpInside, ^(__kindof UIControl * _Nonnull action) {
         (void)action;
         if (!address.length) return;
         UIPasteboard.generalPasteboard.string = address;
         LGPresentInfoSheet(weakController, @"Copied", @"Wallet address copied to clipboard.");
-    }] forControlEvents:UIControlEventTouchUpInside];
+    });
 
     UIView *body = [[UIView alloc] initWithFrame:CGRectZero];
     body.userInteractionEnabled = NO;
@@ -1485,18 +1549,9 @@ UIView *LGMakeDonationRow(UIViewController *controller,
 }
 
 UIView *LGMakeDonationCard(UIViewController *controller) {
-    UIView *card = [[UIView alloc] initWithFrame:CGRectZero];
+    UIStackView *stack = nil;
+    UIView *card = LGMakeGroupedCard(&stack);
     card.translatesAutoresizingMaskIntoConstraints = NO;
-    card.backgroundColor = LGSubpageCardBackgroundColor();
-    card.layer.cornerRadius = 23.25;
-    card.layer.cornerCurve = kCACornerCurveContinuous;
-    card.layer.masksToBounds = YES;
-
-    UIStackView *stack = [[UIStackView alloc] initWithFrame:CGRectZero];
-    stack.axis = UILayoutConstraintAxisVertical;
-    stack.spacing = 0.0;
-    stack.translatesAutoresizingMaskIntoConstraints = NO;
-    [card addSubview:stack];
     UIView *header = [[UIView alloc] initWithFrame:CGRectZero];
     header.translatesAutoresizingMaskIntoConstraints = NO;
     UIStackView *headerStack = [[UIStackView alloc] initWithFrame:CGRectZero];
@@ -1522,22 +1577,9 @@ UIView *LGMakeDonationCard(UIViewController *controller) {
         NSDictionary *method = methods[index];
         [stack addArrangedSubview:LGMakeDonationRow(controller, method[@"name"], method[@"network"], method[@"symbol"], method[@"color"], method[@"address"])];
         if (index + 1 == methods.count) continue;
-        UIView *dividerRow = [[UIView alloc] initWithFrame:CGRectZero];
-        dividerRow.translatesAutoresizingMaskIntoConstraints = NO;
-        UIView *divider = LGMakeSectionDivider();
-        [dividerRow addSubview:divider];
-        [NSLayoutConstraint activateConstraints:@[
-            [divider.leadingAnchor constraintEqualToAnchor:dividerRow.leadingAnchor constant:54.0],
-            [divider.trailingAnchor constraintEqualToAnchor:dividerRow.trailingAnchor constant:-14.0],
-            [divider.centerYAnchor constraintEqualToAnchor:dividerRow.centerYAnchor],
-        ]];
-        [stack addArrangedSubview:dividerRow];
+        [stack addArrangedSubview:LGMakeCardDividerRow(54.0)];
     }
     [NSLayoutConstraint activateConstraints:@[
-        [stack.topAnchor constraintEqualToAnchor:card.topAnchor],
-        [stack.leadingAnchor constraintEqualToAnchor:card.leadingAnchor],
-        [stack.trailingAnchor constraintEqualToAnchor:card.trailingAnchor],
-        [stack.bottomAnchor constraintEqualToAnchor:card.bottomAnchor],
         [headerStack.topAnchor constraintEqualToAnchor:header.topAnchor constant:16.0],
         [headerStack.leadingAnchor constraintEqualToAnchor:header.leadingAnchor constant:16.0],
         [headerStack.trailingAnchor constraintEqualToAnchor:header.trailingAnchor constant:-16.0],
@@ -1649,30 +1691,9 @@ void LGPresentThirdPartyRWBEditor(UIViewController *controller) {
 
 static void LGPresentAppList(UIViewController *controller, NSString *key,
                              NSString *title, NSArray<NSString *> *defaults) {
-#if TARGET_OS_SIMULATOR
-    LGPresentInfoSheet(controller, title, @"app selection is unavailable in the simulator");
-    return;
-#else
-    PSSpecifier *specifier = [PSSpecifier preferenceSpecifierNamed:title
-        target:controller
-        set:@selector(setAppExclusions:specifier:)
-        get:@selector(readAppExclusions:)
-        detail:nil
-        cell:PSLinkListCell
-        edit:nil];
-    [specifier setProperty:key forKey:@"key"];
-    [specifier setProperty:defaults forKey:@"default"];
-    [specifier setProperty:@[@{ @"sectionType": @"Visible" }] forKey:@"sections"];
-    [specifier setProperty:@YES forKey:@"useSearchBar"];
-    [specifier setProperty:@YES forKey:@"includeIdentifiersInSearch"];
-    [specifier setProperty:@YES forKey:@"showIdentifiersAsSubtitle"];
-
-    ATLApplicationListMultiSelectionController *list =
-        [ATLApplicationListMultiSelectionController new];
-    [list setSpecifier:specifier];
-    list.title = title;
+    LGAppListController *list = [[LGAppListController alloc]
+        initWithPreferenceKey:key title:title defaults:defaults];
     [controller.navigationController pushViewController:list animated:YES];
-#endif
 }
 
 void LGPresentGlobalControlsAppList(UIViewController *controller) {

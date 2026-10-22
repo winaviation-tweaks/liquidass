@@ -669,9 +669,42 @@ static void LGUpdateKeyboardVisualEffect(UIView *effectView) {
 
 %end
 
+static void LGRefreshKeyboardImageCaches(void) {
+    static NSArray *previous;
+    NSArray *configuration = @[@(LG_globalEnabled()),
+        @(LG_prefBool(@"Keyboard.Enabled", YES)),
+        @(LG_prefFloat(@"Keyboard.KeyRadius", LGKeyboardDefaultKeyRadius)),
+        @(LG_prefBool(@"Keyboard.CustomFont.Enabled", YES))];
+    BOOL changed = previous && ![previous isEqual:configuration];
+    previous = configuration;
+    if (changed) {
+        Class renderer = NSClassFromString(@"UIKBRenderer");
+        SEL clear = NSSelectorFromString(@"clearInternalCaches");
+        if ([renderer respondsToSelector:clear])
+            ((void (*)(id, SEL))objc_msgSend)(renderer, clear);
+    }
+    if (!LGIsSpringBoardProcess()) return;
+    NSString *statePath = jbroot(@"/var/mobile/Library/Caches/dylv.liquidass-keyboard-state.plist");
+    if ([[NSArray arrayWithContentsOfFile:statePath] isEqual:configuration]) return;
+    Class cacheClass = NSClassFromString(@"UIKeyboardCache");
+    SEL shared = NSSelectorFromString(@"sharedInstance");
+    SEL purge = NSSelectorFromString(@"purge");
+    id cache = [cacheClass respondsToSelector:shared]
+        ? ((id (*)(id, SEL))objc_msgSend)(cacheClass, shared) : nil;
+    if (![cache respondsToSelector:purge]) return;
+    ((void (*)(id, SEL))objc_msgSend)(cache, purge);
+    Class renderer = NSClassFromString(@"UIKBRenderer");
+    SEL clear = NSSelectorFromString(@"clearInternalCaches");
+    if ([renderer respondsToSelector:clear])
+        ((void (*)(id, SEL))objc_msgSend)(renderer, clear);
+    BOOL saved = [configuration writeToFile:statePath atomically:YES];
+    LGLog(@"[keyboard] key image cache purged configuration=%@ saved=%d", configuration, saved);
+}
+
 %ctor {
     if (LGIsExcludedSystemProcess()) return;
     %init(LGKeyboardHooks);
+    dispatch_async(dispatch_get_main_queue(), ^{ LGRefreshKeyboardImageCaches(); });
     gLGKeyboardBackdrops = [NSHashTable weakObjectsHashTable];
     gLGKeyboardVisualEffects = [NSHashTable weakObjectsHashTable];
     LGLog(@"[keyboard] ctor process=%@ bundle=%@ backdrop=%d visualEffect=%d",
@@ -680,6 +713,12 @@ static void LGUpdateKeyboardVisualEffect(UIView *effectView) {
           NSClassFromString(@"UIKBBackdropView") != Nil,
           NSClassFromString(@"UIKBVisualEffectView") != Nil);
     lgObservePreferenceReload(^{
+        static NSUInteger cacheGeneration;
+        NSUInteger generation = ++cacheGeneration;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            if (generation == cacheGeneration) LGRefreshKeyboardImageCaches();
+        });
         LGKeyboardRefreshReportedGeometry(UIScreen.mainScreen);
         for (UIView *stock in gLGKeyboardBackdrops.allObjects) {
             LGUpdateKeyboardGlass(stock);

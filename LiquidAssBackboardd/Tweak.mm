@@ -1,3 +1,4 @@
+#import "../Shared/LGPreferenceStorage.h"
 
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
@@ -5,6 +6,7 @@
 #import "../Shared/LGLensRectState.h"
 #import "LGSymbolResolver.h"
 #import "../Shared/LGCoverSheetState.h"
+#import "../Shared/LGClockField.h"
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
@@ -47,7 +49,13 @@ static void lgClearAccessibilityFiles(void) {
         if (strncmp(entry->d_name, "liquidass", 9) != 0 &&
             strncmp(entry->d_name, "liquidglass", 11) != 0 &&
             strncmp(entry->d_name, "lg-", 3) != 0) continue;
-        if (strcmp(entry->d_name, "lg-springboard.log") == 0) continue;
+        if (strcmp(entry->d_name, "lg-springboard.log") == 0 ||
+            strcmp(entry->d_name, "liquidglass-clock-field.bin") == 0 ||
+            strcmp(entry->d_name, "liquidglass-clock-editor-field.bin") == 0 ||
+            strcmp(entry->d_name, "liquidglass-clock-poster-fields.bin") == 0 ||
+            strcmp(entry->d_name, "liquidass-backboardd-guard.bin") == 0 ||
+            strcmp(entry->d_name, "liquidass-backboardd-alert") == 0 ||
+            strcmp(entry->d_name, "liquidass-gaussian-identity-state.bin") == 0) continue;
         char path[PATH_MAX] = {};
         snprintf(path, sizeof(path), "%s/%s", directoryPath, entry->d_name);
         unlink(path);
@@ -310,8 +318,9 @@ typedef struct {
     simd_float2 shapeSize;
     float       useGlyphMask;
     float       dispersionStrength;
-    float       borderWidthPixels;
     simd_float4 tintColor;
+    simd_float2 validMaxUV; // max sample uv inside the onscreen part of the capture
+    float clockOrientation;
 } LGUniforms;
 
 typedef void (*Render13Fn)(void*,
@@ -337,6 +346,8 @@ typedef void (*Render14Fn)(void*,
                            void*,
                            float*);
 typedef void     (*StopEncodersFn)(void*);
+typedef void (*Render13LegacyFn)(void*, void*, void*, void*, float, void*,
+                                 float, float, float, void*, void*, float*);
 typedef uint32_t (*InternAtomFn)(const char*);
 typedef void     (*AddFilterFn)(uint32_t, void*);
 typedef int      (*IdentityFn)(void*, void*);
@@ -348,6 +359,7 @@ static InternAtomFn    g_internAtom     = nullptr;
 static AddFilterFn     g_addFilter      = nullptr;
 static Render13Fn      g_origGaussR13   = nullptr; // original render we call after our pass
 static Render14Fn      g_origGaussR14   = nullptr;
+static Render13LegacyFn g_origGaussR13Legacy = nullptr;
 static IdentityFn      g_origGaussIdentity = nullptr;
 static EdgeInfoFn      g_origGaussEdgeInfo = nullptr;
 static void           *g_gaussCtxValue  = nullptr; // raw gaussian vtable ptr (stripped)
@@ -361,6 +373,7 @@ static MSHookFunctionFn g_hookFunction = nullptr;
 static bool             g_useHookPath = false;
 static bool             g_gaussianHooksInstalled = false;
 static bool             g_legacyRenderABI = false;
+static bool             g_floatPairRenderABI = false;
 static bool             g_skipGaussianIdentityHook = false;
 static bool             g_skipGaussianEdgeHook = false;
 static bool             g_skipGaussianRenderHook = false;
@@ -383,59 +396,87 @@ static const char *kForceHookPath =
 static id<MTLLibrary>              g_shaderLibrary = nil;
 static id<MTLBuffer>               g_uniformsBuf  = nil;
 static std::unordered_map<NSUInteger, id<MTLRenderPipelineState>> *g_renderPipelines = nullptr;
-static id<MTLTexture>              g_clockMaskTexture = nil;
-static NSData                     *g_clockMaskData = nil;
-static uint32_t                    g_clockMaskWidth = 0;
-static uint32_t                    g_clockMaskHeight = 0;
-static float                       g_clockMaskImageScale = 1.0f;
-static float                       g_clockMaskBezelWidthPoints = 24.0f;
-static uint64_t                    g_clockMaskGeneration = 0;
-static uint64_t                    g_clockMaskUploadedGeneration = 0;
-static void                       *g_clockSharedMaskMapping = MAP_FAILED;
-static size_t                      g_clockSharedMaskMappingSize = 0;
 
 static os_unfair_lock g_pipelineLock = OS_UNFAIR_LOCK_INIT;
-static os_unfair_lock g_clockMaskLock = OS_UNFAIR_LOCK_INIT;
 static bool           g_pipelineInit = false;
 static NSInteger      g_osMajorVersion = 0;
 
-static const char *kClockSharedMaskPath =
-    "/var/mobile/Library/Accessibility/liquidglass-clock-mask-shared.bin";
-
-typedef struct __attribute__((packed)) {
-    uint32_t magic;
-    uint32_t width;
-    uint32_t height;
-    float    imageScale;
-    float    bezelWidthPoints;
+static os_unfair_lock g_clockFieldLock = OS_UNFAIR_LOCK_INIT;
+struct LGClockFieldCache {
+    id<MTLTexture> texture;
     uint64_t generation;
-} LGClockMaskHeader;
+    uint64_t producer;
+    simd_float2 pointSize;
+};
+static LGClockFieldCache g_clockFields[2 + LG_CLOCK_POSTER_SLOTS];
 
-typedef struct {
-    uint32_t magic;
-    uint32_t version;
-    uint64_t capacity;
-    uint64_t sequence;
-    uint64_t generation;
-    uint32_t width;
-    uint32_t height;
-    uint64_t pixelBytes;
-    float imageScale;
-    float bezelWidthPoints;
-} LGClockSharedMaskHeader;
+static id<MTLTexture> lgClockFieldTexture(id<MTLDevice> device, uint64_t *generation,
+                                         uint64_t *producer, simd_float2 *pointSize, uint32_t *orientation, bool editor, int posterSlot) {
+    os_unfair_lock_lock(&g_clockFieldLock);
+    LGClockFieldCache &cache = g_clockFields[posterSlot >= 0 ? 2 + posterSlot : editor ? 1 : 0];
+    LGClockFieldHeader *mapping = posterSlot >= 0 ? LGClockPosterFieldMap(false, posterSlot)
+        : editor ? LGClockEditorFieldMap(false) : LGClockFieldMap(false);
+    if (mapping) {
+        uint64_t before = __atomic_load_n(&mapping->sequence, __ATOMIC_ACQUIRE);
+        if (!(before & 1)) {
+            LGClockFieldHeader snapshot;
+            memcpy(&snapshot, mapping, sizeof(snapshot));
+            if (!LGClockFieldValid(&snapshot)) {
+                cache.texture = nil;
+            } else if (snapshot.generation != cache.generation ||
+                       snapshot.producer != cache.producer || cache.texture.device != device) {
+                size_t length = (size_t)snapshot.width * snapshot.height * sizeof(float);
+                NSMutableData *data = [NSMutableData dataWithLength:length];
+                memcpy(data.mutableBytes, mapping + 1, length);
+                uint64_t after = __atomic_load_n(&mapping->sequence, __ATOMIC_ACQUIRE);
+                if (before == after && !(after & 1)) {
+                    NSMutableData *halfData = [NSMutableData dataWithLength:length / 2];
+                    const float *values = (const float *)data.bytes;
+                    __fp16 *halfValues = (__fp16 *)halfData.mutableBytes;
+                    for (size_t index = 0; index < length / sizeof(float); index++)
+                        halfValues[index] = values[index];
+                    MTLTextureDescriptor *descriptor = [MTLTextureDescriptor
+                        texture2DDescriptorWithPixelFormat:MTLPixelFormatR16Float
+                        width:snapshot.width height:snapshot.height mipmapped:NO];
+                    descriptor.usage = MTLTextureUsageShaderRead;
+                    descriptor.storageMode = MTLStorageModeShared;
+                    id<MTLTexture> texture = [device newTextureWithDescriptor:descriptor];
+                    if (texture) {
+                        [texture replaceRegion:MTLRegionMake2D(0, 0, snapshot.width, snapshot.height)
+                            mipmapLevel:0 withBytes:halfData.bytes bytesPerRow:snapshot.width * sizeof(__fp16)];
+                        cache.texture = texture;
+                        cache.generation = snapshot.generation;
+                        cache.producer = snapshot.producer;
+                        cache.pointSize = simd_make_float2(snapshot.pointWidth, snapshot.pointHeight);
+                        static unsigned logs;
+                        if (logs++ < 3) lglog("clock-field generation=%llu size=%ux%u points=%.1fx%.1f",
+                            snapshot.generation, snapshot.width, snapshot.height, snapshot.pointWidth, snapshot.pointHeight);
+                    }
+                }
+            }
+        }
+        if (__atomic_load_n(&mapping->producer, __ATOMIC_ACQUIRE) != cache.producer)
+            cache.texture = nil;
+    }
+    id<MTLTexture> texture = cache.texture;
+    *generation = cache.generation;
+    *producer = cache.producer;
+    *pointSize = cache.pointSize;
+    uint32_t currentOrientation = mapping && cache.texture &&
+        __atomic_load_n(&mapping->producer, __ATOMIC_ACQUIRE) == cache.producer
+        ? __atomic_load_n(&mapping->orientation, __ATOMIC_ACQUIRE) : 1;
+    *orientation = currentOrientation >= 1 && currentOrientation <= 4 ? currentOrientation : 1;
+    os_unfair_lock_unlock(&g_clockFieldLock);
+    return texture;
+}
+
 
 // clear arc globals before cxa finalization
 __attribute__((destructor))
 static void liquidGlassShutdown(void) {
     g_shaderLibrary = nil;
     g_uniformsBuf  = nil;
-    g_clockMaskTexture = nil;
-    g_clockMaskData = nil;
-    if (g_clockSharedMaskMapping != MAP_FAILED) {
-        munmap(g_clockSharedMaskMapping, g_clockSharedMaskMappingSize);
-        g_clockSharedMaskMapping = MAP_FAILED;
-        g_clockSharedMaskMappingSize = 0;
-    }
+    for (auto &field : g_clockFields) field.texture = nil;
 }
 
 static const char *kShaderSrc = R"MSL(
@@ -465,14 +506,40 @@ struct Uniforms {
     float2 shapeSize;
     float  useGlyphMask;
     float  dispersionStrength;
-    float  borderWidthPixels;
     float4 tintColor;
+    float2 validMaxUV;
+    float clockOrientation;
 };
 
 float quartzGlassEdgeProfile(float distanceFromEdge,
                              float refractionHeight) {
     float t = saturate(distanceFromEdge / max(refractionHeight, 0.001));
     return 1.0 - sqrt(t * (2.0 - t));
+}
+
+float clockConvexSquircle(float ratio) {
+    return pow(1.0 - pow(1.0 - ratio, 4.0), 0.25);
+}
+
+float clockRawRefraction(float ratio, float thickness, float bezel, float eta) {
+    float position = clamp(ratio, 0.05, 0.95);
+    float height = clockConvexSquircle(position);
+    float slope = (clockConvexSquircle(position + 0.001) - height) / 0.001;
+    float2 normal = float2(-slope, -1.0) / sqrt(slope * slope + 1.0);
+    float cosine = -normal.y;
+    float discriminant = 1.0 - eta * eta * (1.0 - cosine * cosine);
+    if (discriminant < 0.0) return 0.0;
+    float projection = eta * cosine + sqrt(discriminant);
+    float2 ray = float2(-projection * normal.x, eta - projection * normal.y);
+    if (length(ray) < 0.0001 || abs(ray.y) < 0.0001) return 0.0;
+    return ray.x * (height * bezel + thickness) / ray.y;
+}
+
+float clockSquircleEdgeProfile(float ratio, float thickness, float bezel, float eta) {
+    float peak = clockRawRefraction(0.05, thickness, bezel, eta);
+    if (abs(peak) < 0.0001) return 0.0;
+    return clockRawRefraction(ratio, thickness, bezel, eta) / peak
+         * (1.0 - smoothstep(0.0, 1.0, ratio));
 }
 
 float bottomRoundedBoxDistance(float2 point, float2 size, float radius) {
@@ -518,20 +585,34 @@ float2 backdropSampleUV(float2 capturePx,
     } else {
         sampleUV = float2(0.5) + (sampleUV - float2(0.5)) / zoom;
     }
-    return clamp(sampleUV, 0.0, 1.0);
+    // never sample beyond the part of the capture that actually exists on screen
+    return clamp(sampleUV, float2(0.0), u.validMaxUV);
+}
+
+float4 lgRescueSample(texture2d<float, access::sample> src, sampler s,
+                      constant Uniforms &u, float2 uv)
+{
+    float4 c = src.sample(s, uv);
+    if (c.a >= 0.01) return c;
+    float2 centre = (u.shapeSize.x > 0.5 && u.shapeSize.y > 0.5)
+        ? (u.shapeOrigin + u.shapeSize * 0.5) / u.resolution : float2(0.5);
+    for (int i = 1; i <= 8; i++) {
+        float2 uv2 = clamp(mix(uv, centre, float(i) * 0.05), float2(0.0), u.validMaxUV);
+        c = src.sample(s, uv2);
+        if (c.a >= 0.01) return c;
+    }
+    return c;
 }
 
 float4 liquidGlassPixel(texture2d<float, access::sample> src,
-                        texture2d<float, access::sample> glyphMask,
-                        constant Uniforms &u, uint2 gid, uint2 dimensions)
+                        texture2d<float, access::sample> glyphField,
+                        constant Uniforms &u, float2 localUV)
 {
-    const uint W = dimensions.x, H = dimensions.y;
-
     constexpr sampler s(filter::linear, address::clamp_to_edge);
 
-    float2 localUV = (float2(gid) + 0.5) / float2(W, H);
     bool isCoverSheet = u.useGlyphMask < -0.5;
     bool isKeyboard = u.useGlyphMask > 0.0 && u.useGlyphMask < 0.5;
+    bool isClock = u.useGlyphMask > 1.5;
     float2 captureUV = localUV;
     float2 capturePx = localUV * u.resolution;
     float2 px = capturePx;
@@ -552,6 +633,9 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
         fw = u.resolution.y;
         fh = u.resolution.x;
     }
+    // cock interiors and displaced edges must share the same src mapping when core anim capture/output extents differ
+    if (isClock)
+        captureUV = backdropSampleUV(capturePx, px, float2(0.0), false, u, 0.0);
     float  R        = u.radius, bezel = u.bezelWidth;
     float  eta      = 1.0 / u.refractiveIndex;
     float  shortest = min(fw, fh);
@@ -562,47 +646,35 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
     float edgeOpacity;
     bool subShape = false;
     float cornerBlend = 0.0;
-    if (u.useGlyphMask > 0.5) {
-
-        float bestDistance = bezel + 1.0;
-        float2 bestDirection = float2(0.0, -1.0);
-        constexpr int directionCount = 12;
-        for (int directionIndex = 0; directionIndex < directionCount; directionIndex++) {
-            float angle = (6.28318530718 * float(directionIndex)) / float(directionCount);
-            float2 candidateDirection = float2(cos(angle), sin(angle));
-            float low = 0.0;
-            float high = bezel + 1.0;
-            float probe = 1.0;
-            for (int level = 0; level < 6; level++) {
-                probe = min(probe, bezel);
-                float2 probeUV = localUV + candidateDirection * (probe / u.resolution);
-                if (glyphMask.sample(s, probeUV).r < 0.15) {
-                    high = probe;
-                    break;
-                }
-                low = probe;
-                probe *= 2.0;
-            }
-            if (high <= bezel) {
-                for (int refinement = 0; refinement < 3; refinement++) {
-                    float middle = (low + high) * 0.5;
-                    float2 probeUV = localUV + candidateDirection * (middle / u.resolution);
-                    if (glyphMask.sample(s, probeUV).r < 0.15) high = middle;
-                    else low = middle;
-                }
-                if (high < bestDistance) {
-                    bestDistance = high;
-                    bestDirection = candidateDirection;
-                }
-            }
-        }
-        signedDistance = -bestDistance;
-        distFromSide = bestDistance;
-        dir = bestDirection;
-
+    if (isClock) {
+        float2 fieldSize = all(u.shapeSize > float2(0.5)) ? u.shapeSize : u.resolution;
+        float2 fieldUV = (capturePx - u.shapeOrigin) / fieldSize;
+        if (u.clockOrientation == 2.0) fieldUV = 1.0 - fieldUV;
+        else if (u.clockOrientation == 3.0) fieldUV = float2(fieldUV.y, 1.0 - fieldUV.x);
+        else if (u.clockOrientation == 4.0) fieldUV = float2(1.0 - fieldUV.y, fieldUV.x);
+        if (u.clockOrientation >= 3.0) fieldSize = fieldSize.yx;
+        if (any(fieldUV < float2(0.0)) || any(fieldUV >= float2(1.0)))
+            return float4(src.sample(s, captureUV).rgb, 1.0);
+        float distance = glyphField.sample(s, fieldUV).r;
+        if (!isfinite(distance)) return float4(0.0);
+        float pixelsPerPoint = min(fieldSize.x / u.lensOrigin.x, fieldSize.y / u.lensOrigin.y);
+        signedDistance = distance * pixelsPerPoint;
         edgeOpacity = 1.0;
+        float2 texel = 1.0 / float2(glyphField.get_width(), glyphField.get_height());
+        float2 gradient = float2(
+            glyphField.sample(s, fieldUV + float2(texel.x, 0)).r - glyphField.sample(s, fieldUV - float2(texel.x, 0)).r,
+            glyphField.sample(s, fieldUV + float2(0, texel.y)).r - glyphField.sample(s, fieldUV - float2(0, texel.y)).r);
+        gradient /= max(texel * u.lensOrigin, float2(0.001));
+        float magnitude = length(gradient);
+        dir = magnitude > 0.001 ? gradient / magnitude : float2(0);
+        if (bezel > 0.001 && abs(signedDistance) < bezel && magnitude > 0.001) {
+            float2 inwardUV = fieldUV - dir * (signedDistance + bezel) / fieldSize;
+            float opposingDistance = glyphField.sample(s, inwardUV).r * pixelsPerPoint;
+            bezel = clamp(0.5 * (bezel - opposingDistance), 0.0, bezel);
+        }
+        distFromSide = abs(signedDistance);
+        R = 0.0;
     } else {
-
         R = clamp(R, 0.0, shortest * 0.5);
 
         float shapeScale = clamp(u.shapeScale, 0.05, 1.0);
@@ -711,6 +783,19 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
         bezel = mix(bezel, min(bezel, cornerScale), taper);
     }
 
+    if (u.refractionScale < 0.0) {
+        float top = subShape ? u.shapeOrigin.y : 0.0;
+        float height = subShape ? u.shapeSize.y : u.resolution.y;
+        float verticalDistance = min(px.y - top, top + height - px.y);
+        float zoomSpan = height * 0.3;
+        if (zoomSpan <= 0.001 || verticalDistance >= zoomSpan)
+            return src.sample(s, captureUV);
+        float zoomMix = clamp(1.0 - verticalDistance / zoomSpan, 0.0, 1.0);
+        zoomMix = zoomMix * zoomMix * (3.0 - 2.0 * zoomMix);
+        float2 zoomUV = backdropSampleUV(capturePx, px, float2(0.0), false, u, zoomMix);
+        return src.sample(s, zoomUV);
+    }
+
     if ((R < shortest * 0.45 || subShape) && distFromSide >= bezel) {
         float4 flat = src.sample(s, captureUV);
         flat.rgb = mix(flat.rgb, u.tintColor.rgb, u.tintColor.a);
@@ -718,24 +803,27 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
     }
 
     float normDisp = (distFromSide < bezel) ?
-        quartzGlassEdgeProfile(distFromSide,
-                               min(max(u.glassThickness, 1.0), bezel)) : 0.0;
+        (isClock ? clockSquircleEdgeProfile(clamp(distFromSide / max(bezel, 0.001), 0.0, 1.0),
+                                            u.glassThickness, bezel, eta)
+                 : quartzGlassEdgeProfile(distFromSide,
+                                           min(max(u.glassThickness, 1.0), bezel))) : 0.0;
     if ((isCoverSheet && dir.y <= -abs(dir.x)) ||
         (isKeyboard && dir.y >= abs(dir.x))) normDisp = 0.0;
 
     float2 textureDir = dir;
-    if (isCoverSheet && coverOrientation == 2.0) {
+    if ((isCoverSheet && coverOrientation == 2.0) || (isClock && u.clockOrientation == 2.0)) {
 
         textureDir = -dir;
-    } else if (isCoverSheet && coverOrientation == 3.0) {
+    } else if ((isCoverSheet && coverOrientation == 3.0) || (isClock && u.clockOrientation == 3.0)) {
 
         textureDir = float2(-dir.y, dir.x);
-    } else if (isCoverSheet && coverOrientation == 4.0) {
+    } else if ((isCoverSheet && coverOrientation == 4.0) || (isClock && u.clockOrientation == 4.0)) {
 
         textureDir = float2(dir.y, -dir.x);
     }
     float2 dispPx = -textureDir * normDisp * bezel
                   * u.refractionScale * edgeOpacity;
+    if (isClock) dispPx *= 1.4;
 
     float dispersion = clamp(u.dispersionStrength, 0.0, 20.0);
     constexpr float zoomRampSpan = 0.3;
@@ -749,7 +837,7 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
     float4 fallback = float4(0.0);
     bool loadedFallback = false;
     if (greenSample.a < 0.01) {
-        fallback = src.sample(s, captureUV);
+        fallback = lgRescueSample(src, s, u, captureUV);
         loadedFallback = true;
         greenSample = fallback;
     }
@@ -769,7 +857,7 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
             float4 sample = src.sample(s, uv);
             if (sample.a < 0.01) {
                 if (!loadedFallback) {
-                    fallback = src.sample(s, captureUV);
+                    fallback = lgRescueSample(src, s, u, captureUV);
                     loadedFallback = true;
                 }
                 sample = fallback;
@@ -787,7 +875,7 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
             float4 sample = src.sample(s, uv);
             if (sample.a < 0.01) {
                 if (!loadedFallback) {
-                    fallback = src.sample(s, captureUV);
+                    fallback = lgRescueSample(src, s, u, captureUV);
                     loadedFallback = true;
                 }
                 sample = fallback;
@@ -802,8 +890,9 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
     }
 
     float3 outRGB = mix(bg.rgb, u.tintColor.rgb, u.tintColor.a);
-    if (subShape && distFromSide <= u.borderWidthPixels)
-        outRGB = 1.0 - (1.0 - outRGB) * 0.82;
+    if (isClock) {
+        return float4(outRGB, 1.0);
+    }
     return float4(outRGB, edgeOpacity);
 }
 
@@ -821,19 +910,17 @@ vertex LGVertexOut liquidGlassVertex(uint vertexID [[vertex_id]])
     return out;
 }
 
+
 fragment float4 liquidGlassFragment(
     LGVertexOut in [[stage_in]],
     texture2d<float, access::sample> src [[texture(0)]],
-    texture2d<float, access::sample> glyphMask [[texture(1)]],
+    texture2d<float, access::sample> glyphField [[texture(1)]],
     constant Uniforms &u [[buffer(0)]])
 {
-    uint2 dimensions(src.get_width(), src.get_height());
-    float2 sourcePosition =
-        in.position.xy - (u.outputResolution - u.resolution) * 0.5;
-    if (any(sourcePosition < float2(0.0)) ||
-        any(sourcePosition >= u.resolution)) return float4(0.0);
-    uint2 gid = min(uint2(sourcePosition), dimensions - 1);
-    return liquidGlassPixel(src, glyphMask, u, gid, dimensions);
+    float2 localUV = in.position.xy / max(u.outputResolution, float2(1.0));
+    if (any(localUV < float2(0.0)) || any(localUV >= float2(1.0))) return float4(0.0);
+    if (u.useGlyphMask > 2.5) return float4(0.0);
+    return liquidGlassPixel(src, glyphField, u, localUV);
 }
 
 )MSL";
@@ -891,119 +978,8 @@ renderPipelineForFormat(__unsafe_unretained id<MTLDevice> device, MTLPixelFormat
     return pipeline;
 }
 
-static bool lgEnsureClockSharedMaskMapping(void) {
-    if (g_clockSharedMaskMapping != MAP_FAILED) return true;
-    int fd = open(kClockSharedMaskPath, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) {
-        return false;
-    }
-    struct stat info = {};
-    if (fstat(fd, &info) != 0 || info.st_size < (off_t)sizeof(LGClockSharedMaskHeader)) {
-        close(fd);
-        return false;
-    }
-    size_t mappingSize = (size_t)info.st_size;
-    void *mapping = mmap(NULL, mappingSize, PROT_READ, MAP_SHARED, fd, 0);
-    close(fd);
-    if (mapping == MAP_FAILED) return false;
-    g_clockSharedMaskMapping = mapping;
-    g_clockSharedMaskMappingSize = mappingSize;
-    return true;
-}
-
-static void lgRefreshClockMaskFromSharedMemory(void) {
-    if (!lgEnsureClockSharedMaskMapping()) return;
-    LGClockSharedMaskHeader *shared =
-        (LGClockSharedMaskHeader *)g_clockSharedMaskMapping;
-
-    for (int attempt = 0; attempt < 3; attempt++) {
-        uint64_t firstSequence = __atomic_load_n(&shared->sequence, __ATOMIC_ACQUIRE);
-        if (!firstSequence || (firstSequence & 1)) return;
-
-        LGClockSharedMaskHeader snapshot = {};
-        memcpy(&snapshot, shared, sizeof(snapshot));
-        uint64_t pixelCount = (uint64_t)snapshot.width * (uint64_t)snapshot.height;
-        size_t available = g_clockSharedMaskMappingSize - sizeof(snapshot);
-        if (snapshot.magic != 0x4c474d34 || snapshot.version != 1 ||
-            !snapshot.width || !snapshot.height ||
-            snapshot.pixelBytes != pixelCount || snapshot.pixelBytes > available ||
-            snapshot.capacity < snapshot.pixelBytes ||
-            !isfinite(snapshot.imageScale) || snapshot.imageScale < 0.5f ||
-            snapshot.imageScale > 4.0f ||
-            !isfinite(snapshot.bezelWidthPoints) ||
-            snapshot.bezelWidthPoints < 0.0f || snapshot.bezelWidthPoints > 100.0f) {
-            return;
-        }
-
-        os_unfair_lock_lock(&g_clockMaskLock);
-        bool alreadyCurrent = g_clockMaskGeneration == snapshot.generation;
-        os_unfair_lock_unlock(&g_clockMaskLock);
-        if (alreadyCurrent) return;
-
-        LGClockMaskHeader legacyHeader = {
-            0x4c474333,
-            snapshot.width,
-            snapshot.height,
-            snapshot.imageScale,
-            snapshot.bezelWidthPoints,
-            snapshot.generation,
-        };
-        NSMutableData *data = [NSMutableData dataWithBytes:&legacyHeader
-                                                     length:sizeof(legacyHeader)];
-        [data appendBytes:(uint8_t *)g_clockSharedMaskMapping + sizeof(snapshot)
-                   length:(NSUInteger)snapshot.pixelBytes];
-
-        uint64_t secondSequence = __atomic_load_n(&shared->sequence, __ATOMIC_ACQUIRE);
-        if (firstSequence != secondSequence || (secondSequence & 1)) continue;
-
-        os_unfair_lock_lock(&g_clockMaskLock);
-        g_clockMaskData = data;
-        g_clockMaskWidth = snapshot.width;
-        g_clockMaskHeight = snapshot.height;
-        g_clockMaskImageScale = snapshot.imageScale;
-        g_clockMaskBezelWidthPoints = snapshot.bezelWidthPoints;
-        g_clockMaskGeneration = snapshot.generation;
-        os_unfair_lock_unlock(&g_clockMaskLock);
-        return;
-    }
-}
-
-static id<MTLTexture>
-lgClockMaskTexture(__unsafe_unretained id<MTLDevice> device) {
-    lgRefreshClockMaskFromSharedMemory();
-    os_unfair_lock_lock(&g_clockMaskLock);
-    if (!g_clockMaskData || !g_clockMaskWidth || !g_clockMaskHeight) {
-        os_unfair_lock_unlock(&g_clockMaskLock);
-        return nil;
-    }
-    NSUInteger width = g_clockMaskWidth, height = g_clockMaskHeight;
-    if (!g_clockMaskTexture ||
-        g_clockMaskUploadedGeneration != g_clockMaskGeneration ||
-        g_clockMaskTexture.device != device) {
-        MTLTextureDescriptor *descriptor =
-            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Unorm
-                                                              width:width
-                                                             height:height
-                                                          mipmapped:NO];
-        descriptor.usage = MTLTextureUsageShaderRead;
-        id<MTLTexture> texture = [device newTextureWithDescriptor:descriptor];
-        if (texture) {
-            const uint8_t *bytes =
-                (const uint8_t *)g_clockMaskData.bytes + sizeof(LGClockMaskHeader);
-            [texture replaceRegion:MTLRegionMake2D(0, 0, width, height)
-                       mipmapLevel:0
-                         withBytes:bytes
-                       bytesPerRow:width];
-            g_clockMaskTexture = texture;
-            g_clockMaskUploadedGeneration = g_clockMaskGeneration;
-        }
-    }
-    id<MTLTexture> texture = g_clockMaskTexture;
-    os_unfair_lock_unlock(&g_clockMaskLock);
-    return texture;
-}
-
 // radius and bezel scale from the shortest surface side
+
 
 static const float kCornerRadiusRatio = 28.0f / 220.0f;
 static const float kMaxBezelPx        = 34.0f;
@@ -1034,7 +1010,6 @@ static void ensureUniforms(__unsafe_unretained id<MTLDevice> device, uint64_t w,
     u->shapeSize               = simd_make_float2(0.f, 0.f);
     u->useGlyphMask            = 0.f;
     u->dispersionStrength      = 5.0f;
-    u->borderWidthPixels       = 2.0f;
     lglog("uniforms buffer allocated (geometry refreshed per-frame)");
 }
 
@@ -1048,6 +1023,7 @@ static void updateUniformsForFrame(uint64_t w, uint64_t h) {
     u->resolution          = simd_make_float2(fw, fh);
     u->outputResolution    = simd_make_float2(fw, fh);
     u->wallpaperResolution = simd_make_float2(fw, fh);
+    u->clockOrientation = 1.0f;
     u->lensOrigin          = simd_make_float2(0.f, 0.f);
     u->radius              = kCornerRadiusRatio * shortest;
     u->bezelWidth           = kMaxBezelPx;
@@ -1082,6 +1058,7 @@ static float        g_coverSheetCornerRadiusPoints = 64.0f;
 
 struct LGRadiusRoute { int host; float radiusRatio; bool dark; };
 static std::unordered_map<uint32_t, LGRadiusRoute> g_radiusRoutes;
+static std::unordered_map<uint32_t, int> g_clockPosterRoutes;
 struct LGHostRoute { int host; bool dark; };
 static std::unordered_map<uint32_t, LGHostRoute> g_refreshRoutes;
 struct LGDynamicRoute { LGHostParams params; float radiusRatio; bool dark; };
@@ -1092,7 +1069,7 @@ static const int kDynamicRadiusSteps = 32;
 
 static bool lgUsesDynamicRadiusRoute(int host) {
 
-    return strcmp(kHostDefaults[host].prefPrefix, "Clock") != 0;
+    (void)host; return true;
 }
 
 static const LGHostParams *lgHostParamsForAtom(uint32_t atom, bool *dark) {
@@ -1133,7 +1110,7 @@ static NSString *lgPrefsPath(void) {
     static NSString *cached = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        cached = jbroot(@"/var/mobile/Library/Preferences/dylv.liquidassprefs.plist");
+        cached = LGPreferencesPath();
     });
     return cached;
 }
@@ -1155,16 +1132,9 @@ static void lgApplyHistoricalTintDefault(int host, LGHostParams *p, bool dark) {
 }
 
 static bool lgDecodeTintColor(NSString *hex, simd_float4 *out) {
-    if (![hex isKindOfClass:[NSString class]] || !out) return false;
-    NSString *s = [[hex stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]
-        stringByReplacingOccurrencesOfString:@"#" withString:@""];
-    if (s.length != 6 && s.length != 8) return false;
-    unsigned value = 0;
-    if (![[NSScanner scannerWithString:s] scanHexInt:&value]) return false;
-    float r, g, b, a;
-    if (s.length == 6) { r = ((value >> 16) & 0xff) / 255.f; g = ((value >> 8) & 0xff) / 255.f; b = (value & 0xff) / 255.f; a = 1.f; }
-    else { r = ((value >> 24) & 0xff) / 255.f; g = ((value >> 16) & 0xff) / 255.f; b = ((value >> 8) & 0xff) / 255.f; a = (value & 0xff) / 255.f; }
-    *out = simd_make_float4(r, g, b, a);
+    float components[4];
+    if (![hex isKindOfClass:NSString.class] || !out || !LGDecodeRGBAHex(hex.UTF8String, components)) return false;
+    *out = simd_make_float4(components[0], components[1], components[2], components[3]);
     return true;
 }
 
@@ -1248,6 +1218,57 @@ static void lgStartPrefsObserver(void) {
         NULL, CFNotificationSuspensionBehaviorCoalesce);
 }
 
+static bool lgSafeRead(const void *addr, void *out, size_t len) {
+    if ((uintptr_t)addr < 0x10000) return false;
+    vm_size_t got = 0;
+    kern_return_t kr = vm_read_overwrite(mach_task_self(), (vm_address_t)addr,
+                                         (vm_size_t)len, (vm_address_t)out, &got);
+    return kr == KERN_SUCCESS && got == len;
+}
+
+static void lgLogEdgeGeometry(const char *prefix, uint32_t atom, void *layer,
+                              uint8_t *surf, uint64_t srcW, uint64_t srcH,
+                              uint64_t dstW, uint64_t dstH, float scale) {
+    static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
+    static unsigned lines = 0;
+    static struct { void *layer; int32_t rect[4]; double b[4]; uint64_t w, h; } last[32];
+    static int lastCount = 0;
+    if (!gLGBackboardDebugLogging) return;
+
+    int32_t rect[4] = {0, 0, 0, 0};
+    bool haveRect = lgSafeRead(surf + 0x20, rect, sizeof(rect));
+    double b[4] = {0, 0, 0, 0};
+    bool haveB = false;
+    void *renderLayer = nullptr;
+    if (layer && lgSafeRead((uint8_t *)layer + 0x18, &renderLayer, sizeof(renderLayer)))
+        haveB = lgSafeRead((uint8_t *)renderLayer + 0x40, b, sizeof(b));
+
+    os_unfair_lock_lock(&lock);
+    int slot = -1;
+    for (int i = 0; i < lastCount; i++) if (last[i].layer == layer) { slot = i; break; }
+    if (slot < 0 && lastCount < 32) { slot = lastCount++; last[slot].layer = layer; last[slot].w = 0; }
+    bool changed = slot < 0 || memcmp(last[slot].rect, rect, sizeof(rect)) ||
+                   memcmp(last[slot].b, b, sizeof(b)) ||
+                   last[slot].w != srcW || last[slot].h != srcH;
+    if (slot >= 0) {
+        memcpy(last[slot].rect, rect, sizeof(rect));
+        memcpy(last[slot].b, b, sizeof(b));
+        last[slot].w = srcW; last[slot].h = srcH;
+    }
+    bool emit = changed && lines < 1500;
+    if (emit) lines++;
+    os_unfair_lock_unlock(&lock);
+    if (!emit) return;
+
+    lglog("EDGE host=%s atom=0x%x layer=%p src=%llux%llu dst=%llux%llu scale=%.3f "
+          "surfRect=%s[%d,%d %dx%d] layerBounds=%s[%.1f,%.1f %.1fx%.1f] "
+          "capOriginX=%d capOriginY=%d capEndX=%d capEndY=%d",
+          prefix, atom, layer, srcW, srcH, dstW, dstH, scale,
+          haveRect ? "" : "UNREADABLE", rect[0], rect[1], rect[2], rect[3],
+          haveB ? "" : "UNREADABLE", b[0], b[1], b[2], b[3],
+          rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3]);
+}
+
 static void CR13(void *self, void *filter, void *layer, void *ctx,
                                float opacity, void *surface, float scale,
                                bool flag, void *cm, void *shape, float *out)
@@ -1310,7 +1331,7 @@ static void CR13(void *self, void *filter, void *layer, void *ctx,
         ? radiusIt->second.radiusRatio : hp->radiusRatio;
     lu.radius          = radiusRatio * shortestF;
     float pixelsPerPoint = fmaxf(0.1f, scale * 2.0f);
-    lu.borderWidthPixels = pixelsPerPoint;
+    float geometryPixelsPerPoint = pixelsPerPoint;
     lu.bezelWidth      = fminf(hp->bezelWidthPoints * pixelsPerPoint,
                                shortestF * 0.5f);
     lu.glassThickness     = hp->glassThickness;
@@ -1338,9 +1359,11 @@ static void CR13(void *self, void *filter, void *layer, void *ctx,
     lu.backdropZoom    = !strcmp(hp->prefPrefix, "PrefsSwitch") ? 0.75f : 1.0f;
     lu.shapeScale      = 1.0f;
     if (!strcmp(hp->prefPrefix, "TabBarSelection")) {
+        bool zoomOnly = hp->refractionScale < 0.0f;
+        if (zoomOnly) lu.refractionScale = -1.0f;
         LGLensRectSlot lens = {};
         if (LGLensRectRead(LGLensRectSlotTabBarSelection, &lens)) {
-            lu.backdropZoom = 0.80f;
+            lu.backdropZoom = zoomOnly ? 0.75f : 1.0f;
             lu.shapeScale   = 1.0f;
             lu.shapeOrigin  = simd_make_float2(lens.originXRatio * (float)w,
                                                lens.originYRatio * (float)h);
@@ -1376,19 +1399,7 @@ static void CR13(void *self, void *filter, void *layer, void *ctx,
 
     }
 
-    id<MTLTexture> clockMask = nil;
-    if (!strcmp(hp->prefPrefix, "Clock")) {
-        clockMask = lgClockMaskTexture(device);
-        lu.useGlyphMask = clockMask ? 1.f : 0.f;
-        if (clockMask) {
-            float maskPointWidth = (float)clockMask.width / g_clockMaskImageScale;
-            float maskPointHeight = (float)clockMask.height / g_clockMaskImageScale;
-            float pixelsPerPointX = maskPointWidth > 0.0f ? (float)w / maskPointWidth : 1.0f;
-            float pixelsPerPointY = maskPointHeight > 0.0f ? (float)h / maskPointHeight : 1.0f;
-            float pixelsPerPoint = fminf(pixelsPerPointX, pixelsPerPointY);
-            lu.bezelWidth = fmaxf(1.0f, g_clockMaskBezelWidthPoints * pixelsPerPoint);
-        }
-    } else if (!strcmp(hp->prefPrefix, "Keyboard")) {
+    if (!strcmp(hp->prefPrefix, "Keyboard")) {
         lu.useGlyphMask = 0.25f;
     } else if (!strcmp(hp->prefPrefix, "CoverSheet")) {
 
@@ -1424,6 +1435,7 @@ static void CR13(void *self, void *filter, void *layer, void *ctx,
         }
         if (coverStateValid && state.pixelsPerPoint >= 1.0f &&
             state.pixelsPerPoint <= 4.0f) {
+            geometryPixelsPerPoint = state.pixelsPerPoint;
             lu.bezelWidth = fminf(hp->bezelWidthPoints * state.pixelsPerPoint,
                                   shortestF * 0.5f);
             static int sCoverBezelLogs = 0;
@@ -1458,7 +1470,11 @@ static void CR13(void *self, void *filter, void *layer, void *ctx,
     }
 
     R13TRACE("R13[%llu] before g_origGaussR13(%p)", callN, (void *)g_origGaussR13);
-    if (g_inLegacyRender && g_origGaussR14) {
+    if (g_inLegacyRender && g_origGaussR13Legacy) {
+        g_origGaussR13Legacy(self, filter, layer, ctx, opacity, surface,
+                            0.0f, g_legacyRenderOffset.x, g_legacyRenderOffset.y,
+                            cm, shape, out);
+    } else if (g_inLegacyRender && g_origGaussR14) {
         g_origGaussR14(self, filter, layer, ctx, opacity, surface,
                        0.0f, g_legacyRenderOffset, cm, shape, out);
     } else if (g_origGaussR13) {
@@ -1479,17 +1495,8 @@ static void CR13(void *self, void *filter, void *layer, void *ctx,
     __unsafe_unretained id<MTLTexture> destTex =
         rawDestTex ? (__bridge id<MTLTexture>)rawDestTex : nil;
 
-    auto compatibleDimension = [](uint64_t destination, uint64_t source) {
-        return destination >= source
-            ? destination - source <= 64
-            : source - destination <= 8;
-    };
-    bool compatibleDimensions =
-        destTex &&
-        compatibleDimension(destTex.width, w) &&
-        compatibleDimension(destTex.height, h);
     if (!cmdBuf || !destTex || destTex.device != device ||
-        !compatibleDimensions ||
+        !destTex.width || !destTex.height ||
         !(destTex.usage & MTLTextureUsageRenderTarget)) {
         static int sBadDestinationLogs = 0;
         if (__sync_fetch_and_add(&sBadDestinationLogs, 1) < 20) {
@@ -1502,6 +1509,150 @@ static void CR13(void *self, void *filter, void *layer, void *ctx,
     }
     lu.outputResolution =
         simd_make_float2((float)destTex.width, (float)destTex.height);
+    simd_float2 geometryScale = lu.outputResolution / lu.resolution;
+    lu.shapeOrigin *= geometryScale;
+    lu.shapeSize *= geometryScale;
+    bool rotatedCover = lu.useGlyphMask == -3.0f || lu.useGlyphMask == -4.0f;
+    lu.lensOrigin *= rotatedCover
+        ? simd_make_float2(geometryScale.y, geometryScale.x) : geometryScale;
+    lu.resolution = lu.outputResolution;
+
+    id<MTLTexture> clockField = nil;
+    bool editorClock = !strcmp(hp->typeName, kLGHostRegistry[LGHostIdentifierClockEditor].filterType);
+    auto posterRoute = g_clockPosterRoutes.find(ftype);
+    int posterSlot = posterRoute == g_clockPosterRoutes.end() ? -1 : posterRoute->second;
+    uint64_t clockGeneration = 0, clockProducer = 0;
+    if (!strcmp(hp->prefPrefix, "Clock")) {
+        simd_float2 pointSize;
+        uint32_t orientation = 1;
+        clockField = lgClockFieldTexture(device, &clockGeneration, &clockProducer, &pointSize, &orientation, editorClock, posterSlot);
+        lu.clockOrientation = orientation;
+        lu.useGlyphMask = clockField ? 2.0f : 3.0f;
+        lu.lensOrigin = pointSize;
+    }
+    lu.validMaxUV = simd_make_float2(1.0f, 1.0f);
+    if (layer) {
+        int32_t rect[4];
+        void *renderLayer = nullptr;
+        double b[4];
+        if (lgSafeRead(surf + 0x20, rect, sizeof(rect)) &&
+            lgSafeRead((uint8_t *)layer + 0x18, &renderLayer, sizeof(renderLayer)) &&
+            lgSafeRead((uint8_t *)renderLayer + 0x40, b, sizeof(b)) &&
+            b[2] > 0.0 && b[3] > 0.0 && rect[2] > 0 && rect[3] > 0) {
+            float ex = (float)(b[2] * pixelsPerPoint);
+            float ey = (float)(b[3] * pixelsPerPoint);
+            if (g_clockPosterRoutes.find(ftype) != g_clockPosterRoutes.end()) {
+                float posterPixelsPerPoint = lu.clockOrientation >= 3.0f
+                    ? (float)rect[2] / (float)b[3] : (float)rect[3] / (float)b[3];
+                ex = (float)b[2] * posterPixelsPerPoint;
+                ey = (float)b[3] * posterPixelsPerPoint;
+            }
+            if (!strcmp(hp->prefPrefix, "Clock") && lu.clockOrientation >= 3.0f)
+                std::swap(ex, ey);
+            simd_float2 clockOrigin;
+            bool haveClockOrigin = false;
+            if (!strcmp(hp->prefPrefix, "Clock") && g_osMajorVersion == 16) {
+                double m[16];
+                bool valid = lgSafeRead((uint8_t *)layer + 0x88, m, sizeof(m));
+                for (unsigned i = 0; valid && i < 16; i++) valid = isfinite(m[i]);
+                if (valid && fabs(m[3]) < 1e-8 && fabs(m[7]) < 1e-8 &&
+                    fabs(m[15] - 1.0) < 1e-8 &&
+                    ((fabs(m[1]) < 1e-8 && fabs(m[4]) < 1e-8) ||
+                     (fabs(m[0]) < 1e-8 && fabs(m[5]) < 1e-8))) {
+                    double width = fabs(m[0]) * b[2] + fabs(m[4]) * b[3];
+                    double height = fabs(m[1]) * b[2] + fabs(m[5]) * b[3];
+                    if (width > 0.5 && height > 0.5 && width <= 32768 && height <= 32768) {
+                        ex = (float)width;
+                        ey = (float)height;
+                        double x = m[0] * b[0] + m[4] * b[1] + m[12]
+                            + fmin(0.0, m[0] * b[2]) + fmin(0.0, m[4] * b[3]);
+                        double y = m[1] * b[0] + m[5] * b[1] + m[13]
+                            + fmin(0.0, m[1] * b[2]) + fmin(0.0, m[5] * b[3]);
+                        clockOrigin = simd_make_float2((float)(x - rect[0]), (float)(y - rect[1]));
+                        haveClockOrigin = true;
+                    }
+                }
+            }
+            const float tol = 2.0f;
+            bool clipX = (float)rect[2] < ex - tol;
+            bool clipY = (float)rect[3] < ey - tol;
+            if (!strcmp(hp->prefPrefix, "Clock")) {
+                lu.shapeOrigin = haveClockOrigin ? clockOrigin : simd_make_float2(
+                    (clipX && rect[0] == 0) ? (float)rect[2] - ex : 0.0f,
+                    (clipY && rect[1] == 0) ? (float)rect[3] - ey : 0.0f);
+                lu.shapeSize = simd_make_float2(ex, ey);
+            }
+            if (clipX)
+                lu.validMaxUV.x = fminf(1.0f, ((float)rect[2] - 0.5f) / lu.resolution.x);
+            if (clipY)
+                lu.validMaxUV.y = fminf(1.0f, ((float)rect[3] - 0.5f) / lu.resolution.y);
+
+            if (lu.shapeSize.x <= 0.5f && lu.shapeSize.y <= 0.5f && lu.useGlyphMask == 0.0f &&
+                lu.shapeScale >= 0.999f && lu.backdropZoom == 1.0f) {
+                float ox = (clipX && rect[0] == 0) ? (float)rect[2] - ex : 0.0f;
+                float oy = (clipY && rect[1] == 0) ? (float)rect[3] - ey : 0.0f;
+                bool sizeMismatch =
+                    (lu.resolution.x > 1.3f * ex && lu.resolution.x > 1.5f * (float)rect[2]) ||
+                    (lu.resolution.y > 1.3f * ey && lu.resolution.y > 1.5f * (float)rect[3]);
+                if (sizeMismatch) {
+                    if ((float)rect[2] < lu.resolution.x - 0.5f)
+                        lu.validMaxUV.x = fminf(lu.validMaxUV.x, ((float)rect[2] - 0.5f) / lu.resolution.x);
+                    if ((float)rect[3] < lu.resolution.y - 0.5f)
+                        lu.validMaxUV.y = fminf(lu.validMaxUV.y, ((float)rect[3] - 0.5f) / lu.resolution.y);
+                }
+                if (ox < 0.0f || oy < 0.0f || sizeMismatch) {
+                    lu.shapeOrigin = simd_make_float2(ox, oy);
+                    lu.shapeSize   = simd_make_float2(ex, ey);
+                    static unsigned sClipLogs = 0;
+                    if (sClipLogs < 40 && __sync_fetch_and_add(&sClipLogs, 1) < 40)
+                        lglog("EDGE-FIX atom=0x%x rect=[%d,%d %dx%d] expected=%.1fx%.1f origin=%.1f,%.1f",
+                              ftype, rect[0], rect[1], rect[2], rect[3], ex, ey, ox, oy);
+                }
+            }
+            static unsigned sClampLogs = 0;
+            if ((clipX || clipY) && sClampLogs < 40 && __sync_fetch_and_add(&sClampLogs, 1) < 40)
+                lglog("EDGE-CLAMP atom=0x%x rect=[%d,%d %dx%d] expected=%.1fx%.1f maxUV=%.3f,%.3f",
+                      ftype, rect[0], rect[1], rect[2], rect[3], ex, ey,
+                      lu.validMaxUV.x, lu.validMaxUV.y);
+        }
+    }
+    if (!strcmp(hp->prefPrefix, "Clock")) {
+        simd_float2 fieldSize = lu.shapeSize.x > 0.5f && lu.shapeSize.y > 0.5f
+            ? lu.shapeSize : lu.resolution;
+        if (lu.clockOrientation >= 3.0f) fieldSize = simd_make_float2(fieldSize.y, fieldSize.x);
+        float pointScale = clockField ? fminf(fieldSize.x / lu.lensOrigin.x, fieldSize.y / lu.lensOrigin.y) : 1.0f;
+        lu.glassThickness = hp->glassThickness;
+        geometryPixelsPerPoint = pointScale;
+    }
+    float destinationShortest = fminf(lu.resolution.x, lu.resolution.y);
+    float shapeShortest = lu.shapeSize.x > 0.5f && lu.shapeSize.y > 0.5f
+        ? fminf(lu.shapeSize.x, lu.shapeSize.y) : destinationShortest * lu.shapeScale;
+    if (lu.useGlyphMask >= 0.0f) lu.radius = radiusRatio * shapeShortest;
+    lu.bezelWidth = fminf(hp->bezelWidthPoints * geometryPixelsPerPoint, shapeShortest * 0.5f);
+    if (gLGBackboardDebugLogging && !strcmp(hp->prefPrefix, "Alerts")) {
+        static os_unfair_lock alertGeometryLock = OS_UNFAIR_LOCK_INIT;
+        static uint64_t lastSourceWidth, lastSourceHeight, lastDestinationWidth, lastDestinationHeight;
+        static float lastScale, lastOpacity;
+        static bool lastFlag;
+        static unsigned alertGeometryLogs;
+        os_unfair_lock_lock(&alertGeometryLock);
+        bool changed = !alertGeometryLogs || lastSourceWidth != w || lastSourceHeight != h ||
+            lastDestinationWidth != destTex.width || lastDestinationHeight != destTex.height ||
+            fabsf(lastScale - scale) > 0.001f || fabsf(lastOpacity - opacity) > 0.01f || lastFlag != flag;
+        bool shouldLog = changed && alertGeometryLogs < 24;
+        if (shouldLog) {
+            alertGeometryLogs++;
+            lastSourceWidth = w; lastSourceHeight = h;
+            lastDestinationWidth = destTex.width; lastDestinationHeight = destTex.height;
+            lastScale = scale; lastOpacity = opacity; lastFlag = flag;
+        }
+        os_unfair_lock_unlock(&alertGeometryLock);
+        if (shouldLog)
+            lglog("alert-capture atom=0x%x layer=%p src=%llux%llu dst=%lux%lu scale=%.5f opacity=%.3f flag=%d sameTexture=%d legacy=%d offset=%.3f,%.3f",
+                  ftype, layer, w, h, (unsigned long)destTex.width, (unsigned long)destTex.height,
+                  scale, opacity, (int)flag, origTex == destTex, (int)g_inLegacyRender,
+                  g_legacyRenderOffset.x, g_legacyRenderOffset.y);
+    }
 
     os_unfair_lock_lock(&g_loggedRenderAtomsLock);
     bool firstSuccessfulAtom = g_loggedRenderAtoms.insert(ftype).second;
@@ -1512,6 +1663,8 @@ static void CR13(void *self, void *filter, void *layer, void *ctx,
               (unsigned long)destTex.width, (unsigned long)destTex.height, lu.radius,
               lu.bezelWidth, lu.useGlyphMask);
     }
+    lgLogEdgeGeometry(hp->prefPrefix, ftype, layer, surf, w, h,
+                      (uint64_t)destTex.width, (uint64_t)destTex.height, scale);
     R13TRACE("R13[%llu] CA destination surf=%p tex=%p dims=%lux%lu",
              callN, destSurf, rawDestTex,
              (unsigned long)destTex.width, (unsigned long)destTex.height);
@@ -1546,12 +1699,83 @@ static void CR13(void *self, void *filter, void *layer, void *ctx,
     if (!enc) { lglog("CR13: nil render encoder"); return; }
     [enc setRenderPipelineState:renderPipeline];
     [enc setFragmentTexture:glassSourceTexture atIndex:0];
-    [enc setFragmentTexture:clockMask atIndex:1];
+    [enc setFragmentTexture:clockField ?: glassSourceTexture atIndex:1];
     [enc setFragmentBytes:&lu length:sizeof(lu) atIndex:0];
     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [enc endEncoding];
+    if (clockField) {
+        LGClockFieldHeader *mapping = posterSlot >= 0 ? LGClockPosterFieldMap(false, posterSlot)
+            : editorClock ? LGClockEditorFieldMap(false) : LGClockFieldMap(false);
+        if (mapping && __atomic_load_n(&mapping->producer, __ATOMIC_ACQUIRE) == clockProducer) {
+            uint64_t consumed = __atomic_load_n(&mapping->consumedGeneration, __ATOMIC_RELAXED);
+            while (consumed < clockGeneration && !__atomic_compare_exchange_n(&mapping->consumedGeneration,
+                &consumed, clockGeneration, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {}
+        }
+    }
 
     uint64_t t_afterOurs = mach_absolute_time();
+    if (gLGBackboardDebugLogging) {
+        struct CaptureSample {
+            uint64_t sourceWidth, sourceHeight, destinationWidth, destinationHeight;
+            double timestamp;
+            float scale, opacity;
+            unsigned logs, frames;
+            bool flag;
+        };
+        static CaptureSample samples[LGHostIdentifierCount + 1] = {};
+        static os_unfair_lock captureSampleLock = OS_UNFAIR_LOCK_INIT;
+        static mach_timebase_info_data_t captureTimebase = [] {
+            mach_timebase_info_data_t info;
+            mach_timebase_info(&info);
+            return info;
+        }();
+        double millisecondsPerTick = (double)captureTimebase.numer / captureTimebase.denom / 1e6;
+        double now = t_afterOurs * millisecondsPerTick;
+        auto host = LGHostIdentifierForDefinition(LGHostDefinitionForPreferencePrefix(hp->prefPrefix));
+        os_unfair_lock_lock(&captureSampleLock);
+        CaptureSample &sample = samples[host];
+        sample.frames++;
+        bool changed = !sample.logs || sample.sourceWidth != w || sample.sourceHeight != h ||
+            sample.destinationWidth != destTex.width || sample.destinationHeight != destTex.height ||
+            fabsf(sample.scale - scale) > 0.001f || fabsf(sample.opacity - opacity) > 0.01f || sample.flag != flag;
+        bool shouldLog = changed && sample.logs < 80 && (!sample.logs || now - sample.timestamp >= 100.0);
+        unsigned frames = sample.frames;
+        double elapsed = sample.logs ? now - sample.timestamp : 0.0;
+        if (shouldLog) {
+            sample = {w, h, destTex.width, destTex.height, now, scale, opacity, sample.logs + 1, 0, flag};
+        }
+        os_unfair_lock_unlock(&captureSampleLock);
+        if (shouldLog)
+            lglog("capture-motion host=%s atom=0x%x layer=%p src=%llux%llu dst=%lux%lu ratio=%.5f,%.5f scale=%.5f opacity=%.3f flag=%d srcTex=%p dstTex=%p storage=%lu,%lu frames=%u dt=%.1fms gauss=%.3fms stop=%.3fms glass=%.3fms radius=%.3f bezel=%.3f shape=%.3f,%.3f %.3fx%.3f aux=%.2f",
+                  hp->prefPrefix, ftype, layer, w, h, (unsigned long)destTex.width, (unsigned long)destTex.height,
+                  (double)w / destTex.width, (double)h / destTex.height, scale, opacity, (int)flag,
+                  rawOrigTex, rawDestTex, (unsigned long)origTex.storageMode, (unsigned long)destTex.storageMode,
+                  frames, elapsed, (t_afterGauss - t_start) * millisecondsPerTick,
+                  (t_afterStop - t_afterGauss) * millisecondsPerTick,
+                  (t_afterOurs - t_afterStop) * millisecondsPerTick,
+                  lu.radius, lu.bezelWidth, lu.shapeOrigin.x, lu.shapeOrigin.y,
+                  lu.shapeSize.x, lu.shapeSize.y, lu.useGlyphMask);
+        if (host == LGHostIdentifierPrefsButton) {
+            static void *burstLayer;
+            static unsigned burstFrames;
+            static double previousFrame;
+            os_unfair_lock_lock(&captureSampleLock);
+            if (!burstLayer && (w != destTex.width || h != destTex.height)) burstLayer = layer;
+            bool burst = burstLayer == layer && burstFrames < 24;
+            unsigned frame = burstFrames;
+            double frameTime = previousFrame ? now - previousFrame : 0.0;
+            if (burst) { burstFrames++; previousFrame = now; }
+            os_unfair_lock_unlock(&captureSampleLock);
+            if (burst)
+                lglog("capture-burst frame=%u layer=%p atom=0x%x dt=%.3fms src=%llux%llu dst=%lux%lu srcTex=%p dstTex=%p alias=%d formats=%lu,%lu radius=%.3f bezel=%.3f refract=%.3f shape=%.3f,%.3f %.3fx%.3f cmd=%p cpu=%.3fms",
+                      frame, layer, ftype, frameTime, w, h, (unsigned long)destTex.width,
+                      (unsigned long)destTex.height, rawOrigTex, rawDestTex, origTex == destTex,
+                      (unsigned long)origTex.pixelFormat, (unsigned long)destTex.pixelFormat,
+                      lu.radius, lu.bezelWidth, lu.refractionScale, lu.shapeOrigin.x, lu.shapeOrigin.y,
+                      lu.shapeSize.x, lu.shapeSize.y, rawCmdBuf,
+                      (t_afterOurs - t_start) * millisecondsPerTick);
+        }
+    }
     R13TRACE("R13[%llu] after our compute dispatch", callN);
 
     R13TRACE("R13[%llu] DONE", callN);
@@ -1657,6 +1881,31 @@ static void gaussRender14Hook(void *self, void *filter, void *layer, void *ctx,
     if (g_origGaussR14) {
         g_origGaussR14(self, filter, layer, ctx, opacity, surface,
                        scale, offset, cm, shape, out);
+    }
+}
+
+static void gaussRender13LegacyHook(void *self, void *filter, void *layer, void *ctx,
+                                   float opacity, void *surface, float scale,
+                                   float offsetX, float offsetY, void *cm,
+                                   void *shape, float *out) {
+    uint32_t atom = filter
+        ? *(uint32_t *)((uint8_t *)filter + g_filterAtomOffset) : 0;
+    if (lgIsCustomAtom(atom)) {
+        static int loggedCustomDispatch = 0;
+        if (__sync_bool_compare_and_swap(&loggedCustomDispatch, 0, 1)) {
+            lglog("hook: first iOS 13 custom render atom=0x%x self=%p filter=%p",
+                  atom, self, filter);
+        }
+        g_inLegacyRender = true;
+        g_legacyRenderOffset = simd_make_float2(offsetX, offsetY);
+        CR13(self, filter, layer, ctx, opacity, surface,
+             scale, false, cm, shape, out);
+        g_inLegacyRender = false;
+        return;
+    }
+    if (g_origGaussR13Legacy) {
+        g_origGaussR13Legacy(self, filter, layer, ctx, opacity, surface,
+                            scale, offsetX, offsetY, cm, shape, out);
     }
 }
 
@@ -1789,7 +2038,9 @@ static bool lgInstallGaussianHooks(void *identityEntry, void *edgeInfoEntry,
     void *target = LGSymStripCode(renderEntry);
     void *trampoline = nullptr;
     if (g_skipGaussianRenderHook) {
-        if (g_legacyRenderABI)
+        if (g_floatPairRenderABI)
+            g_origGaussR13Legacy = (Render13LegacyFn)LGSymMakeCallable(renderEntry);
+        else if (g_legacyRenderABI)
             g_origGaussR14 = (Render14Fn)LGSymMakeCallable(renderEntry);
         else
             g_origGaussR13 = (Render13Fn)LGSymMakeCallable(renderEntry);
@@ -1798,20 +2049,26 @@ static bool lgInstallGaussianHooks(void *identityEntry, void *edgeInfoEntry,
                    lgGaussianIdentityFingerprint(target),
                    kLGGaussianHookProbe)) {
         g_skipGaussianRenderHook = true;
-        if (g_legacyRenderABI)
+        if (g_floatPairRenderABI)
+            g_origGaussR13Legacy = (Render13LegacyFn)LGSymMakeCallable(renderEntry);
+        else if (g_legacyRenderABI)
             g_origGaussR14 = (Render14Fn)LGSymMakeCallable(renderEntry);
         else
             g_origGaussR13 = (Render13Fn)LGSymMakeCallable(renderEntry);
         lglog("hook: render probe state unavailable; skipping hook");
     } else {
-        void *replacement = LGSymStripCode(g_legacyRenderABI
+        void *replacement = LGSymStripCode(g_floatPairRenderABI
+            ? (void *)&gaussRender13LegacyHook
+            : g_legacyRenderABI
             ? (void *)&gaussRender14Hook
             : (void *)&gaussRenderHook);
         lglog("hook: installing Gaussian render target=%p replacement=%p",
               target, replacement);
         g_hookFunction(target, replacement, &trampoline);
         lgRemoveGaussianIdentityState();
-        if (g_legacyRenderABI)
+        if (g_floatPairRenderABI)
+            g_origGaussR13Legacy = (Render13LegacyFn)LGSymMakeCallable(trampoline);
+        else if (g_legacyRenderABI)
             g_origGaussR14 = (Render14Fn)LGSymMakeCallable(trampoline);
         else
             g_origGaussR13 = (Render13Fn)LGSymMakeCallable(trampoline);
@@ -1819,9 +2076,11 @@ static bool lgInstallGaussianHooks(void *identityEntry, void *edgeInfoEntry,
     lglog("hook: Gaussian trampolines identity=%p edge=%p renderRaw=%p render=%p ABI=%s",
           (void *)g_origGaussIdentity, (void *)g_origGaussEdgeInfo,
           trampoline,
-          g_legacyRenderABI ? (void *)g_origGaussR14 : (void *)g_origGaussR13,
-          g_legacyRenderABI ? "Vec2" : "bool");
-    return g_legacyRenderABI ? g_origGaussR14 != nullptr
+          g_floatPairRenderABI ? (void *)g_origGaussR13Legacy
+              : g_legacyRenderABI ? (void *)g_origGaussR14 : (void *)g_origGaussR13,
+          g_floatPairRenderABI ? "float pair" : g_legacyRenderABI ? "Vec2" : "bool");
+    return g_floatPairRenderABI ? g_origGaussR13Legacy != nullptr
+         : g_legacyRenderABI ? g_origGaussR14 != nullptr
                              : g_origGaussR13 != nullptr;
 }
 
@@ -2130,6 +2389,30 @@ static bool registerCustomFilter(void) {
             }
         }
     }
+    for (unsigned slot = 0; slot < LG_CLOCK_POSTER_SLOTS; slot++) {
+        for (NSString *suffix in @[@"", @".refresh", @".dark", @".dark.refresh"]) {
+            NSString *name = [NSString stringWithFormat:@"%s.poster%u%@",
+                kHostDefaults[LGHostIdentifierClockEditor].typeName, slot, suffix];
+            uint32_t atom = g_internAtom(name.UTF8String);
+            if (!atom) continue;
+            g_refreshRoutes[atom] = { LGHostIdentifierClockEditor, [suffix containsString:@".dark"] };
+            g_clockPosterRoutes[atom] = slot;
+            lgRegisterCustomAtom(atom, registrationDescriptor);
+        }
+    }
+    LGHostParams zoomParams = kHostDefaults[LGHostIdentifierTabBarSelection];
+    zoomParams.refractionScale = -1.0f;
+    NSString *zoomBase = [[NSString stringWithUTF8String:zoomParams.typeName] stringByAppendingString:@".zoom"];
+    for (int step = -1; step <= kDynamicRadiusSteps / 2; step++) {
+        NSString *name = step < 0 ? zoomBase : [zoomBase stringByAppendingFormat:@".r%d", step];
+        float radius = step < 0 ? zoomParams.radiusRatio : (float)step / (float)kDynamicRadiusSteps;
+        for (NSNumber *dark in @[@NO, @YES]) {
+            NSString *variant = dark.boolValue ? [name stringByAppendingString:@".dark"] : name;
+            lgRegisterDynamicRoute(variant, zoomParams, radius, dark.boolValue, registrationDescriptor);
+            lgRegisterDynamicRoute([variant stringByAppendingString:@".refresh"], zoomParams,
+                                   radius, dark.boolValue, registrationDescriptor);
+        }
+    }
     lgRegisterCustomRuleAtomsFromPrefs(registrationDescriptor);
 
     g_filterRegistered = true;
@@ -2166,6 +2449,7 @@ static void tweakInit(void) {
     g_skipGaussianRenderHook = false;
     g_osMajorVersion = osv.majorVersion;
     g_legacyRenderABI = osv.majorVersion <= 14;
+    g_floatPairRenderABI = osv.majorVersion == 13;
     lglog("===== LiquidGlass (backboardd) on iOS %ld.%ld.%ld =====",
           (long)osv.majorVersion, (long)osv.minorVersion, (long)osv.patchVersion);
 
@@ -2173,7 +2457,11 @@ static void tweakInit(void) {
 
     g_sourceTextureOffset = osv.majorVersion >= 17 ? 0x60 : 0x58;
     g_destinationTextureOffset = osv.majorVersion >= 17 ? 0x60 : 0x58;
-    if (osv.majorVersion == 16)
+    if (osv.majorVersion == 13) {
+        g_sourceTextureOffset = 0x60;
+        g_destinationTextureOffset = 0x60;
+        g_contextDestSurfaceOffset = 0xf0;
+    } else if (osv.majorVersion == 16)
         g_contextDestSurfaceOffset = 0x110;
     else if (osv.majorVersion == 15 || osv.majorVersion >= 18)
         g_contextDestSurfaceOffset = 0x108;

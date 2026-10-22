@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>AllowedProcesses</key>
+    <array>
+        <string>com.apple.backboardd</string>
+        <string>com.apple.PosterBoard</string>
+        <string>com.apple.NanoUniverse.AegirProxyApp.AegirPoster</string>
+        <string>com.apple.weather.poster</string>
+        <string>com.apple.WatchFacesWallpaperSupport.ExtragalacticPoster</string>
+        <string>com.apple.PhotosUIPrivate.PhotosPosterProvider</string>
+        <string>com.apple.EmojiPoster.EmojiPosterExtension</string>
+        <string>com.apple.WallpaperKit.CollectionsPoster</string>
+        <string>com.apple.PridePoster.PridePosterExtension</string>
+        <string>com.apple.UnityPoster.UnityPosterExtension</string>
+        <string>com.apple.GradientPoster.GradientPosterExtension</string>
+    </array>
+    <key>Extensions</key>
+    <array>
+        <dict>
+            <key>type</key>
+            <string>file</string>
+            <key>extension_class</key>
+            <string>com.apple.app-sandbox.read-write</string>
+            <key>path</key>
+            <string>/var/mobile/Library/Accessibility/liquidglass-clock-editor-field.bin</string>
+        </dict>
+        <dict>
+            <key>type</key>
+            <string>file</string>
+            <key>extension_class</key>
+            <string>com.apple.app-sandbox.read-write</string>
+            <key>path</key>
+            <string>/var/mobile/Library/Accessibility/liquidglass-clock-poster-fields.bin</string>
+        </dict>
+    </array>
+</dict>
+</plist>

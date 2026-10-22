@@ -25,7 +25,7 @@ void LGObservePrefsNotifications(id target);
 BOOL LGHasPendingPreferences(void);
 void LGDiscardPendingPreferences(void);
 void LGForceSynchronizePreferences(void);
-void LGForceSynchronizePreferencesWithCompletion(void (^completion)(void));
+void LGForceSynchronizePreferencesWithCompletion(void (^completion)(NSError *error));
 
 NSNumber *LGReadPreference(NSString *key, NSNumber *fallback);
 void LGWritePreference(NSString *key, NSNumber *value);

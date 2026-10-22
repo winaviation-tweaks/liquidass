@@ -3,6 +3,7 @@
 
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
 #import "Shared/LGSharedSupport.h"
 
 static BOOL kIsEnabled = YES;
@@ -96,6 +97,48 @@ static BOOL ShouldHandleWidget(NSString *bundleIdentifier) {
     return kIsEnabled && bundleIdentifier.length > 0 && [kWidgetBundleIdentifiers containsObject:bundleIdentifier];
 }
 
+static NSString *RWBWidgetIdentifierForWindow(UIWindow *window) {
+    UIWindowScene *scene = window.windowScene;
+    if ([scene isKindOfClass:NSClassFromString(@"CHUISAvocadoWindowScene")])
+        return ((CHUISAvocadoWindowScene *)scene).widget.extensionBundleIdentifier;
+    if ([scene isKindOfClass:NSClassFromString(@"CHUISWidgetScene")])
+        return ((CHUISWidgetScene *)scene).widget.extensionBundleIdentifier;
+    return nil;
+}
+
+static BOOL RWBHostOmitsBackground(UIView *view) {
+    @try {
+        id scene = view.window.windowScene;
+        SEL schemeGetter = NSSelectorFromString(@"renderScheme");
+        SEL policyGetter = NSSelectorFromString(@"backgroundViewPolicy");
+        if (![scene respondsToSelector:schemeGetter]) return NO;
+        id scheme = ((id (*)(id, SEL))objc_msgSend)(scene, schemeGetter);
+        return [scheme respondsToSelector:policyGetter] &&
+            ((unsigned long long (*)(id, SEL))objc_msgSend)(scheme, policyGetter) == 2;
+    } @catch (__unused NSException *exception) {
+        return NO;
+    }
+}
+
+static void RWBWithDrawContext(BOOL removeBackground, dispatch_block_t draw) {
+    NSMutableDictionary *thread = NSThread.currentThread.threadDictionary;
+    NSArray *keys = @[@"rwb_shouldHideBackground", @"rwb_didSkipFirst", @"rwb_didSkipFirstN"];
+    NSMutableDictionary *saved = [NSMutableDictionary dictionary];
+    for (NSString *key in keys) {
+        if (thread[key]) saved[key] = thread[key];
+        [thread removeObjectForKey:key];
+    }
+    if (removeBackground) thread[@"rwb_shouldHideBackground"] = @YES;
+    @try {
+        draw();
+    } @finally {
+        for (NSString *key in keys) {
+            if (saved[key]) thread[key] = saved[key];
+            else [thread removeObjectForKey:key];
+        }
+    }
+}
+
 %group RWBSpringBoard
 
 %hook CHUISAvocadoHostViewController
@@ -183,18 +226,8 @@ static BOOL ShouldHandleWidget(NSString *bundleIdentifier) {
 %property (nonatomic, strong) NSNumber *rwb_shouldHideBackground;
 
 - (UIWindow *)initWithWindowScene:(UIWindowScene *)scene {
-    if ([scene isKindOfClass:%c(CHUISAvocadoWindowScene)]) {
-        CHUISAvocadoWindowScene *avocadoScene = (CHUISAvocadoWindowScene *)scene;
-        if (ShouldHandleWidget(avocadoScene.widget.extensionBundleIdentifier)) {
-            self.rwb_shouldHideBackground = @YES;
-        }
-    } else if ([scene isKindOfClass:%c(CHUISWidgetScene)]) {
-        CHUISWidgetScene *widgetScene = (CHUISWidgetScene *)scene;
-        if (ShouldHandleWidget(widgetScene.widget.extensionBundleIdentifier)) {
-            self.rwb_shouldHideBackground = @YES;
-        }
-    }
     UIWindow *window = %orig;
+    if (window) window.rwb_shouldHideBackground = @(ShouldHandleWidget(RWBWidgetIdentifierForWindow(window)));
     if (window && kIsEnabled && kForceDarkMode) {
         [window setOverrideUserInterfaceStyle:UIUserInterfaceStyleDark];
     }
@@ -246,22 +279,19 @@ static BOOL ShouldHandleWidget(NSString *bundleIdentifier) {
 
 - (void)display {
     UIView *view = (UIView *)self.delegate;
-
-    if (kIsEnabled && [view isKindOfClass:[UIView class]] && view.window.rwb_shouldHideBackground.boolValue) {
-        NSMutableDictionary *threadDict = [NSThread currentThread].threadDictionary;
-        threadDict[@"rwb_shouldHideBackground"] = @YES;
-        if (@available(iOS 17, *)) {
-            if (self.opaque) self.opaque = NO;
-        }
-
-        %orig;
-
-        [threadDict removeObjectForKey:@"rwb_shouldHideBackground"];
-        if (@available(iOS 17, *)) {
-            [threadDict removeObjectForKey:@"rwb_didSkipFirstN"];
-        } else {
-            [threadDict removeObjectForKey:@"rwb_didSkipFirst"];
-        }
+    BOOL isView = [view isKindOfClass:UIView.class];
+    BOOL omitsBackground = isView && RWBHostOmitsBackground(view);
+    BOOL removeBackground = kIsEnabled && isView && !omitsBackground &&
+        ShouldHandleWidget(RWBWidgetIdentifierForWindow(view.window));
+    if (removeBackground || (omitsBackground && NSThread.currentThread.threadDictionary[@"rwb_shouldHideBackground"])) {
+        RWBWithDrawContext(removeBackground, ^{
+            if (removeBackground) {
+                if (@available(iOS 17, *)) {
+                    if (self.opaque) self.opaque = NO;
+                }
+            }
+            %orig;
+        });
         return;
     }
 
@@ -351,7 +381,6 @@ static BOOL ShouldHandleWidget(NSString *bundleIdentifier) {
 
 %ctor {
     ReloadPrefs();
-    if (!kIsEnabled) return;
 
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                     NULL,

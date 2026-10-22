@@ -23,19 +23,14 @@ BOOL isExactClass(UIView *v, NSString *name) {
 
 BOOL LGProcessMatchesExclusionList(id list) {
     NSString *bundleID = NSBundle.mainBundle.bundleIdentifier.lowercaseString ?: @"";
-    if ([list isKindOfClass:NSArray.class]) {
-        for (id value in (NSArray *)list)
-            if ([value isKindOfClass:NSString.class] &&
-                [bundleID isEqualToString:[value lowercaseString]]) return YES;
-        return NO;
-    }
-    if (![list isKindOfClass:NSString.class] || ![list length]) return NO;
+    NSArray *entries = [list isKindOfClass:NSArray.class] ? list :
+        [list isKindOfClass:NSString.class] ? [list componentsSeparatedByCharactersInSet:
+            [NSCharacterSet characterSetWithCharactersInString:@"\n,;"]] : @[];
     NSString *executable =
         NSBundle.mainBundle.executablePath.lastPathComponent.lowercaseString ?: @"";
     NSString *processName = NSProcessInfo.processInfo.processName.lowercaseString ?: @"";
-    NSCharacterSet *separators =
-        [NSCharacterSet characterSetWithCharactersInString:@"\n,;"];
-    for (NSString *rawEntry in [(NSString *)list componentsSeparatedByCharactersInSet:separators]) {
+    for (id rawEntry in entries) {
+        if (![rawEntry isKindOfClass:NSString.class]) continue;
         NSString *entry = [rawEntry stringByTrimmingCharactersInSet:
             NSCharacterSet.whitespaceAndNewlineCharacterSet].lowercaseString;
         if (!entry.length || [entry hasPrefix:@"#"]) continue;

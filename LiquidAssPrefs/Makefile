@@ -5,7 +5,7 @@ BUNDLE_NAME = LiquidAssPrefs
 LG_PACKAGE_VERSION := $(shell sed -n 's/^Version: //p' ../control | head -n 1)
 
 PREF_LOCAL_FILES := $(wildcard *.m)
-PREF_SHARED_FILES := ../Shared/LGSharedSupport.m ../Shared/LGLiveBackdropView.m ../Shared/LGFramework.m
+PREF_SHARED_FILES := ../Shared/LGSharedSupport.m ../Shared/LGLiveBackdropView.m ../Shared/LGFramework.m ../Shared/LGLegacyCompat.m
 LiquidAssPrefs_FILES = $(PREF_LOCAL_FILES) $(PREF_SHARED_FILES)
 LiquidAssPrefs_FRAMEWORKS = UIKit QuartzCore CoreText CoreGraphics CoreMotion
 LiquidAssPrefs_INSTALL_PATH = /Library/PreferenceBundles
@@ -14,11 +14,8 @@ ifeq ($(THEOS_TARGET_NAME),iphone_simulator)
 LiquidAssPrefs_LDFLAGS += -undefined dynamic_lookup
 else
 LiquidAssPrefs_PRIVATE_FRAMEWORKS = Preferences
-LiquidAssPrefs_EXTRA_FRAMEWORKS += AltList
 endif
 ifeq ($(THEOS_PACKAGE_SCHEME),roothide)
-LiquidAssPrefs_CFLAGS += -F$(THEOS)/lib/iphone/rootless
-LiquidAssPrefs_LDFLAGS += -F$(THEOS)/lib/iphone/rootless -Wl,-rpath,@loader_path/../../Frameworks
 LiquidAssPrefs_LIBRARIES += roothide
 endif
 LiquidAssPrefs_RESOURCE_FILES = ../changelogs

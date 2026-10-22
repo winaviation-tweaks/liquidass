@@ -1,1883 +1,1873 @@
 #import <UIKit/UIKit.h>
+#import <objc/runtime.h>
 #import <CoreText/CoreText.h>
 #import <QuartzCore/QuartzCore.h>
 #import <TargetConditionals.h>
-#import <objc/runtime.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <stdio.h>
-#include <unistd.h>
+#import <notify.h>
+#import "../Shared/LGSharedSupport.h"
+#import "../Shared/LGClockGlassView.h"
 #import "../Shared/LGGlassKit.h"
-#import "../Shared/LGHostRegistry.h"
 #import "../Shared/LGFramework.h"
-#import "../Shared/LGLensRectState.h"
-#import "../Shared/LGLiveBackdropView.h"
+#import "../LiquidAssPrefs/LGPrefsLiquidSlider.h"
 
-extern BOOL LG_prefBool(NSString *key, BOOL fallback);
-extern CGFloat LG_prefFloat(NSString *key, CGFloat fallback);
-extern NSString *LG_prefString(NSString *key, NSString *fallback);
-extern BOOL LGDebugLoggingEnabled(void);
-
-#define LGClockLog(...) LGLog(__VA_ARGS__)
-
-typedef struct {
-    NSUInteger calls;
-    NSUInteger applies;
-    CFTimeInterval obstacle;
-    CFTimeInterval prepare;
-    CFTimeInterval publish;
-    CFTimeInterval finish;
-    CFTimeInterval total;
-    CFTimeInterval peak;
-    CFTimeInterval started;
-} LGClockProfile;
-
-static LGClockProfile sLGClockProfile;
-
-static void LGClockProfileSample(BOOL applied, CFTimeInterval obstacle,
-                                 CFTimeInterval prepare, CFTimeInterval publish,
-                                 CFTimeInterval finish, CFTimeInterval total) {
-    if (!LGDebugLoggingEnabled()) return;
-    LGClockProfile *profile = &sLGClockProfile;
-    if (profile->started == 0.0) profile->started = CACurrentMediaTime();
-    profile->calls++;
-    profile->applies += applied;
-    profile->obstacle += obstacle;
-    profile->prepare += prepare;
-    profile->publish += publish;
-    profile->finish += finish;
-    profile->total += total;
-    profile->peak = MAX(profile->peak, total);
-    CFTimeInterval now = CACurrentMediaTime();
-    if (now - profile->started < 1.0) return;
-    double divisor = MAX((NSUInteger)1, profile->applies);
-    LGLog(@"[CLKPROF] calls=%lu applies=%lu obstacle=%.3fms prepare=%.3fms publish=%.3fms finish=%.3fms total=%.3fms peak=%.3fms",
-          (unsigned long)profile->calls, (unsigned long)profile->applies,
-          profile->obstacle * 1000.0 / divisor,
-          profile->prepare * 1000.0 / divisor,
-          profile->publish * 1000.0 / divisor,
-          profile->finish * 1000.0 / divisor,
-          profile->total * 1000.0 / divisor, profile->peak * 1000.0);
-    *profile = (LGClockProfile){ .started = now };
-}
-
-
-
-
-
-static const char *kLGClockSharedMaskPath =
-    "/var/mobile/Library/Accessibility/liquidglass-clock-mask-shared.bin";
-static const size_t kLGClockSharedMaskCapacity = 32 * 1024 * 1024;
-
-typedef struct {
-    uint32_t magic;
-    uint32_t version;
-    uint64_t capacity;
-    uint64_t sequence;
-    uint64_t generation;
-    uint32_t width;
-    uint32_t height;
-    uint64_t pixelBytes;
-    float imageScale;
-    float bezelWidthPoints;
-} LGClockSharedMaskHeader;
-
-// backboardd reads this packed alpha mask directly
-static void *LGClockSharedMaskMapping(void) {
-    static void *mapping = MAP_FAILED;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        size_t size = sizeof(LGClockSharedMaskHeader) + kLGClockSharedMaskCapacity;
-        int fd = open(kLGClockSharedMaskPath, O_RDWR | O_CREAT | O_CLOEXEC, 0666);
-        if (fd < 0) {
-            LGClockLog(@"mask map open failed path=%s errno=%d", kLGClockSharedMaskPath, errno);
-            return;
-        }
-        if (ftruncate(fd, (off_t)size) == 0) {
-            fchmod(fd, 0666);
-            mapping = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-            if (mapping == MAP_FAILED)
-                LGClockLog(@"mask mmap failed bytes=%zu errno=%d", size, errno);
-        } else {
-            LGClockLog(@"mask truncate failed bytes=%zu errno=%d", size, errno);
-        }
-        close(fd);
-    });
-    return mapping;
-}
-
-static CGFloat LGClockBezelWidth(void) {
-    return LG_prefFloat(@"Clock.BezelWidth", 12.0);
-}
-
-static BOOL LGClockPublishPath(CGPathRef path, CGSize size, CGFloat scale) {
-    if (!path || size.width <= 0.0 || size.height <= 0.0) {
-        LGClockLog(@"mask publish rejected path=%p size=%@ scale=%.2f",
-                   path, NSStringFromCGSize(size), scale);
-        return NO;
-    }
-    uint32_t width = (uint32_t)ceil(size.width * scale);
-    uint32_t height = (uint32_t)ceil(size.height * scale);
-    size_t bytes = (size_t)width * height;
-    if (!bytes || bytes > kLGClockSharedMaskCapacity) {
-        LGClockLog(@"mask publish size rejected dims=%ux%u bytes=%zu capacity=%zu",
-                   width, height, bytes, kLGClockSharedMaskCapacity);
-        return NO;
-    }
-
-    static uint8_t *alpha;
-    static size_t alphaCapacity;
-    if (bytes > alphaCapacity) {
-        uint8_t *resized = realloc(alpha, bytes);
-        if (!resized) {
-            LGClockLog(@"mask alpha allocation failed bytes=%zu", bytes);
-            return NO;
-        }
-        alpha = resized;
-        alphaCapacity = bytes;
-    }
-    memset(alpha, 0, bytes);
-    CGContextRef context = CGBitmapContextCreate(alpha, width, height, 8, width,
-                                                  NULL, (CGBitmapInfo)kCGImageAlphaOnly);
-    if (!context) {
-        LGClockLog(@"mask bitmap context failed dims=%ux%u", width, height);
-        return NO;
-    }
-    CGContextTranslateCTM(context, 0.0, height);
-    CGContextScaleCTM(context, scale, -scale);
-    CGContextAddPath(context, path);
-    CGContextSetGrayFillColor(context, 1.0, 1.0);
-    CGContextFillPath(context);
-    CGContextRelease(context);
-
-    void *mapping = LGClockSharedMaskMapping();
-    if (!mapping || mapping == MAP_FAILED) {
-        LGClockLog(@"mask publish has no shared mapping");
-        return NO;
-    }
-    // generation keeps stale async masks from winning
-    static uint64_t generation = 0;
-    LGClockSharedMaskHeader *header = (LGClockSharedMaskHeader *)mapping;
-    uint64_t sequence = __atomic_load_n(&header->sequence, __ATOMIC_RELAXED);
-    if (sequence & 1) sequence++;
-    __atomic_store_n(&header->sequence, sequence + 1, __ATOMIC_RELEASE);
-    header->magic = 0x4c474d34;
-    header->version = 1;
-    header->capacity = kLGClockSharedMaskCapacity;
-    header->generation = ++generation;
-    header->width = width;
-    header->height = height;
-    header->pixelBytes = bytes;
-    header->imageScale = scale;
-    header->bezelWidthPoints = (float)LGClockBezelWidth();
-    memcpy((uint8_t *)mapping + sizeof(*header), alpha, bytes);
-    __atomic_store_n(&header->sequence, sequence + 2, __ATOMIC_RELEASE);
-    return YES;
-}
-
-static BOOL LGClockEnabled(void) {
-    return lgHostEnabled(@"Clock");
-}
-
-static BOOL LGClockVariableFontEnabled(void) {
-    return LG_prefBool(@"Clock.VariableFont.Enabled", YES);
-}
-
-static CGFloat LGClockFontScale(void) {
-    return LG_prefFloat(@"Clock.VariableFont.SizeScale", 1.4);
-}
-
-static NSInteger LGClockFPSLimit(void) {
-    NSInteger maximum = UIScreen.mainScreen.maximumFramesPerSecond;
-    return MIN(maximum, MAX(1, (NSInteger)llround(LG_prefFloat(@"Clock.FPS", maximum))));
-}
-
-static const CGFloat kLGClockVerticalOffset = 10.0;
-
-static CGFloat LGClockAxisValue(NSString *axis) {
-    if ([axis isEqualToString:@"weight"]) return LG_prefFloat(@"Clock.VariableFont.Weight", 750.0);
-    if ([axis isEqualToString:@"width"]) return LG_prefFloat(@"Clock.VariableFont.Width", 100.0);
-    if ([axis isEqualToString:@"height"]) return LG_prefFloat(@"Clock.VariableFont.Height", 350.0);
-    if ([axis isEqualToString:@"softness"]) return LG_prefFloat(@"Clock.VariableFont.Softness", 56.0);
-    return 0.0;
-}
-
-static BOOL LGClockIsHost(UIView *view) {
-    NSString *name = NSStringFromClass(view.class);
-    if (@available(iOS 16.0, *)) {
-        return [name isEqualToString:@"CSProminentTimeView"];
-    }
-    return [name isEqualToString:@"SBFLockScreenDateView"];
-}
-
-static BOOL LGClockIsLegacySystem(void) {
-    if (@available(iOS 16.0, *)) return NO;
-    return YES;
-}
-
-static BOOL LGClockIsLegacyHost(UIView *view) {
-    return [NSStringFromClass(view.class) isEqualToString:@"SBFLockScreenDateView"];
-}
-
-static BOOL LGClockDateFormatEnabled(void) {
-    return LG_prefBool(@"Lockscreen.Clock.DateFormat.Enabled", YES);
-}
-
-static void *kLGClockLegacyDateOriginalFrameKey = &kLGClockLegacyDateOriginalFrameKey;
-
-static BOOL LGClockIsDateLabel(UIView *view) {
-    if (![view isKindOfClass:UILabel.class]) return NO;
-    for (UIView *ancestor = view.superview; ancestor; ancestor = ancestor.superview) {
-        NSString *name = NSStringFromClass(ancestor.class);
-        if ([name isEqualToString:@"SBFLockScreenDateSubtitleDateView"] ||
-            [name isEqualToString:@"CSProminentSubtitleDateView"]) return YES;
-    }
-    return NO;
-}
-
-static NSString *LGClockCustomDateString(void) {
-    static NSDateFormatter *formatter;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ formatter = [NSDateFormatter new]; });
-    formatter.locale = [NSLocale autoupdatingCurrentLocale];
-    formatter.timeZone = [NSTimeZone localTimeZone];
-    NSString *format = LG_prefString(@"Lockscreen.Clock.DateFormat.Format", nil);
-    formatter.dateFormat = format.length
-        ? format
-        : [NSDateFormatter dateFormatFromTemplate:@"EEE MMM d" options:0 locale:formatter.locale];
-    NSString *text = [formatter stringFromDate:[NSDate date]] ?: @"";
-    text = [text stringByReplacingOccurrencesOfString:@"," withString:@""];
-    while ([text containsString:@"  "]) {
-        text = [text stringByReplacingOccurrencesOfString:@"  " withString:@" "];
-    }
-    return [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-}
-
-static void LGClockApplyDateText(UILabel *label) {
-    if (!label || !LGClockIsDateLabel(label)) return;
-    static void *kApplying = &kApplying;
-    static void *kOriginal = &kOriginal;
-    static void *kLastCustom = &kLastCustom;
-    if ([objc_getAssociatedObject(label, kApplying) boolValue]) return;
-
-    NSString *lastCustom = objc_getAssociatedObject(label, kLastCustom);
-    NSString *original = objc_getAssociatedObject(label, kOriginal);
-    if (label.text.length && ![label.text isEqualToString:lastCustom]) {
-        objc_setAssociatedObject(label, kOriginal, label.text, OBJC_ASSOCIATION_COPY_NONATOMIC);
-        original = label.text;
-    }
-    BOOL custom = LGClockDateFormatEnabled();
-    NSString *desired = custom ? LGClockCustomDateString() : original;
-    objc_setAssociatedObject(label, kLastCustom, custom ? desired : nil,
-                             OBJC_ASSOCIATION_COPY_NONATOMIC);
-    if (!desired.length || [label.text isEqualToString:desired]) return;
-    objc_setAssociatedObject(label, kApplying, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    label.text = desired;
-    objc_setAssociatedObject(label, kApplying, nil, OBJC_ASSOCIATION_ASSIGN);
-}
-
-static void LGClockApplyDateTextInView(UIView *root) {
-    if (!root) return;
-    if ([root isKindOfClass:UILabel.class]) LGClockApplyDateText((UILabel *)root);
-    for (UIView *child in root.subviews) LGClockApplyDateTextInView(child);
-}
-
-static UIView *LGClockFindDescendantNamed(UIView *root, NSString *className) {
-    if (!root || !className.length) return nil;
-    if ([NSStringFromClass(root.class) isEqualToString:className]) return root;
-    for (UIView *child in root.subviews) {
-        UIView *match = LGClockFindDescendantNamed(child, className);
-        if (match) return match;
-    }
-    return nil;
-}
-
-static UIView *LGClockFindLegacyHostInView(UIView *root) {
-    if (!root || !LGClockIsLegacySystem()) return nil;
-    if (LGClockIsLegacyHost(root)) return root;
-    for (UIView *child in root.subviews) {
-        UIView *match = LGClockFindLegacyHostInView(child);
-        if (match) return match;
-    }
-    return nil;
-}
-
-static UIView *LGClockLegacyHostInWindow(UIWindow *window) {
-    return LGClockFindLegacyHostInView(window);
-}
-
-static void LGClockPositionLegacyDateSubtitle(UIView *clockHost) {
-    if (!clockHost || !LGClockIsLegacyHost(clockHost) || !clockHost.superview) return;
-    UIView *subtitle = LGClockFindDescendantNamed(clockHost, @"SBFLockScreenDateSubtitleDateView");
-    if (!subtitle || !subtitle.superview) return;
-    NSValue *originalFrame = objc_getAssociatedObject(subtitle, kLGClockLegacyDateOriginalFrameKey);
-    if (!originalFrame) {
-        originalFrame = [NSValue valueWithCGRect:subtitle.frame];
-        objc_setAssociatedObject(subtitle, kLGClockLegacyDateOriginalFrameKey,
-                                 originalFrame, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    if (!LGClockEnabled()) {
-        subtitle.frame = originalFrame.CGRectValue;
-        return;
-    }
-    UIView *container = clockHost.superview;
-    clockHost.clipsToBounds = NO;
-    clockHost.layer.masksToBounds = NO;
-    CGRect clockFrame = [container convertRect:clockHost.bounds fromView:clockHost];
-    CGRect subtitleFrame = [container convertRect:subtitle.frame fromView:subtitle.superview];
-    subtitleFrame.origin.x = round(CGRectGetMidX(clockFrame) - CGRectGetWidth(subtitleFrame) * 0.5);
-    subtitleFrame.origin.y = round(CGRectGetMinY(clockFrame) - CGRectGetHeight(subtitleFrame) + 10.0);
-    subtitle.frame = [subtitle.superview convertRect:subtitleFrame fromView:container];
-    [subtitle.superview bringSubviewToFront:subtitle];
-}
-
-static BOOL LGClockLooksLikeTime(NSString *text) {
-    if (!text.length || [text rangeOfString:@":"].location == NSNotFound) return NO;
-    NSCharacterSet *digits = NSCharacterSet.decimalDigitCharacterSet;
-    return [text rangeOfCharacterFromSet:digits].location != NSNotFound;
-}
-
-static CGPathRef LGClockCreateGlyphPath(CTLineRef line) CF_RETURNS_RETAINED {
-    if (!line) return NULL;
-    CGMutablePathRef combined = CGPathCreateMutable();
-    CFArrayRef runs = CTLineGetGlyphRuns(line);
-    CFIndex runCount = CFArrayGetCount(runs);
-    for (CFIndex runIndex = 0; runIndex < runCount; runIndex++) {
-        CTRunRef run = (CTRunRef)CFArrayGetValueAtIndex(runs, runIndex);
-        CTFontRef font = (CTFontRef)CFDictionaryGetValue(CTRunGetAttributes(run),
-                                                        kCTFontAttributeName);
-        CFIndex count = CTRunGetGlyphCount(run);
-        if (!font || count <= 0) continue;
-        CGGlyph *glyphs = calloc((size_t)count, sizeof(CGGlyph));
-        CGPoint *positions = calloc((size_t)count, sizeof(CGPoint));
-        if (!glyphs || !positions) {
-            free(glyphs);
-            free(positions);
-            continue;
-        }
-        CTRunGetGlyphs(run, CFRangeMake(0, count), glyphs);
-        CTRunGetPositions(run, CFRangeMake(0, count), positions);
-        for (CFIndex index = 0; index < count; index++) {
-            CGPathRef glyph = CTFontCreatePathForGlyph(font, glyphs[index], NULL);
-            if (!glyph) continue;
-            CGAffineTransform translation = CGAffineTransformMakeTranslation(positions[index].x,
-                                                                              positions[index].y);
-            CGPathAddPath(combined, &translation, glyph);
-            CGPathRelease(glyph);
-        }
-        free(glyphs);
-        free(positions);
-    }
-    return combined;
-}
-
-static void LGClockCollectLabels(UIView *root, NSMutableArray<UILabel *> *labels) {
-    if ([root isKindOfClass:UILabel.class]) [labels addObject:(UILabel *)root];
-    for (UIView *child in root.subviews) LGClockCollectLabels(child, labels);
-}
-
-static BOOL LGClockLabelIsInsideClass(UILabel *label, UIView *host, NSString *className) {
-    for (UIView *view = label.superview; view && view != host; view = view.superview) {
-        if ([NSStringFromClass(view.class) isEqualToString:className]) return YES;
-    }
-    return NO;
-}
-
-static UIView *LGClockVisibleSourceViewForLabel(UILabel *label) {
-    if (!label) return nil;
-    if ([NSStringFromClass(label.class) isEqualToString:@"_UIAnimatingLabel"]) return nil;
-    for (UIView *view = label; view; view = view.superview) {
-        if ([NSStringFromClass(view.class) isEqualToString:@"SBUILegibilityLabel"]) {
-            return view;
-        }
-    }
-    return label;
-}
-
-static UILabel *LGClockFindSourceLabel(UIView *host) {
-    if (LGClockIsLegacyHost(host)) {
-        NSMutableArray<UILabel *> *labels = [NSMutableArray array];
-        for (UIView *child in host.subviews) {
-            if ([NSStringFromClass(child.class) isEqualToString:@"SBUILegibilityLabel"]) {
-                LGClockCollectLabels(child, labels);
-            }
-        }
-        UILabel *best = nil;
-        CGFloat bestScore = -CGFLOAT_MAX;
-        for (UILabel *label in labels) {
-            NSString *text = label.text.length ? label.text : label.attributedText.string;
-            if (!text.length || !LGClockLabelIsInsideClass(label, host, @"SBUILegibilityLabel")) continue;
-            CGFloat score = label.font.pointSize;
-            if (LGClockLooksLikeTime(text)) score += 1000.0;
-            if (score > bestScore) {
-                best = label;
-                bestScore = score;
-            }
-        }
-        return best;
-    }
-
-    NSMutableArray<UILabel *> *labels = [NSMutableArray array];
-    LGClockCollectLabels(host, labels);
-    UILabel *best = nil;
-    CGFloat bestScore = -CGFLOAT_MAX;
-    for (UILabel *label in labels) {
-        NSString *text = label.text.length ? label.text : label.attributedText.string;
-        if (!text.length) continue;
-        CGFloat score = label.font.pointSize;
-        if (LGClockLooksLikeTime(text)) score += 1000.0;
-        if ([NSStringFromClass(label.class) isEqualToString:@"_UIAnimatingLabel"]) score += 200.0;
-        if (score > bestScore) {
-            best = label;
-            bestScore = score;
-        }
-    }
-    return best;
-}
-
-static NSString *LGClockLabelSummary(UIView *host) {
-    NSMutableArray<UILabel *> *labels = [NSMutableArray array];
-    LGClockCollectLabels(host, labels);
-    NSMutableArray<NSString *> *rows = [NSMutableArray arrayWithCapacity:labels.count];
-    for (UILabel *label in labels) {
-        NSString *text = label.text.length ? label.text : label.attributedText.string;
-        [rows addObject:[NSString stringWithFormat:@"%@ text=%@ font=%@ %.2f frame=%@ hidden=%d alpha=%.2f",
-                         NSStringFromClass(label.class), text ?: @"(nil)",
-                         label.font.fontName, label.font.pointSize,
-                         NSStringFromCGRect(label.frame), label.hidden, label.alpha]];
-    }
-    return [rows componentsJoinedByString:@" | "];
-}
-
-static UIView *LGClockFindRenderContainer(UIView *host) {
-    if (LGClockIsLegacyHost(host)) return host.superview ?: host;
-
-    // Prefer CSProminentDisplayView so the glass doesn't get promoted above the wallpaper depth effect's subject layer.
-    UIView *fallback = host;
-    for (UIView *view = host.superview; view; view = view.superview) {
-        NSString *className = NSStringFromClass(view.class);
-        if ([className isEqualToString:@"CSProminentDisplayView"]) return view;
-        if ([className isEqualToString:@"CSCoverSheetView"]) fallback = view;
-    }
-    return fallback;
-}
-
-static NSHashTable<UIView *> *LGClockObstacleViews(void) {
-    static NSHashTable<UIView *> *views;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ views = [NSHashTable weakObjectsHashTable]; });
-    return views;
-}
-
-static BOOL LGClockObstacleIsVisible(UIView *view, UIView *container) {
-    if (!view.window || view.window != container.window || view.hidden || view.alpha < 0.01) return NO;
-    CGRect frame = [view convertRect:view.bounds toView:container];
-    NSString *className = NSStringFromClass(view.class);
-    BOOL compactObstacle = [className isEqualToString:@"NCNotificationListHeaderTitleView"] ||
-                           [className isEqualToString:@"NCNotificationListSectionRevealHintView"];
-    CGFloat minimumHeight = compactObstacle ? 24.0 : 48.0;
-    return CGRectGetWidth(frame) >= 180.0 && CGRectGetHeight(frame) >= minimumHeight;
-}
-
-static CGRect LGClockObstacleFrame(UIView *view, UIView *container) {
-    CALayer *presentation = view.layer.presentationLayer;
-    CALayer *containerPresentation = container.layer.presentationLayer;
-    if (presentation && containerPresentation) {
-        CGRect frame = [containerPresentation convertRect:presentation.bounds
-                                                 fromLayer:presentation];
-        if (!CGRectIsNull(frame) && !CGRectIsInfinite(frame) &&
-            CGRectGetWidth(frame) > 0.0 && CGRectGetHeight(frame) > 0.0) {
-            return frame;
-        }
-    }
-    return [view convertRect:view.bounds toView:container];
-}
-
-static CGRect LGClockPresentationFrameInWindow(UIView *view, UIWindow *window) {
-    CALayer *presentation = view.layer.presentationLayer;
-    return presentation ? [window.layer convertRect:presentation.bounds fromLayer:presentation]
-                        : CGRectNull;
-}
-
-static CGFloat LGClockNearestObstacleTop(UIView *container, CGRect clockFrame,
-                                         UIView **nearestViewOut,
-                                         CGRect *nearestFrameOut,
-                                         NSUInteger *candidateCountOut) {
-    CGFloat nearest = CGFLOAT_MAX;
-    UIView *nearestView = nil;
-    CGRect nearestFrame = CGRectNull;
-    NSUInteger candidateCount = 0;
-    CGRect horizontalBand = CGRectInset(clockFrame, -24.0, 0.0);
-    for (UIView *view in LGClockObstacleViews().allObjects) {
-        if (!LGClockObstacleIsVisible(view, container)) continue;
-        CGRect frame = LGClockObstacleFrame(view, container);
-        if (CGRectGetMaxX(frame) <= CGRectGetMinX(horizontalBand) ||
-            CGRectGetMinX(frame) >= CGRectGetMaxX(horizontalBand)) continue;
-        if (CGRectGetMaxY(frame) <= CGRectGetMinY(clockFrame)) continue;
-        candidateCount++;
-        if (CGRectGetMinY(frame) < nearest) {
-            nearest = CGRectGetMinY(frame);
-            nearestView = view;
-            nearestFrame = frame;
-        }
-    }
-    LGLensRectSlot artwork = {};
-    if (container.window &&
-        LGLensRectRead(LGLensRectSlotNowPlayingArtwork, &artwork)) {
-        CGSize screen = container.window.bounds.size;
-        CGRect inWindow = CGRectMake(artwork.originXRatio * screen.width,
-                                     artwork.originYRatio * screen.height,
-                                     artwork.widthRatio * screen.width,
-                                     artwork.heightRatio * screen.height);
-        CGRect frame = [container convertRect:inWindow fromView:nil];
-        if (CGRectGetWidth(frame) >= 180.0 && CGRectGetHeight(frame) >= 48.0 &&
-            CGRectGetMaxX(frame) > CGRectGetMinX(horizontalBand) &&
-            CGRectGetMinX(frame) < CGRectGetMaxX(horizontalBand) &&
-            CGRectGetMaxY(frame) > CGRectGetMinY(clockFrame)) {
-            candidateCount++;
-            if (CGRectGetMinY(frame) < nearest) {
-                nearest = CGRectGetMinY(frame);
-                nearestView = nil;   // no view to name, it is another process
-                nearestFrame = frame;
-            }
-        }
-    }
-
-    if (nearestViewOut) *nearestViewOut = nearestView;
-    if (nearestFrameOut) *nearestFrameOut = nearestFrame;
-    if (candidateCountOut) *candidateCountOut = candidateCount;
-    return nearest;
-}
-
-static NSString *LGClockVariableFontPath(void) {
-#if TARGET_OS_SIMULATOR
-    return @"/opt/simject/PreferenceBundles/LiquidAssPrefs.bundle/SFAdaptiveSoftNumeric-VF.otf";
-#else
-    return jbroot(@"/Library/PreferenceBundles/LiquidAssPrefs.bundle/SFAdaptiveSoftNumeric-VF.otf");
-#endif
-}
-
-@interface LGClockFontStore : NSObject
-@property (nonatomic) CGFontRef graphicsFont;
-@property (nonatomic, copy) NSString *postScriptName;
-@property (nonatomic, copy) NSDictionary<NSString *, NSNumber *> *axisIDs;
-@property (nonatomic, copy) NSDictionary<NSString *, NSArray<NSNumber *> *> *axisRanges;
-@property (nonatomic, strong) NSCache<NSString *, UIFont *> *cache;
-+ (instancetype)shared;
-- (UIFont *)fontAtPointSize:(CGFloat)pointSize;
-- (UIFont *)fontAtPointSize:(CGFloat)pointSize heightAxis:(CGFloat)heightAxis;
-- (CGFloat)minimumHeightAxis;
+@interface LGClockReplacementTimeView : UIView
+@property (nonatomic, weak) UILabel *stockLabel;
+@property (nonatomic) BOOL stockHidden;
+@property (nonatomic, copy) NSString *renderedText;
+@property (nonatomic) CGFloat renderedHeight;
+@property (nonatomic) CGFloat renderedWidth;
+@property (nonatomic) CGFloat renderedTop;
+@property (nonatomic) CGFloat renderedWeight;
+@property (nonatomic) CGFloat renderedSoftness;
+@property (nonatomic, strong) LGClockGlassView *glass;
 @end
 
-@implementation LGClockFontStore
-
-+ (instancetype)shared {
-    static LGClockFontStore *store;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ store = [LGClockFontStore new]; });
-    return store;
-}
-
-- (instancetype)init {
-    self = [super init];
-    if (!self) return nil;
-    _cache = [NSCache new];
-    _cache.countLimit = 64;
-    [self loadFont];
-    return self;
-}
-
+@implementation LGClockReplacementTimeView
++ (Class)layerClass { return CAShapeLayer.class; }
 - (void)dealloc {
-    if (_graphicsFont) CGFontRelease(_graphicsFont);
+    [self.glass invalidateField];
+    [self.glass removeFromSuperview];
+    self.stockLabel.hidden = self.stockHidden;
 }
+@end
 
-- (void)loadFont {
-    CFTimeInterval start = CACurrentMediaTime();
-    NSString *path = LGClockVariableFontPath();
-    NSData *data = [NSData dataWithContentsOfFile:path];
-    if (!data.length) {
-        LGClockLog(@"font load failed path=%@", path);
-        return;
-    }
-    CGDataProviderRef provider = CGDataProviderCreateWithCFData((__bridge CFDataRef)data);
-    _graphicsFont = provider ? CGFontCreateWithDataProvider(provider) : NULL;
-    if (provider) CGDataProviderRelease(provider);
-    if (!_graphicsFont) {
-        LGClockLog(@"font decode failed path=%@ bytes=%lu", path, (unsigned long)data.length);
-        return;
-    }
-    _postScriptName = CFBridgingRelease(CGFontCopyPostScriptName(_graphicsFont));
-    CFErrorRef error = NULL;
-    BOOL registered = CTFontManagerRegisterGraphicsFont(_graphicsFont, &error);
-    if (!registered && error) {
-        CFIndex code = CFErrorGetCode(error);
-        if (code != kCTFontManagerErrorAlreadyRegistered)
-            LGClockLog(@"font registration failed ps=%@ error=%@", _postScriptName, error);
-    }
-    if (error) CFRelease(error);
-
-    CTFontRef probe = CTFontCreateWithGraphicsFont(_graphicsFont, 60.0, NULL, NULL);
-    NSArray<NSDictionary *> *axes = probe ? CFBridgingRelease(CTFontCopyVariationAxes(probe)) : nil;
-    if (probe) CFRelease(probe);
-    NSMutableDictionary *ids = [NSMutableDictionary dictionary];
-    NSMutableDictionary *ranges = [NSMutableDictionary dictionary];
-    for (NSDictionary *entry in axes) {
-        NSString *name = [entry[(id)kCTFontVariationAxisNameKey] lowercaseString];
-        NSNumber *identifier = entry[(id)kCTFontVariationAxisIdentifierKey];
-        if (!identifier) continue;
-        NSString *key = nil;
-        switch (identifier.unsignedIntValue) {
-            case 'wght': key = @"weight";   break;
-            case 'wdth': key = @"width";    break;
-            case 'HGHT': key = @"height";   break;
-            case 'SOFT': key = @"softness"; break;
-            default: break;
+static UIFont *LGClockPrototypeFont(void) {
+    static UIFont *font;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+#if TARGET_OS_SIMULATOR
+        NSString *path = @"/opt/simject/PreferenceBundles/LiquidAssPrefs.bundle/SFAdaptiveSoftNumeric-VF.otf";
+#else
+        NSString *path = jbroot(@"/Library/PreferenceBundles/LiquidAssPrefs.bundle/SFAdaptiveSoftNumeric-VF.otf");
+#endif
+        NSData *data = [NSData dataWithContentsOfFile:path];
+        CGDataProviderRef provider = data.length
+            ? CGDataProviderCreateWithCFData((__bridge CFDataRef)data) : NULL;
+        CGFontRef graphics = provider ? CGFontCreateWithDataProvider(provider) : NULL;
+        if (provider) CGDataProviderRelease(provider);
+        if (!graphics) return;
+        CTFontRef base = CTFontCreateWithGraphicsFont(graphics, 130.0, NULL, NULL);
+        CGFontRelease(graphics);
+        if (!base) return;
+        NSArray *axes = CFBridgingRelease(CTFontCopyVariationAxes(base));
+        NSDictionary *values = @{ @((uint32_t)'wght'): @750, @((uint32_t)'SOFT'): @60,
+                                  @((uint32_t)'HGHT'): @100, @((uint32_t)'wdth'): @100 };
+        NSMutableDictionary *variation = [NSMutableDictionary dictionary];
+        for (NSDictionary *axis in axes) {
+            NSNumber *identifier = axis[(id)kCTFontVariationAxisIdentifierKey];
+            NSNumber *value = values[identifier];
+            if (value) variation[identifier] = @(MIN(MAX(value.doubleValue,
+                [axis[(id)kCTFontVariationAxisMinimumValueKey] doubleValue]),
+                [axis[(id)kCTFontVariationAxisMaximumValueKey] doubleValue]));
         }
-        if (!key && name.length) {
-            if ([name containsString:@"weight"] || [name containsString:@"wght"]) key = @"weight";
-            else if ([name containsString:@"width"] || [name containsString:@"wdth"]) key = @"width";
-            else if ([name containsString:@"height"] || [name containsString:@"hght"]) key = @"height";
-            else if ([name containsString:@"soft"]) key = @"softness";
+        if (variation.count == values.count) {
+            CTFontDescriptorRef descriptor = CTFontDescriptorCreateWithAttributes(
+                (__bridge CFDictionaryRef)@{(id)kCTFontVariationAttribute: variation});
+            font = CFBridgingRelease(CTFontCreateCopyWithAttributes(base, 130.0, NULL, descriptor));
+            CFRelease(descriptor);
         }
-        if (!key) continue;
-        ids[key] = identifier;
-        ranges[key] = @[
-            entry[(id)kCTFontVariationAxisMinimumValueKey] ?: @(-CGFLOAT_MAX),
-            entry[(id)kCTFontVariationAxisMaximumValueKey] ?: @(CGFLOAT_MAX),
-        ];
-    }
-    _axisIDs = ids;
-    _axisRanges = ranges;
-    LGClockLog(@"font ready path=%@ ps=%@ bytes=%lu axes=%@ load_ms=%.2f",
-               path, _postScriptName, (unsigned long)data.length, ids,
-               (CACurrentMediaTime() - start) * 1000.0);
-}
-
-- (CGFloat)clampedValueForAxis:(NSString *)axis {
-    CGFloat value = LGClockAxisValue(axis);
-    NSArray<NSNumber *> *range = self.axisRanges[axis];
-    if (range.count == 2) value = MIN(MAX(value, range[0].doubleValue), range[1].doubleValue);
-    return value;
-}
-
-- (UIFont *)fontAtPointSize:(CGFloat)pointSize {
-    return [self fontAtPointSize:pointSize heightAxis:LGClockAxisValue(@"height")];
-}
-
-- (CGFloat)minimumHeightAxis {
-    NSArray<NSNumber *> *range = self.axisRanges[@"height"];
-    return range.count == 2 ? range[0].doubleValue : 100.0;
-}
-
-- (UIFont *)fontAtPointSize:(CGFloat)pointSize heightAxis:(CGFloat)heightAxis {
-    if (!self.graphicsFont || !self.postScriptName.length) {
-        LGClockLog(@"font request unavailable graphics=%p ps=%@ size=%.2f height=%.1f",
-                   self.graphicsFont, self.postScriptName, pointSize, heightAxis);
-        return nil;
-    }
-    pointSize = MAX(1.0, pointSize);
-    NSString *key = [NSString stringWithFormat:@"%.2f|%.1f|%.1f|%.1f|%.1f",
-                     pointSize,
-                     [self clampedValueForAxis:@"weight"],
-                     [self clampedValueForAxis:@"width"],
-                     heightAxis,
-                     [self clampedValueForAxis:@"softness"]];
-    UIFont *cached = [self.cache objectForKey:key];
-    if (cached) return cached;
-
-    NSMutableDictionary *variations = [NSMutableDictionary dictionary];
-    [self.axisIDs enumerateKeysAndObjectsUsingBlock:^(NSString *axis, NSNumber *identifier, BOOL *stop) {
-        variations[identifier] = @([axis isEqualToString:@"height"]
-            ? heightAxis : [self clampedValueForAxis:axis]);
-    }];
-    NSDictionary *attributes = @{
-        (id)kCTFontNameAttribute: self.postScriptName,
-        (id)kCTFontVariationAttribute: variations,
-    };
-    CTFontDescriptorRef descriptor = CTFontDescriptorCreateWithAttributes((__bridge CFDictionaryRef)attributes);
-    CTFontRef ctFont = descriptor ? CTFontCreateWithFontDescriptor(descriptor, pointSize, NULL) : NULL;
-    if (descriptor) CFRelease(descriptor);
-    UIFont *font = CFBridgingRelease(ctFont);
-    if (!font)
-        LGClockLog(@"font create failed ps=%@ size=%.2f variations=%@", self.postScriptName,
-                   pointSize, variations);
-    if (font) [self.cache setObject:font forKey:key];
+        CFRelease(base);
+    });
     return font;
 }
 
-@end
+static void *kLGClockReplacementTimeKey = &kLGClockReplacementTimeKey;
+static void *kLGClockEditorStateKey = &kLGClockEditorStateKey;
+static void *kLGClockEditorFrameKey = &kLGClockEditorFrameKey;
+static void *kLGClockEditorHandleKey = &kLGClockEditorHandleKey;
+static void *kLGClockEditorMaterialHeightKey = &kLGClockEditorMaterialHeightKey;
+static void *kLGClockCropHintCenterYKey = &kLGClockCropHintCenterYKey;
+static BOOL gLGClockPosterProcess;
+static BOOL gLGClockPosterBoard;
+static void *kLGClockPosterInfoKey = &kLGClockPosterInfoKey;
+static void *kLGClockPosterConfigurationKey = &kLGClockPosterConfigurationKey;
+static NSString *const LGClockPosterProgressKey = @"dylv.liquidass.clock.resizeProgress";
+static void *kLGClockPendingProgressKey = &kLGClockPendingProgressKey;
+static void *kLGClockSourceUserInfoKey = &kLGClockSourceUserInfoKey;
+static NSNumber *gLGClockSavedProgress;
+static NSString *const LGClockPosterStyleKey = @"dylv.liquidass.clock.style";
+static void *kLGClockPendingStyleKey = &kLGClockPendingStyleKey;
+static NSString *const LGClockPosterWidgetPositionKey = @"dylv.liquidass.clock.widgetsAtTop";
+static void *kLGClockPendingWidgetPositionKey = &kLGClockPendingWidgetPositionKey;
+static NSDictionary *gLGClockSavedStyle;
+static const char *LGClockWidgetLayoutNotification = "dylv.liquidass.clock.widget-layout";
+static const char *LGClockWidgetAddNotification = "dylv.liquidass.clock.widget-add";
+static const char *LGClockWidgetDragNotification = "dylv.liquidass.clock.widget-drag";
+static int gLGClockWidgetDragToken = -1;
 
-@interface LGClockState : NSObject
-@property (nonatomic, weak) UIView *host;
-@property (nonatomic, weak) UILabel *sourceLabel;
-@property (nonatomic, weak) UIView *visibleSourceView;
-@property (nonatomic, strong) UIFont *originalFont;
-@property (nonatomic) CGFloat originalLabelAlpha;
-@property (nonatomic) BOOL originalLabelHidden;
-@property (nonatomic) CGFloat originalVisibleSourceAlpha;
-@property (nonatomic) float originalVisibleSourceLayerOpacity;
-@property (nonatomic) BOOL originalVisibleSourceHidden;
-@property (nonatomic, strong) LGLiveBackdropView *glassView;
-@property (nonatomic, strong) UIView *pullBlurView;
-@property (nonatomic, strong) UIView *glyphMaskView;
-@property (nonatomic, strong) CAShapeLayer *glyphMaskLayer;
-@property (nonatomic, weak) UIView *renderContainer;
-@property (nonatomic) CGRect originalLabelFrame;
-@property (nonatomic) CGSize renderCanvasSize;
-@property (nonatomic) BOOL applying;
-@property (nonatomic) BOOL scheduled;
-@property (nonatomic) NSUInteger layoutCalls;
-@property (nonatomic) NSUInteger appliedChanges;
-@property (nonatomic) NSUInteger skippedChanges;
-@property (nonatomic) CFTimeInterval sampleStart;
-@property (nonatomic, weak) UIView *lastNearestObstacle;
-@property (nonatomic) CGFloat lastNearestTop;
-@property (nonatomic, copy) NSString *lastRetractionPhase;
-@property (nonatomic) CFTimeInterval totalApplyTime;
-@property (nonatomic) CFTimeInterval peakApplyTime;
-@property (nonatomic, copy) NSString *lastSignature;
-@property (nonatomic, copy) NSString *lastFontDiagnostic;
-@property (nonatomic) BOOL pullBlurActive;
-@property (nonatomic) BOOL pullBlurKnown;
-- (void)scheduleApply:(NSString *)reason;
-- (void)applyReason:(NSString *)reason;
-- (void)updatePullBlur;
-- (void)restore;
-@end
-
-static void *kLGClockStateKey = &kLGClockStateKey;
-static void *kLGClockOriginalFontKey = &kLGClockOriginalFontKey;
-static void *kLGClockLegacyNotificationOriginalFrameKey = &kLGClockLegacyNotificationOriginalFrameKey;
-static void *kLGClockLegacyNotificationPendingKey = &kLGClockLegacyNotificationPendingKey;
-static void *kLGClockLegacyNotificationApplyingKey = &kLGClockLegacyNotificationApplyingKey;
-static void *kLGClockLegacyNotificationLastRelayoutKey = &kLGClockLegacyNotificationLastRelayoutKey;
-
-static CGFloat LGClockLegacyNotificationGap(void) {
-    return 28.0;
+static void LGClockPublishWidgetFrame(CGRect frame, CGFloat upperTop, BOOL active) {
+    static int token;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ notify_register_check(LGClockWidgetLayoutNotification, &token); });
+    uint64_t value = active ? (1ULL << 63) |
+        ((uint64_t)llround(MIN(2047.9375, MAX(0.0, upperTop)) * 16) << 48) |
+        ((uint64_t)llround(MAX(0, frame.origin.y) * 16) << 24) |
+        (uint64_t)llround(MAX(0, frame.size.height) * 16) : 0;
+    static uint64_t previous = UINT64_MAX;
+    if (value == previous) return;
+    previous = value;
+    notify_set_state(token, value);
+    notify_post(LGClockWidgetLayoutNotification);
 }
 
-static BOOL LGClockLegacyShouldShiftNotifications(void) {
-    return LGClockIsLegacySystem() && LGClockEnabled();
-}
-
-static CGRect LGClockAdjustedLegacyNotificationFrame(UIView *listView, CGRect proposed) {
-    if (!listView.window || !LGClockLegacyShouldShiftNotifications()) return proposed;
-
-    static Class listViewClass;
-    static dispatch_once_t listViewOnce;
-    dispatch_once(&listViewOnce, ^{
-        listViewClass = NSClassFromString(@"NCNotificationListView");
-    });
-    if (listViewClass && [listView.superview isKindOfClass:listViewClass]) return proposed;
-
-    NSValue *original = objc_getAssociatedObject(listView, kLGClockLegacyNotificationOriginalFrameKey);
-    if (!original) {
-        original = [NSValue valueWithCGRect:proposed];
-        objc_setAssociatedObject(listView, kLGClockLegacyNotificationOriginalFrameKey,
-                                 original, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    UIView *container = listView.superview;
-    UIView *clockHost = LGClockLegacyHostInWindow(listView.window);
-    if (!container || !clockHost) return proposed;
-    CGRect clockFrame = [container convertRect:clockHost.bounds fromView:clockHost];
-    CGFloat desiredMinY = CGRectGetMaxY(clockFrame) + LGClockLegacyNotificationGap();
-    CGRect adjusted = proposed;
-    CGFloat delta = desiredMinY - CGRectGetMinY(adjusted);
-    CGFloat newHeight = adjusted.size.height - delta;
-    if (newHeight <= 120.0 || fabs(delta) <= 0.5) return proposed;
-    adjusted.origin.y = desiredMinY;
-    adjusted.size.height = newHeight;
-    return adjusted;
-}
-
-static void LGClockRelayoutLegacyNotificationList(UIView *listView) {
-    if (!listView.window) return;
-    if ([objc_getAssociatedObject(listView, kLGClockLegacyNotificationApplyingKey) boolValue]) return;
+static CFTimeInterval LGClockWidgetPickerStart(BOOL publish) {
+    static int token = -1;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ notify_register_check("dylv.liquidass.clock.widget-animation", &token); });
     CFTimeInterval now = CACurrentMediaTime();
-    NSNumber *last = objc_getAssociatedObject(listView, kLGClockLegacyNotificationLastRelayoutKey);
-    if (last.doubleValue > 0.0 && now - last.doubleValue < (1.0 / 15.0)) return;
-    objc_setAssociatedObject(listView, kLGClockLegacyNotificationLastRelayoutKey, @(now),
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    NSValue *original = objc_getAssociatedObject(listView, kLGClockLegacyNotificationOriginalFrameKey);
-    CGRect adjusted = LGClockLegacyShouldShiftNotifications()
-        ? LGClockAdjustedLegacyNotificationFrame(listView, listView.frame)
-        : (original ? original.CGRectValue : listView.frame);
-    if (CGRectEqualToRect(adjusted, listView.frame)) return;
-    objc_setAssociatedObject(listView, kLGClockLegacyNotificationApplyingKey, @YES,
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    listView.frame = adjusted;
-    objc_setAssociatedObject(listView, kLGClockLegacyNotificationApplyingKey, nil,
-                             OBJC_ASSOCIATION_ASSIGN);
+    if (publish) {
+        notify_set_state(token, (uint64_t)llround(now * 1000000.0));
+        return now;
+    }
+    uint64_t value = 0;
+    if (notify_get_state(token, &value) != NOTIFY_STATUS_OK) return now;
+    CFTimeInterval start = value / 1000000.0;
+    return start <= now && now - start < 0.5 ? start : now;
 }
 
-static void LGClockScheduleLegacyNotificationRelayout(UIView *listView) {
-    if (!listView.window || !LGClockIsLegacySystem()) return;
-    if ([objc_getAssociatedObject(listView, kLGClockLegacyNotificationPendingKey) boolValue]) return;
-    objc_setAssociatedObject(listView, kLGClockLegacyNotificationPendingKey, @YES,
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    dispatch_async(dispatch_get_main_queue(), ^{
-        objc_setAssociatedObject(listView, kLGClockLegacyNotificationPendingKey, nil,
-                                 OBJC_ASSOCIATION_ASSIGN);
-        LGClockRelayoutLegacyNotificationList(listView);
-    });
+static void LGClockAnimateWidgetMove(UIView *view, CGPoint from, CFTimeInterval start) {
+    if (UIAccessibilityIsReduceMotionEnabled()) return;
+    CABasicAnimation *move = [CABasicAnimation animationWithKeyPath:@"position"];
+    move.fromValue = [NSValue valueWithCGPoint:from];
+    move.toValue = [NSValue valueWithCGPoint:view.layer.position];
+    move.beginTime = [view.layer convertTime:start fromLayer:nil];
+    move.duration = 0.42;
+    move.timingFunction = [CAMediaTimingFunction functionWithControlPoints:1.0 / 3.0 :1.0 :2.0 / 3.0 :1.0];
+    [view.layer addAnimation:move forKey:@"lgWidgetPickerMove"];
 }
 
-static NSHashTable<LGClockState *> *LGClockStates(void) {
-    static NSHashTable<LGClockState *> *states;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ states = [NSHashTable weakObjectsHashTable]; });
-    return states;
+static NSDictionary *LGClockValidatedStyle(id value) {
+    if (![value isKindOfClass:NSDictionary.class]) return nil;
+    NSNumber *mode = value[@"modern"], *weight = value[@"weight"];
+    if (![mode isKindOfClass:NSNumber.class] || ![weight isKindOfClass:NSNumber.class] ||
+        !isfinite(weight.doubleValue) || weight.doubleValue < 100 || weight.doubleValue > 1000) return nil;
+    NSNumber *softness = value[@"softness"] ?: @60;
+    if (![softness isKindOfClass:NSNumber.class] || !isfinite(softness.doubleValue) ||
+        softness.doubleValue < 0 || softness.doubleValue > 100) return nil;
+    return @{@"modern": @(mode.boolValue), @"weight": weight, @"softness": softness};
 }
 
-static NSHashTable<UIView *> *LGClockPosterFloatingViews(void) {
-    static NSHashTable<UIView *> *views;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ views = [NSHashTable weakObjectsHashTable]; });
-    return views;
-}
-
-static void LGClockRefreshPosterFloatingViews(void) {
-    CGFloat clockZ = 0.0;
-    for (LGClockState *state in LGClockStates().allObjects)
-        if (state.glassView.window) clockZ = MAX(clockZ, state.glassView.layer.zPosition);
-    for (UIView *view in LGClockPosterFloatingViews().allObjects)
-        view.layer.zPosition = LGClockEnabled() ? clockZ + 1.0 : 0.0;
-}
-
-static void LGClockRaisePosterFloatingView(UIView *view) {
-    UIView *ancestor = view;
-    while (ancestor && ![NSStringFromClass(ancestor.nextResponder.class)
-                          isEqualToString:@"PBUIPosterLockViewController"])
-        ancestor = ancestor.superview;
-    if (!ancestor) return;
-    [LGClockPosterFloatingViews() addObject:view];
-    LGClockRefreshPosterFloatingViews();
-}
-
-@interface LGClockMotionTracker : NSObject
-@property (nonatomic, strong) CADisplayLink *displayLink;
-@property (nonatomic) CFTimeInterval deadline;
-+ (instancetype)shared;
-- (void)trackMotion;
+@interface NSObject (LGClockPosterConfiguration)
+- (id)environment;
+- (id)sourceContents;
+- (id)targetConfiguration;
+- (NSDictionary *)loadUserInfoWithError:(NSError **)error;
+- (BOOL)storeUserInfo:(NSDictionary *)info error:(NSError **)error;
+- (void)setHasUpdatedLookProperties:(BOOL)updated;
+- (void)graphicComplicationContainerViewControllerDidTapAdd:(id)controller;
+- (void)_updateAddComplicationsTapGestureAllowed;
+- (BOOL)isFocused;
+- (UIViewController *)presentedComplicationsGallery;
+- (NSInteger)focusedElement;
 @end
 
-@implementation LGClockMotionTracker
-
-+ (instancetype)shared {
-    static LGClockMotionTracker *tracker;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ tracker = [LGClockMotionTracker new]; });
-    return tracker;
+static id LGClockObjectIvar(id object, const char *name) {
+    if (!object) return nil;
+    Ivar variable = class_getInstanceVariable(object_getClass(object), name);
+    return variable ? object_getIvar(object, variable) : nil;
 }
 
-- (instancetype)init {
-    self = [super init];
+static NSNumber *LGClockValidatedProgress(id value) {
+    if (![value isKindOfClass:NSNumber.class]) return nil;
+    double progress = [value doubleValue];
+    return isfinite(progress) && progress >= 0.0 && progress <= 1.0 ? value : nil;
+}
+
+static NSNumber *LGClockValidatedWidgetPosition(id value) {
+    if (![value isKindOfClass:NSNumber.class]) return nil;
+    double position = [value doubleValue];
+    return position == 0.0 || position == 1.0 ? value : nil;
+}
+
+static NSDictionary *LGClockConfigurationUserInfo(id configuration) {
+    if (![configuration respondsToSelector:@selector(loadUserInfoWithError:)]) return nil;
+    NSDictionary *info = [configuration loadUserInfoWithError:NULL];
+    return [info isKindOfClass:NSDictionary.class] ? info : nil;
+}
+
+static UIView *LGClockPosterCell(UIView *view) {
+    if (!gLGClockPosterBoard) return nil;
+    while (view && ![NSStringFromClass(view.class) isEqualToString:@"PosterBoard.LockScreenPosterCollectionViewCell"])
+        view = view.superview;
+    return view;
+}
+
+static NSDictionary *LGClockPosterInfo(UIView *cell) {
+    id pair = LGClockObjectIvar(cell, "posterPair");
+    id configuration = LGClockObjectIvar(pair, "configuration");
+    if (!configuration) return nil;
+    if (objc_getAssociatedObject(cell, kLGClockPosterConfigurationKey) != configuration) {
+        objc_setAssociatedObject(cell, kLGClockPosterConfigurationKey, configuration, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(cell, kLGClockPosterInfoKey,
+            LGClockConfigurationUserInfo(configuration) ?: @{}, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    }
+    return objc_getAssociatedObject(cell, kLGClockPosterInfoKey);
+}
+
+@interface UIViewController (LGClockEditorLayout)
+- (CGFloat)desiredDetent;
+- (BOOL)isComplicationsRowConfigured;
+- (NSInteger)focusedComplicationElement;
+- (BOOL)isPresentingModalViewController;
+- (BOOL)usesEditingLayout;
+- (UIView *)timeReticleView;
+- (UIView *)inlineComplicationReticleView;
+- (UIView *)graphicComplicationsReticleView;
+- (UIView *)graphicComplicationsEmptyView;
+- (UIView *)timeGestureView;
+- (UIScrollView *)scrollView;
+@end
+
+static void LGClockUpdateTime(UIView *timeView);
+static void LGClockScheduleLayout(void);
+static void LGClockLayoutEditor(UIViewController *controller);
+
+static void LGClockUsePosterConfiguration(id configuration) {
+    NSDictionary *info = LGClockConfigurationUserInfo(configuration);
+    NSNumber *progress = LGClockValidatedProgress(info[LGClockPosterProgressKey]);
+    NSDictionary *style = LGClockValidatedStyle(info[LGClockPosterStyleKey]);
+    dispatch_block_t update = ^{
+        gLGClockSavedProgress = progress;
+        gLGClockSavedStyle = style;
+        LGClockScheduleLayout();
+    };
+    if (NSThread.isMainThread) update();
+    else dispatch_async(dispatch_get_main_queue(), update);
+}
+
+@interface LGClockResizeHandle : LGButtonView
+@property (nonatomic, copy) void (^adjust)(CGFloat change);
+@end
+
+@implementation LGClockResizeHandle
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame title:@"" blurRadius:3.0];
     if (!self) return nil;
-    _displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
-    _displayLink.preferredFramesPerSecond = UIScreen.mainScreen.maximumFramesPerSecond;
-    _displayLink.paused = YES;
-    [_displayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    self.isAccessibilityElement = YES;
+    self.accessibilityLabel = @"Clock size";
+    self.accessibilityTraits = UIAccessibilityTraitAdjustable;
     return self;
 }
-
-- (void)trackMotion {
-    self.deadline = CACurrentMediaTime() + 0.30;
-    self.displayLink.preferredFramesPerSecond = LGClockFPSLimit();
-    self.displayLink.paused = NO;
+- (void)commonInitWithBlurRadius:(CGFloat)blurRadius {
+    self.backgroundContainer = [[UIView alloc] initWithFrame:self.bounds];
+    self.backgroundContainer.userInteractionEnabled = NO;
+    [self addSubview:self.backgroundContainer];
+    UIBezierPath *path = [UIBezierPath bezierPathWithArcCenter:CGPointMake(14, 14)
+        radius:16 startAngle:0 endAngle:M_PI_2 clockwise:YES];
+    CGPathRef outline = CGPathCreateCopyByStrokingPath(path.CGPath, NULL, 12.0,
+        kCGLineCapRound, kCGLineJoinRound, 0.0);
+    CAShapeLayer *mask = [CAShapeLayer layer];
+    mask.path = outline;
+    CALayer *arcMask = [CALayer layer];
+    arcMask.frame = self.bounds;
+    [arcMask addSublayer:mask];
+    self.backgroundContainer.layer.mask = arcMask;
+    LGBlurView *blur = [[LGBlurView alloc] initWithFrame:self.bounds blurRadius:blurRadius];
+    [self.backgroundContainer addSubview:blur];
+    LGVibranceView *vibrance = [[LGVibranceView alloc] initWithFrame:self.bounds saturation:2.2 contrast:1.08];
+    vibrance.brightness = 0.30;
+    [self.backgroundContainer addSubview:vibrance];
+    self.innerGlowView = [[LGVibranceGlowView alloc] initWithFrame:self.bounds];
+    self.innerGlowView.brightness = 0.30;
+    self.innerGlowView.diameter = 150.0;
+    [self.backgroundContainer addSubview:self.innerGlowView];
+    CAShapeLayer *edge = [CAShapeLayer layer];
+    edge.path = outline;
+    edge.fillColor = UIColor.clearColor.CGColor;
+    edge.strokeColor = [UIColor colorWithWhite:1.0 alpha:0.22].CGColor;
+    edge.lineWidth = 0.5;
+    [self.backgroundContainer.layer addSublayer:edge];
+    CGPathRelease(outline);
 }
-
-- (void)tick:(CADisplayLink *)displayLink {
-    CFTimeInterval now = CACurrentMediaTime();
-    BOOL settled = now >= self.deadline;
-    BOOL pullActive = NO;
-    for (LGClockState *state in LGClockStates().allObjects) {
-        if (!state.host.window || !state.glassView) continue;
-        [state updatePullBlur];
-        pullActive |= state.pullBlurActive;
-        if (!state.applying)
-            [state applyReason:@"motion"];
-    }
-    if (settled && !pullActive) {
-        displayLink.paused = YES;
-    }
+- (void)unclipHierarchy {
+    self.clipsToBounds = NO;
+    self.layer.masksToBounds = NO;
 }
-
+- (void)updateShapeWithTransform:(CGAffineTransform)transform shiftX:(CGFloat)shiftX shiftY:(CGFloat)shiftY {
+    self.backgroundContainer.transform = CGAffineTransformIdentity;
+}
+- (void)accessibilityIncrement { if (self.adjust) self.adjust(0.1); }
+- (void)accessibilityDecrement { if (self.adjust) self.adjust(-0.1); }
 @end
 
-static BOOL LGClockIsOurFont(UIFont *font) {
-    return [font.fontName containsString:@"SFAdaptiveSoftNumeric"];
+@interface LGClockEditorState : NSObject <UIGestureRecognizerDelegate>
+@property (nonatomic, weak) UIViewController *controller;
+@property (nonatomic, strong) LGClockResizeHandle *handle;
+@property (nonatomic) CGRect originalTimeFrame;
+@property (nonatomic) CGRect originalInlineFrame;
+@property (nonatomic) CGRect originalWidgetsFrame;
+@property (nonatomic) CGRect originalGestureFrame;
+@property (nonatomic, weak) UIView *originalEmptySuperview;
+@property (nonatomic, weak) UIView *reticleMaterial;
+@property (nonatomic) CGRect originalMaterialFrame;
+@property (nonatomic) CGFloat leadingInset;
+@property (nonatomic) CGFloat trailingInset;
+@property (nonatomic, weak) UILabel *cropHint;
+@property (nonatomic) CGRect originalCropHintFrame;
+@property (nonatomic) BOOL installed;
+@property (nonatomic) BOOL applying;
+@property (nonatomic) BOOL scrollingEnabled;
+@property (nonatomic) BOOL resizing;
+@property (nonatomic, strong) UIPanGestureRecognizer *widgetPan;
+@property (nonatomic, strong) UITapGestureRecognizer *widgetTap;
+@property (nonatomic) CGRect widgetsFrame;
+@property (nonatomic) BOOL widgetsAtTop;
+@property (nonatomic) BOOL widgetPickerLayout;
+@property (nonatomic) BOOL draggingWidgets;
+@property (nonatomic) BOOL remoteWidgetDragging;
+@property (nonatomic) CGFloat widgetDragTop;
+@property (nonatomic) CGFloat widgetStartTop;
+@property (nonatomic) BOOL widgetShrankClock;
+@property (nonatomic) BOOL widgetAnimating;
+@property (nonatomic) CGFloat widgetAnimationFrom;
+@property (nonatomic) CGFloat widgetAnimationTarget;
+@property (nonatomic) CFTimeInterval widgetAnimationStart;
+@property (nonatomic) NSTimeInterval widgetAnimationDuration;
+@property (nonatomic) CGFloat progress;
+@property (nonatomic) BOOL clockAnimating;
+@property (nonatomic) CGFloat clockAnimationFrom;
+@property (nonatomic) CFTimeInterval clockAnimationStart;
+@property (nonatomic) CGFloat startProgress;
+@property (nonatomic) CGFloat minimumHeight;
+@property (nonatomic) CGFloat maximumHeight;
+@property (nonatomic, weak) id targetConfiguration;
+@property (nonatomic) BOOL modern;
+@property (nonatomic) CGFloat weight;
+@property (nonatomic) CGFloat softness;
+- (void)stageProgress;
+- (void)stageWidgetPosition;
+- (void)persistProgress;
+- (void)drag:(UIPanGestureRecognizer *)gesture;
+- (void)dragWidgetsWithState:(UIGestureRecognizerState)phase translation:(CGFloat)translation;
+@end
+
+@implementation LGClockEditorState
+- (CGFloat)displayProgress {
+    CGFloat target = self.widgetPickerLayout ? 0.0 : self.progress;
+    if (!self.clockAnimating) return target;
+    CGFloat time = MIN(1.0, MAX(0.0, (CACurrentMediaTime() - self.clockAnimationStart) / 0.42));
+    if (time >= 1.0) self.clockAnimating = NO;
+    CGFloat remaining = 1.0 - time;
+    return target + (self.clockAnimationFrom - target) * remaining * remaining * remaining;
 }
-
-static UIFont *LGClockAttributedFont(UILabel *label) {
-    if (!label.attributedText.length) return nil;
-    UIFont *font = [label.attributedText attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL];
-    return font ?: [label.attributedText attribute:(__bridge NSString *)kCTFontAttributeName
-                                           atIndex:0 effectiveRange:NULL];
+- (void)shrinkClock {
+    self.clockAnimationFrom = [self displayProgress];
+    self.clockAnimationStart = CACurrentMediaTime();
+    self.clockAnimating = !UIAccessibilityIsReduceMotionEnabled() && self.clockAnimationFrom > 0.0;
+    self.progress = 0.0;
+    [self stageProgress];
+    LGClockScheduleLayout();
 }
-
-static NSString *LGClockFontSummary(UIFont *font) {
-    if (!font) return @"nil";
-    UIFontDescriptor *descriptor = font.fontDescriptor;
-    return [NSString stringWithFormat:@"name=%@ family=%@ size=%.2f traits=%lu variation=%@",
-            font.fontName, font.familyName, font.pointSize,
-            (unsigned long)descriptor.symbolicTraits,
-            descriptor.fontAttributes[(id)kCTFontVariationAttribute] ?: @{}];
-}
-
-static BOOL LGClockLabelUsesOurFont(UILabel *label) {
-    if (LGClockIsOurFont(label.font)) return YES;
-    return LGClockIsOurFont(LGClockAttributedFont(label));
-}
-
-static UIColor *LGClockPullTint(UITraitCollection *traits) {
-    const LGHostDefinition *host = &kLGHostRegistry[LGHostIdentifierClock];
-    BOOL dark = traits.userInterfaceStyle == UIUserInterfaceStyleDark;
-    NSString *fallback = [NSString stringWithUTF8String:dark ? host->darkTintHex : host->lightTintHex];
-    const char *hex = LG_prefString(dark ? @"Clock.DarkTintColor" : @"Clock.LightTintColor",
-                                    fallback).UTF8String;
-    unsigned int rgba = 0;
-    if (hex) sscanf(hex[0] == '#' ? hex + 1 : hex, "%x", &rgba);
-    return [UIColor colorWithRed:((rgba >> 24) & 0xff) / 255.0
-                           green:((rgba >> 16) & 0xff) / 255.0
-                            blue:((rgba >> 8) & 0xff) / 255.0
-                           alpha:(rgba & 0xff) / 255.0];
-}
-
-@implementation LGClockState
-
-- (instancetype)init {
-    self = [super init];
-    if (self) _sampleStart = CACurrentMediaTime();
-    return self;
-}
-
-- (void)scheduleApply:(NSString *)reason {
-    self.layoutCalls++;
-    if (self.scheduled) {
-        if ([reason isEqualToString:@"text"])
-            LGClockLog(@"text apply coalesced host=%@ source=%@",
-                       NSStringFromClass(self.host.class),
-                       self.sourceLabel.text ?: self.sourceLabel.attributedText.string);
-        return;
+- (void)layoutWidgetsWithDuration:(NSTimeInterval)duration {
+    if (self.widgetAnimating && self.widgetAnimationDuration != duration) {
+        self.widgetAnimationFrom = CGRectGetMinY(self.widgetsFrame);
+        self.widgetAnimationStart = CACurrentMediaTime();
     }
-    self.scheduled = YES;
-    __weak LGClockState *weakSelf = self;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        LGClockState *state = weakSelf;
-        if (!state) return;
-        state.scheduled = NO;
-        [state applyReason:reason];
-    });
+    self.widgetAnimationDuration = duration;
+    LGClockLayoutEditor(self.controller);
+    LGClockScheduleLayout();
 }
-
-- (void)updatePullBlur {
-    UIView *container = self.renderContainer;
-    UIWindow *window = container.window;
-    if (!window || !self.glassView || !self.pullBlurView || !self.sourceLabel) return;
-    CGRect frame = [container convertRect:container.bounds toView:window];
-    CGRect presentationFrame = LGClockPresentationFrameInWindow(container, window);
-    CGRect movementFrame = CGRectIsNull(presentationFrame) ? frame : presentationFrame;
-    BOOL active = fabs(CGRectGetMinX(movementFrame) - CGRectGetMinX(window.bounds)) > 0.5 ||
-                  fabs(CGRectGetMinY(movementFrame) - CGRectGetMinY(window.bounds)) > 0.5;
-    BOOL changed = !self.pullBlurKnown || active != self.pullBlurActive;
-    if (!changed) return;
-    self.pullBlurKnown = YES;
-    self.pullBlurActive = active;
-    self.pullBlurView.backgroundColor = active
-        ? LGClockPullTint(self.glassView.traitCollection) : UIColor.clearColor;
-    if (active) {
-        ((LGAdjustableBlurView *)self.pullBlurView).blurRadius =
-            MAX(0.0, LG_prefFloat(@"Clock.Blur",
-                kLGHostRegistry[LGHostIdentifierClock].blur));
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldReceiveTouch:(UITouch *)touch {
+    if (gesture == self.widgetTap && (self.controller.focusedComplicationElement == 2 ||
+        self.controller.isPresentingModalViewController)) return NO;
+    return CGRectContainsPoint(self.widgetsFrame, [touch locationInView:self.controller.view]);
+}
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gesture {
+    if (gesture == self.widgetTap) return !self.resizing && !self.draggingWidgets;
+    CGPoint velocity = [(UIPanGestureRecognizer *)gesture velocityInView:self.controller.view];
+    return !self.resizing && fabs(velocity.y) > fabs(velocity.x);
+}
+- (void)tapWidgets:(UITapGestureRecognizer *)gesture {
+    if (gesture.state == UIGestureRecognizerStateRecognized && self.modern)
+        notify_post(LGClockWidgetAddNotification);
+}
+- (void)dragWidgets:(UIPanGestureRecognizer *)gesture {
+    [self dragWidgetsWithState:gesture.state translation:[gesture translationInView:self.controller.view].y];
+}
+- (void)dragWidgetsWithState:(UIGestureRecognizerState)phase translation:(CGFloat)translation {
+    UIViewController *controller = self.controller;
+    if (!controller) return;
+    if (phase == UIGestureRecognizerStateBegan) {
+        self.draggingWidgets = YES;
+        self.widgetShrankClock = NO;
+        self.widgetStartTop = CGRectGetMinY(self.widgetsFrame);
+        self.scrollingEnabled = controller.scrollView.scrollEnabled;
+        controller.scrollView.scrollEnabled = NO;
     }
-    self.glassView.maskView = nil;
-    self.pullBlurView.maskView = nil;
-    UIView *renderer = active ? self.pullBlurView : self.glassView;
-    renderer.maskView = self.glyphMaskView;
-    self.glassView.hidden = active;
-    self.pullBlurView.hidden = !active;
-    [container bringSubviewToFront:active ? self.pullBlurView : self.glassView];
-}
-
-- (void)applyReason:(NSString *)reason {
-    UIView *host = self.host;
-    if (!host.window) return;
-    CFTimeInterval start = CACurrentMediaTime();
-    UILabel *label = LGClockFindSourceLabel(host);
-    if (label != self.sourceLabel) {
-        [self restore];
-        self.sourceLabel = label;
-        self.visibleSourceView = LGClockVisibleSourceViewForLabel(label);
-        self.originalVisibleSourceAlpha = self.visibleSourceView.alpha;
-        self.originalVisibleSourceLayerOpacity = self.visibleSourceView.layer.opacity;
-        self.originalVisibleSourceHidden = self.visibleSourceView.hidden;
-        UIFont *savedFont = objc_getAssociatedObject(label, kLGClockOriginalFontKey);
-        if (!savedFont && !LGClockIsOurFont(label.font)) {
-            savedFont = label.font;
-            objc_setAssociatedObject(label, kLGClockOriginalFontKey,
-                                     savedFont, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    self.widgetDragTop = self.widgetStartTop + translation;
+    if (phase == UIGestureRecognizerStateEnded || phase == UIGestureRecognizerStateCancelled) {
+        if (phase != UIGestureRecognizerStateCancelled && fabs(translation) >= 32.0)
+            self.widgetsAtTop = translation < 0.0;
+        if (self.widgetsAtTop && phase != UIGestureRecognizerStateCancelled) {
+            if (self.progress > 0.0) [self shrinkClock];
+            self.widgetShrankClock = YES;
         }
-        self.originalFont = savedFont ?: label.font;
-        self.originalLabelAlpha = label.alpha;
-        self.originalLabelHidden = label.hidden;
-        self.originalLabelFrame = label.frame;
-        LGClockLog(@"source host=%@ label=%@ frame=%@ bounds=%@ text=%@ directFont={%@} attributedFont={%@} savedFont={%@} savedAssociated=%d variablePref=%d",
-                   NSStringFromClass(host.class), NSStringFromClass(label.class),
-                   NSStringFromCGRect(label.frame), NSStringFromCGRect(label.bounds),
-                   label.text ?: label.attributedText.string,
-                   LGClockFontSummary(label.font), LGClockFontSummary(LGClockAttributedFont(label)),
-                   LGClockFontSummary(self.originalFont), savedFont != nil,
-                   LGClockVariableFontEnabled());
-    }
-    if (!label) {
-        LGClockLog(@"source missing host=%@ frame=%@ bounds=%@ subviews=%lu",
-                   NSStringFromClass(host.class), NSStringFromCGRect(host.frame),
-                   NSStringFromCGRect(host.bounds), (unsigned long)host.subviews.count);
-        LGClockLog(@"source candidates %@", LGClockLabelSummary(host));
-        return;
-    }
-
-    UIView *visibleSourceView = self.visibleSourceView ?: LGClockVisibleSourceViewForLabel(label);
-
-    BOOL enabled = LGClockEnabled();
-    BOOL variableFontEnabled = LGClockVariableFontEnabled();
-    UIView *renderContainer = LGClockFindRenderContainer(host);
-    CGRect sourceRect = variableFontEnabled
-        ? [host convertRect:host.bounds toView:renderContainer]
-        : [label convertRect:label.bounds toView:renderContainer];
-    UIView *nearestObstacle = nil;
-    CGRect nearestObstacleFrame = CGRectNull;
-    NSUInteger obstacleCandidates = 0;
-    CGFloat nearestTop = LGClockNearestObstacleTop(renderContainer, sourceRect,
-                                                   &nearestObstacle,
-                                                   &nearestObstacleFrame,
-                                                   &obstacleCandidates);
-    CFTimeInterval profileObstacleEnd = CACurrentMediaTime();
-    if (nearestTop != CGFLOAT_MAX) nearestTop = round(nearestTop);
-    NSString *signature = [NSString stringWithFormat:@"%d|%d|%@|%.2f|%.1f|%.1f|%.1f|%.1f|%.1f|%.1f|%.1f|%.1f|%.1f|%.1f",
-                           enabled, variableFontEnabled, label.text ?: label.attributedText.string,
-                           self.originalFont.pointSize,
-                           variableFontEnabled ? LGClockAxisValue(@"weight") : 0.0,
-                           variableFontEnabled ? LGClockAxisValue(@"width") : 0.0,
-                           variableFontEnabled ? LGClockAxisValue(@"height") : 0.0,
-                           variableFontEnabled ? LGClockAxisValue(@"softness") : 0.0,
-                           nearestTop, LGClockBezelWidth(),
-                           CGRectGetMinX(sourceRect), CGRectGetMinY(sourceRect),
-                           CGRectGetWidth(sourceRect), CGRectGetHeight(sourceRect)];
-    BOOL fontStateMatches = enabled ? (self.glassView != nil)
-                                    : !LGClockLabelUsesOurFont(label);
-    if ([signature isEqualToString:self.lastSignature] && fontStateMatches) {
-        self.skippedChanges++;
-        CFTimeInterval end = CACurrentMediaTime();
-        LGClockProfileSample(NO, profileObstacleEnd - start, 0.0, 0.0,
-                             end - profileObstacleEnd, end - start);
-        [self emitSummaryIfNeeded];
-        return;
-    }
-    self.lastSignature = signature;
-    self.applying = YES;
-    CFTimeInterval profilePrepareEnd = profileObstacleEnd;
-    CFTimeInterval profilePublishEnd = profileObstacleEnd;
-    CFTimeInterval profilePublishDuration = 0.0;
-    if (!enabled) {
-        if (self.originalFont) label.font = self.originalFont;
-        label.alpha = self.originalLabelAlpha;
-        label.hidden = self.originalLabelHidden;
-        visibleSourceView.hidden = self.originalVisibleSourceHidden;
-        visibleSourceView.alpha = self.originalVisibleSourceAlpha;
-        visibleSourceView.layer.opacity = self.originalVisibleSourceLayerOpacity;
-        self.glassView.maskView = nil;
-        [self.glassView removeFromSuperview];
-        [self.pullBlurView removeFromSuperview];
-        self.glassView = nil;
-        self.pullBlurView = nil;
-        self.glyphMaskView = nil;
-        self.glyphMaskLayer = nil;
+        if (phase == UIGestureRecognizerStateEnded) [self stageWidgetPosition];
+        if (self.widgetShrankClock || phase == UIGestureRecognizerStateEnded) [self persistProgress];
+        self.draggingWidgets = NO;
+        controller.scrollView.scrollEnabled = self.scrollingEnabled;
+        [self layoutWidgetsWithDuration:0.42];
     } else {
-        CGFloat sourceSize = self.originalFont.pointSize;
-        CGFloat pointSize = variableFontEnabled ? sourceSize * LGClockFontScale() : sourceSize;
-        LGClockFontStore *fontStore = variableFontEnabled ? [LGClockFontStore shared] : nil;
-        CGFloat requestedHeightAxis = variableFontEnabled ? LGClockAxisValue(@"height") : 0.0;
-        UIFont *font = variableFontEnabled
-            ? [fontStore fontAtPointSize:pointSize heightAxis:requestedHeightAxis]
-            : self.originalFont;
-        if (!font) {
-            LGClockLog(@"render font unavailable variable=%d original=%@ %.2f text=%@",
-                       variableFontEnabled, self.originalFont.fontName,
-                       self.originalFont.pointSize,
-                       label.text ?: label.attributedText.string);
-        }
-        if (font) {
-            NSString *text = label.text.length ? label.text : label.attributedText.string;
-            NSDictionary *measureAttributes = @{ (__bridge id)kCTFontAttributeName: font };
-            NSAttributedString *measureString = [[NSAttributedString alloc] initWithString:text ?: @""
-                                                                                attributes:measureAttributes];
-            CTLineRef measureLine = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)measureString);
-            CGRect requestedGlyphBounds = measureLine
-                ? CTLineGetBoundsWithOptions(measureLine, kCTLineBoundsUseGlyphPathBounds) : CGRectZero;
-            if (measureLine) CFRelease(measureLine);
-            CGFloat requestedContentHeight = ceil(CGRectGetHeight(requestedGlyphBounds) + 24.0);
-            CGFloat availableHeight = nearestTop == CGFLOAT_MAX
-                ? requestedContentHeight
-                : MAX(1.0, nearestTop - CGRectGetMinY(sourceRect) - 10.0);
-            CGFloat minimumHeightAxis = 0.0;
-            CGRect minimumGlyphBounds = requestedGlyphBounds;
-            CGFloat minimumContentHeight = requestedContentHeight;
-            CGFloat resolvedHeightAxis = 0.0;
-            if (variableFontEnabled) {
-                minimumHeightAxis = fontStore.minimumHeightAxis;
-                UIFont *minimumFont = [fontStore fontAtPointSize:pointSize
-                                                      heightAxis:minimumHeightAxis];
-                NSDictionary *minimumAttributes = minimumFont
-                    ? @{ (__bridge id)kCTFontAttributeName: minimumFont } : @{};
-                NSAttributedString *minimumString = [[NSAttributedString alloc]
-                    initWithString:text ?: @"" attributes:minimumAttributes];
-                CTLineRef minimumLine = minimumFont
-                    ? CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)minimumString)
-                    : NULL;
-                minimumGlyphBounds = minimumLine
-                    ? CTLineGetBoundsWithOptions(minimumLine, kCTLineBoundsUseGlyphPathBounds)
-                    : requestedGlyphBounds;
-                if (minimumLine) CFRelease(minimumLine);
-                minimumContentHeight = ceil(CGRectGetHeight(minimumGlyphBounds) + 24.0);
-                resolvedHeightAxis = requestedHeightAxis;
-                if (availableHeight < requestedContentHeight) {
-                    CGFloat heightRange = MAX(1.0, requestedContentHeight - minimumContentHeight);
-                    CGFloat ratio = MAX(0.0, MIN(1.0,
-                        (availableHeight - minimumContentHeight) / heightRange));
-                    resolvedHeightAxis = minimumHeightAxis +
-                        (requestedHeightAxis - minimumHeightAxis) * ratio;
-                    font = [fontStore fontAtPointSize:pointSize heightAxis:resolvedHeightAxis] ?: font;
-                }
-            }
-            if (LGDebugLoggingEnabled() &&
-                ![reason isEqualToString:@"motion"] &&
-                ![reason isEqualToString:@"obstacle"] &&
-                ![reason isEqualToString:@"prefs"]) {
-                NSString *fontDiagnostic = [NSString stringWithFormat:
-                    @"host=%@ label=%p text=%@ variable=%d source={%@} attributed={%@} original={%@} render={%@} renderIsCustom=%d sourceSize=%.2f scale=%.3f axes=%@ requested[w=%.1f wd=%.1f h=%.1f soft=%.1f] resolvedHeight=%.1f availableHeight=%.1f reason=%@",
-                    NSStringFromClass(host.class), label, text, variableFontEnabled,
-                    LGClockFontSummary(label.font), LGClockFontSummary(LGClockAttributedFont(label)),
-                    LGClockFontSummary(self.originalFont), LGClockFontSummary(font),
-                    LGClockIsOurFont(font), sourceSize, LGClockFontScale(), fontStore.axisIDs ?: @{},
-                    LGClockAxisValue(@"weight"), LGClockAxisValue(@"width"),
-                    requestedHeightAxis, LGClockAxisValue(@"softness"), resolvedHeightAxis,
-                    availableHeight, reason];
-                if (![fontDiagnostic isEqualToString:self.lastFontDiagnostic]) {
-                    self.lastFontDiagnostic = fontDiagnostic;
-                    LGClockLog(@"font decision %@", fontDiagnostic);
-                }
-            }
-            NSDictionary *attributes = @{ (__bridge id)kCTFontAttributeName: font };
-            NSAttributedString *string = [[NSAttributedString alloc] initWithString:text ?: @""
-                                                                          attributes:attributes];
-            CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)string);
-            CGRect glyphBounds = line
-                ? CTLineGetBoundsWithOptions(line, kCTLineBoundsUseGlyphPathBounds)
-                : CGRectZero;
-            CGFloat advance = line ? (CGFloat)CTLineGetTypographicBounds(line, NULL, NULL, NULL) : 0.0;
-            CGPathRef glyphPath = LGClockCreateGlyphPath(line);
-            if (line) CFRelease(line);
-            if (!glyphPath || CGRectIsEmpty(glyphBounds))
-                LGClockLog(@"glyph path unavailable text=%@ font=%@ %.2f bounds=%@ path=%p",
-                           text, font.fontName, font.pointSize,
-                           NSStringFromCGRect(glyphBounds), glyphPath);
-
-            CGFloat horizontalPadding = 20.0;
-            CGFloat verticalPadding = 12.0;
-            CGFloat canvasWidth = ceil(MAX(advance, CGRectGetWidth(glyphBounds)) + horizontalPadding * 2.0);
-            CGFloat contentHeight = ceil(CGRectGetHeight(glyphBounds) + verticalPadding * 2.0);
-            canvasWidth = MAX(canvasWidth, CGRectGetWidth(self.originalLabelFrame));
-            CGFloat requestedCanvasHeight = MAX(requestedContentHeight,
-                                                CGRectGetHeight(self.originalLabelFrame));
-            self.renderCanvasSize = CGSizeMake(MAX(self.renderCanvasSize.width, canvasWidth),
-                                               MAX(self.renderCanvasSize.height, requestedCanvasHeight));
-            canvasWidth = self.renderCanvasSize.width;
-            CGFloat renderHeight = self.renderCanvasSize.height;
-            BOOL minimumPhase = !variableFontEnabled || resolvedHeightAxis <= minimumHeightAxis + 0.5;
-            NSString *retractionPhase = minimumPhase ? @"translate" : @"axis";
-            CGFloat verticalOverflow = nearestTop == CGFLOAT_MAX || !minimumPhase
-                ? 0.0 : MAX(0.0, contentHeight - availableHeight);
-            CGFloat surfaceTop = CGRectGetMinY(sourceRect) - verticalOverflow
-                               + kLGClockVerticalOffset;
-            CGFloat glyphOriginY = 0.0;
-            CGFloat surfaceHeight = renderHeight;
-            if (!variableFontEnabled) {
-                CGFloat lineHeight = font.ascender - font.descender;
-                CGFloat baseline = (CGRectGetHeight(sourceRect) - lineHeight) * 0.5
-                                 + font.ascender;
-                surfaceTop = CGRectGetMinY(sourceRect) - verticalPadding;
-                surfaceHeight = CGRectGetHeight(sourceRect) + verticalPadding * 2.0;
-                glyphOriginY = baseline - CGRectGetMaxY(glyphBounds);
-            }
-            CGRect canvasFrame = CGRectMake(CGRectGetMidX(sourceRect) - canvasWidth * 0.5,
-                                            surfaceTop, canvasWidth, surfaceHeight);
-            CGRect labelFrame = renderContainer.bounds;
-            LGLiveBackdropView *glass = self.glassView;
-            if (!glass) {
-                glass = [[LGLiveBackdropView alloc] initWithFrame:labelFrame
-                                                       groupName:nil
-                                                      filterType:LGFilterTypeForHostPrefix(@"Clock")];
-                glass.userInteractionEnabled = NO;
-                glass.backgroundColor = UIColor.clearColor;
-                self.glassView = glass;
-            }
-            UIView *pullBlur = self.pullBlurView;
-            if (!pullBlur) {
-                pullBlur = [[LGAdjustableBlurView alloc]
-                    initWithFrame:labelFrame
-                       blurRadius:MAX(0.0, LG_prefFloat(@"Clock.Blur",
-                           kLGHostRegistry[LGHostIdentifierClock].blur))];
-                pullBlur.userInteractionEnabled = NO;
-                pullBlur.hidden = YES;
-                self.pullBlurView = pullBlur;
-            }
-            if (glass.superview != renderContainer) {
-                [glass removeFromSuperview];
-                [renderContainer addSubview:glass];
-            }
-            if (pullBlur.superview != renderContainer) {
-                [pullBlur removeFromSuperview];
-                [renderContainer addSubview:pullBlur];
-            }
-            self.renderContainer = renderContainer;
-            [CATransaction begin];
-            [CATransaction setDisableActions:YES];
-            [glass.layer removeAllAnimations];
-            glass.layer.bounds = (CGRect){ CGPointZero, labelFrame.size };
-            glass.layer.position = CGPointMake(CGRectGetMidX(labelFrame), CGRectGetMidY(labelFrame));
-            pullBlur.frame = labelFrame;
-            glass.clipsToBounds = NO;
-            glass.layer.masksToBounds = NO;
-            UIView *maskView = self.glyphMaskView;
-            CAShapeLayer *maskLayer = self.glyphMaskLayer;
-            if (!maskView) {
-                maskView = [[UIView alloc] initWithFrame:glass.bounds];
-                maskView.backgroundColor = UIColor.clearColor;
-                maskLayer = [CAShapeLayer layer];
-                maskLayer.fillColor = UIColor.whiteColor.CGColor;
-                maskLayer.actions = @{ @"path": NSNull.null, @"bounds": NSNull.null,
-                                       @"position": NSNull.null };
-                [maskView.layer addSublayer:maskLayer];
-                self.glyphMaskView = maskView;
-                self.glyphMaskLayer = maskLayer;
-            }
-            maskView.layer.bounds = glass.bounds;
-            maskView.layer.position = CGPointMake(CGRectGetMidX(glass.bounds),
-                                                  CGRectGetMidY(glass.bounds));
-            maskLayer.frame = maskView.bounds;
-            if (glyphPath) {
-                CGFloat left = floor((canvasWidth - CGRectGetWidth(glyphBounds)) * 0.5);
-                CGAffineTransform transform = CGAffineTransformMake(
-                    1.0, 0.0, 0.0, -1.0,
-                    left - CGRectGetMinX(glyphBounds) + CGRectGetMinX(canvasFrame),
-                    glyphOriginY + verticalPadding + CGRectGetMaxY(glyphBounds) +
-                        CGRectGetMinY(canvasFrame));
-                CGPathRef normalizedPath = CGPathCreateCopyByTransformingPath(glyphPath, &transform);
-                maskLayer.path = normalizedPath;
-                profilePrepareEnd = CACurrentMediaTime();
-                CFTimeInterval profilePublishStart = profilePrepareEnd;
-                BOOL published = LGClockPublishPath(normalizedPath, glass.bounds.size, 1.0);
-                profilePublishEnd = CACurrentMediaTime();
-                profilePublishDuration = profilePublishEnd - profilePublishStart;
-                if (!published)
-                    LGClockLog(@"mask publish failed reason=%@ text=%@ glass=%@ path=%@",
-                               reason, text, NSStringFromCGRect(glass.bounds),
-                               NSStringFromCGRect(CGPathGetBoundingBox(normalizedPath)));
-                [glass lgInvalidateFilterContents];
-                CGPathRelease(normalizedPath);
-                CGPathRelease(glyphPath);
-            }
-            glass.maskView = maskView;
-            [CATransaction commit];
-            if (![reason isEqualToString:@"motion"])
-                [[LGClockMotionTracker shared] trackMotion];
-            BOOL filterReady = glass.lgFilterAttached;
-            label.alpha = filterReady ? 0.0 : self.originalLabelAlpha;
-            label.hidden = self.originalLabelHidden;
-            if (visibleSourceView && visibleSourceView != label) {
-                visibleSourceView.hidden = filterReady ? YES : self.originalVisibleSourceHidden;
-                visibleSourceView.alpha = filterReady ? 0.0 : self.originalVisibleSourceAlpha;
-                visibleSourceView.layer.opacity = filterReady ? 0.0 : self.originalVisibleSourceLayerOpacity;
-            }
-            self.pullBlurKnown = NO;
-            [self updatePullBlur];
-            [renderContainer bringSubviewToFront:glass];
-            LGClockRefreshPosterFloatingViews();
-            if (LGDebugLoggingEnabled()) {
-            CGRect glassWindowFrame = glass.window
-                ? [glass convertRect:glass.bounds toView:glass.window] : CGRectNull;
-            BOOL obstacleChanged = nearestObstacle != self.lastNearestObstacle;
-            BOOL phaseChanged = ![retractionPhase isEqualToString:self.lastRetractionPhase];
-            if (obstacleChanged || phaseChanged) {
-                CALayer *obstaclePresentation = nearestObstacle.layer.presentationLayer;
-                CGRect obstacleWindowFrame = nearestObstacle.window
-                    ? [nearestObstacle convertRect:nearestObstacle.bounds
-                                            toView:nearestObstacle.window] : CGRectNull;
-                LGClockLog(@"retraction event reason=%@ phase=%@ phaseChanged=%d candidates=%lu obstacleChanged=%d nearestJump=%.1f obstacle=%@ model=%@ present=%@ container=%@ window=%@ source=%@",
-                           reason, retractionPhase, phaseChanged,
-                           (unsigned long)obstacleCandidates, obstacleChanged,
-                           self.lastNearestTop == 0.0 || nearestTop == CGFLOAT_MAX
-                               ? 0.0 : nearestTop - self.lastNearestTop,
-                           nearestObstacle ? NSStringFromClass(nearestObstacle.class) : @"none",
-                           NSStringFromCGRect(nearestObstacleFrame),
-                           NSStringFromCGRect(obstaclePresentation ? obstaclePresentation.frame : CGRectNull),
-                           NSStringFromCGRect(nearestObstacle.superview
-                               ? [nearestObstacle convertRect:nearestObstacle.bounds
-                                                       toView:nearestObstacle.superview] : CGRectNull),
-                           NSStringFromCGRect(obstacleWindowFrame),
-                           NSStringFromCGRect(sourceRect));
-            }
-            self.lastNearestObstacle = nearestObstacle;
-            self.lastNearestTop = nearestTop == CGFLOAT_MAX ? 0.0 : nearestTop;
-            self.lastRetractionPhase = retractionPhase;
-            if (!CGRectIsNull(glassWindowFrame) &&
-                fabs(CGRectGetMinY(glassWindowFrame) - CGRectGetMinY(glass.frame)) > 12.0) {
-                NSMutableArray<NSString *> *chain = [NSMutableArray array];
-                for (UIView *ancestor = glass; ancestor; ancestor = ancestor.superview) {
-                    CGRect windowFrame = ancestor.window
-                        ? [ancestor convertRect:ancestor.bounds toView:ancestor.window] : CGRectNull;
-                    CALayer *presentation = ancestor.layer.presentationLayer;
-                    [chain addObject:[NSString stringWithFormat:@"%@ model=%@ present=%@ window=%@ transform=%@",
-                                      NSStringFromClass(ancestor.class),
-                                      NSStringFromCGRect(ancestor.frame),
-                                      NSStringFromCGRect(presentation ? presentation.frame : CGRectNull),
-                                      NSStringFromCGRect(windowFrame),
-                                      NSStringFromCGAffineTransform(ancestor.transform)]];
-                }
-                LGClockLog(@"ancestor mismatch %@", [chain componentsJoinedByString:@" <- "]);
-            }
-            }
+        [self layoutWidgetsWithDuration:0.26];
+    }
+    LGClockScheduleLayout();
+}
+- (void)persistProgress {
+    id target = self.targetConfiguration;
+    if (![target respondsToSelector:@selector(storeUserInfo:error:)]) return;
+    NSError *error = nil;
+    NSDictionary *info = [target loadUserInfoWithError:&error];
+    if (error && !([error.domain isEqualToString:NSCocoaErrorDomain] &&
+        (error.code == NSFileReadNoSuchFileError || error.code == NSFileNoSuchFileError))) {
+        LGLog(@"[ClockPoster] cannot read target user info: %@", error);
+        return;
+    }
+    if (info && ![info isKindOfClass:NSDictionary.class]) return;
+    BOOL saved = [target storeUserInfo:info error:&error];
+    LGLog(@"[ClockPoster] staged target progress=%.4f success=%d error=%@", self.progress, saved, error);
+}
+- (void)stageProgress {
+    if (self.progress > 0.0) {
+        self.clockAnimating = NO;
+        if (self.widgetsAtTop) {
+            self.widgetsAtTop = NO;
+            [self layoutWidgetsWithDuration:0.42];
         }
     }
-    self.applying = NO;
-    self.appliedChanges++;
-    CFTimeInterval elapsed = CACurrentMediaTime() - start;
-    self.totalApplyTime += elapsed;
-    self.peakApplyTime = MAX(self.peakApplyTime, elapsed);
-    if (profilePrepareEnd == profileObstacleEnd) profilePrepareEnd = start + elapsed;
-    CFTimeInterval finishStart = profilePublishDuration > 0.0
-        ? profilePublishEnd : profilePrepareEnd;
-    (void)finishStart;
-    LGClockProfileSample(YES, profileObstacleEnd - start,
-                         profilePrepareEnd - profileObstacleEnd,
-                         profilePublishDuration,
-                         MAX(0.0, start + elapsed - finishStart), elapsed);
-    [self emitSummaryIfNeeded];
+    if (!self.targetConfiguration) return;
+    objc_setAssociatedObject(self.targetConfiguration, kLGClockPendingProgressKey,
+        @(self.progress), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSDictionary *style = @{@"modern": @(self.modern), @"weight": @(self.weight), @"softness": @(self.softness)};
+    NSCAssert(LGClockValidatedStyle(style), @"Clock editor style must stay within the font axes");
+    objc_setAssociatedObject(self.targetConfiguration, kLGClockPendingStyleKey,
+        style, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    [self stageWidgetPosition];
 }
-
-- (void)emitSummaryIfNeeded {
-    CFTimeInterval now = CACurrentMediaTime();
-    if (now - self.sampleStart < 2.0) return;
-    LGClockLog(@"perf host=%@ layouts=%lu applies=%lu skips=%lu total_ms=%.3f peak_ms=%.3f",
-               NSStringFromClass(self.host.class), (unsigned long)self.layoutCalls,
-               (unsigned long)self.appliedChanges, (unsigned long)self.skippedChanges,
-               self.totalApplyTime * 1000.0, self.peakApplyTime * 1000.0);
-    self.layoutCalls = 0;
-    self.appliedChanges = 0;
-    self.skippedChanges = 0;
-    self.totalApplyTime = 0;
-    self.peakApplyTime = 0;
-    self.sampleStart = now;
+- (void)stageWidgetPosition {
+    if (!self.targetConfiguration) return;
+    objc_setAssociatedObject(self.targetConfiguration, kLGClockPendingWidgetPositionKey,
+        @(self.widgetsAtTop), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    id editor = LGClockObjectIvar(self.controller, "_editor");
+    if ([editor respondsToSelector:@selector(setHasUpdatedLookProperties:)])
+        [editor setHasUpdatedLookProperties:YES];
 }
-
-- (void)restore {
-    if (LGDebugLoggingEnabled())
-        LGClockLog(@"restore begin state=%p host=%p source=%p enabled=%d applying=%d scheduled=%d text=%@ direct={%@} attributed={%@} stateCached={%@} associatedCached={%@} glass=%p alpha=%.2f hidden=%d",
-                   self, self.host, self.sourceLabel, LGClockEnabled(), self.applying,
-                   self.scheduled, self.sourceLabel.text ?: self.sourceLabel.attributedText.string,
-                   LGClockFontSummary(self.sourceLabel.font), LGClockFontSummary(LGClockAttributedFont(self.sourceLabel)),
-                   LGClockFontSummary(self.originalFont),
-                   LGClockFontSummary(objc_getAssociatedObject(self.sourceLabel, kLGClockOriginalFontKey)),
-                   self.glassView, self.sourceLabel.alpha, self.sourceLabel.hidden);
-    if (self.sourceLabel && !self.applying) {
-        self.applying = YES;
-        if (self.originalFont) self.sourceLabel.font = self.originalFont;
-        self.sourceLabel.alpha = self.originalLabelAlpha;
-        self.sourceLabel.hidden = self.originalLabelHidden;
-        self.applying = NO;
+- (void)drag:(UIPanGestureRecognizer *)gesture {
+    UIViewController *controller = self.controller;
+    if (!controller) return;
+    if (gesture.state == UIGestureRecognizerStateBegan) {
+        self.resizing = YES;
+        self.progress = [self displayProgress];
+        self.clockAnimating = NO;
+        self.startProgress = self.progress;
+        self.scrollingEnabled = controller.scrollView.scrollEnabled;
+        controller.scrollView.scrollEnabled = NO;
     }
-    if (LGDebugLoggingEnabled() && self.sourceLabel)
-        LGClockLog(@"restore applied state=%p source=%p direct={%@} attributed={%@} alpha=%.2f hidden=%d",
-                   self, self.sourceLabel, LGClockFontSummary(self.sourceLabel.font),
-                   LGClockFontSummary(LGClockAttributedFont(self.sourceLabel)),
-                   self.sourceLabel.alpha, self.sourceLabel.hidden);
-    if (self.visibleSourceView) {
-        self.visibleSourceView.hidden = self.originalVisibleSourceHidden;
-        self.visibleSourceView.alpha = self.originalVisibleSourceAlpha;
-        self.visibleSourceView.layer.opacity = self.originalVisibleSourceLayerOpacity;
+    CGFloat translation = [gesture translationInView:controller.view].y;
+    self.progress = MIN(1.0, MAX(0.0, self.startProgress + translation /
+        MAX(1.0, self.maximumHeight - self.minimumHeight)));
+    [self stageProgress];
+    if (gesture.state == UIGestureRecognizerStateEnded || gesture.state == UIGestureRecognizerStateCancelled) {
+        self.resizing = NO;
+        controller.scrollView.scrollEnabled = self.scrollingEnabled;
+        [self persistProgress];
     }
-    self.glassView.maskView = nil;
-    [self.glassView removeFromSuperview];
-    [self.pullBlurView removeFromSuperview];
-    self.glassView = nil;
-    self.pullBlurView = nil;
-    self.glyphMaskView = nil;
-    self.glyphMaskLayer = nil;
-    self.renderContainer = nil;
-    self.sourceLabel = nil;
-    self.visibleSourceView = nil;
-    self.originalFont = nil;
-    self.renderCanvasSize = CGSizeZero;
-    self.lastSignature = nil;
-    self.lastFontDiagnostic = nil;
+    LGClockLayoutEditor(controller);
+    LGClockScheduleLayout();
 }
-
 @end
 
-static LGClockState *LGClockStateForHost(UIView *host, BOOL create) {
-    if (!LGClockIsHost(host)) return nil;
-    LGClockState *state = objc_getAssociatedObject(host, kLGClockStateKey);
-    if (!state && create) {
-        state = [LGClockState new];
-        state.host = host;
-        [LGClockStates() addObject:state];
-        objc_setAssociatedObject(host, kLGClockStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        LGClockLog(@"host attached class=%@ frame=%@ bounds=%@ window=%@",
-                   NSStringFromClass(host.class), NSStringFromCGRect(host.frame),
-                   NSStringFromCGRect(host.bounds), NSStringFromClass(host.window.class));
+static UIViewController *LGClockEditorController(UIView *view) {
+    if (!gLGClockPosterProcess) return nil;
+    UIViewController *root = view.window.rootViewController;
+    Class editor = NSClassFromString(@"PREditorCombinedRootViewController");
+    return editor && [root isKindOfClass:editor] && root.usesEditingLayout ? root : nil;
+}
+
+static LGClockEditorState *LGClockEditorStateForController(UIViewController *controller) {
+    LGClockEditorState *state = objc_getAssociatedObject(controller, kLGClockEditorStateKey);
+    if (!state) {
+        state = [LGClockEditorState new];
+        state.controller = controller;
+        objc_setAssociatedObject(controller, kLGClockEditorStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (!state.targetConfiguration) {
+        id editor = LGClockObjectIvar(controller, "_editor");
+        id environment = [editor respondsToSelector:@selector(environment)] ? [editor environment] : nil;
+        id source = [environment respondsToSelector:@selector(sourceContents)] ? [environment sourceContents] : nil;
+        NSDictionary *info = LGClockConfigurationUserInfo(source);
+        id target = [environment respondsToSelector:@selector(targetConfiguration)] ? [environment targetConfiguration] : nil;
+        NSNumber *progress = LGClockValidatedProgress(objc_getAssociatedObject(target, kLGClockPendingProgressKey)) ?:
+            LGClockValidatedProgress(info[LGClockPosterProgressKey]);
+        state.progress = progress.doubleValue;
+        NSNumber *position = LGClockValidatedWidgetPosition(objc_getAssociatedObject(target, kLGClockPendingWidgetPositionKey)) ?:
+            LGClockValidatedWidgetPosition(info[LGClockPosterWidgetPositionKey]);
+        state.widgetsAtTop = position.boolValue;
+        NSDictionary *style = LGClockValidatedStyle(objc_getAssociatedObject(target, kLGClockPendingStyleKey)) ?:
+            LGClockValidatedStyle(info[LGClockPosterStyleKey]);
+        state.modern = style ? [style[@"modern"] boolValue] : YES;
+        state.weight = style ? [style[@"weight"] doubleValue] : 750;
+        state.softness = style ? [style[@"softness"] doubleValue] : 60;
+        state.targetConfiguration = target;
+        if (target) {
+            objc_setAssociatedObject(target, kLGClockSourceUserInfoKey, info, OBJC_ASSOCIATION_COPY_NONATOMIC);
+            objc_setAssociatedObject(target, kLGClockPendingProgressKey, progress, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(target, kLGClockPendingStyleKey, style, OBJC_ASSOCIATION_COPY_NONATOMIC);
+            objc_setAssociatedObject(target, kLGClockPendingWidgetPositionKey, position, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
     }
     return state;
 }
 
-static void LGClockSourceFontDidChange(UILabel *label, UIFont *candidate, NSString *reason) {
-    UIView *host = label.superview;
-    while (host && !LGClockIsHost(host)) host = host.superview;
-    if (!host) return;
-
-    UIFont *attributedFont = LGClockAttributedFont(label);
-    UIFont *font = candidate ?: attributedFont ?: label.font;
-    if (!LGClockEnabled()) {
-        if (LGDebugLoggingEnabled())
-            LGClockLog(@"font event passive-disabled reason=%@ label=%p host=%p text=%@ candidate={%@} direct={%@} attributed={%@} alpha=%.2f hidden=%d stack=%@",
-                       reason, label, host, label.text ?: label.attributedText.string,
-                       LGClockFontSummary(candidate), LGClockFontSummary(label.font),
-                       LGClockFontSummary(attributedFont), label.alpha, label.hidden,
-                       NSThread.callStackSymbols);
-        return;
-    }
-
-    LGClockState *state = LGClockStateForHost(host, YES);
-    UIFont *associatedFont = objc_getAssociatedObject(label, kLGClockOriginalFontKey);
-    if (LGDebugLoggingEnabled())
-        LGClockLog(@"font event reason=%@ label=%p host=%p window=%@ enabled=%d variable=%d applying=%d sourceMatch=%d text=%@ candidate={%@} direct={%@} attributed={%@} stateCached={%@} associatedCached={%@} glass=%p alpha=%.2f hidden=%d stack=%@",
-                   reason, label, host, NSStringFromClass(host.window.class),
-                   LGClockEnabled(), LGClockVariableFontEnabled(), state.applying,
-                   state.sourceLabel == label, label.text ?: label.attributedText.string,
-                   LGClockFontSummary(candidate), LGClockFontSummary(label.font),
-                   LGClockFontSummary(attributedFont), LGClockFontSummary(state.originalFont),
-                   LGClockFontSummary(associatedFont), state.glassView,
-                   label.alpha, label.hidden, NSThread.callStackSymbols);
-    if (state.applying || !font || LGClockIsOurFont(font)) {
-        if (LGDebugLoggingEnabled())
-            LGClockLog(@"font capture rejected reason=%@ applying=%d missing=%d custom=%d selected={%@}",
-                       reason, state.applying, font == nil, LGClockIsOurFont(font),
-                       LGClockFontSummary(font));
-        return;
-    }
-
-    UIFont *previous = state.originalFont;
-    state.originalFont = font;
-    objc_setAssociatedObject(label, kLGClockOriginalFontKey,
-                             font, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    LGClockLog(@"font capture accepted reason=%@ enabled=%d label=%p previous={%@} selected={%@} direct={%@} attributed={%@}",
-               reason, LGClockEnabled(), label,
-               LGClockFontSummary(previous), LGClockFontSummary(font),
-               LGClockFontSummary(label.font), LGClockFontSummary(attributedFont));
+static NSHashTable<UIView *> *LGClockTimeViews(void) {
+    static NSHashTable *views;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ views = NSHashTable.weakObjectsHashTable; });
+    return views;
 }
 
-static void LGClockSourceTextDidChange(UILabel *label) {
-    UIView *host = label.superview;
-    while (host && !LGClockIsHost(host)) host = host.superview;
-    if (!host) {
-        if (LGDebugLoggingEnabled() && LGClockLooksLikeTime(label.text ?: label.attributedText.string))
-            LGClockLog(@"time update has no host label=%@ text=%@ font=%@ %.2f window=%@",
-                       NSStringFromClass(label.class), label.text ?: label.attributedText.string,
-                       label.font.fontName, label.font.pointSize,
-                       NSStringFromClass(label.window.class));
-        return;
-    }
-    if (!LGClockEnabled()) {
-        if (LGDebugLoggingEnabled())
-            LGClockLog(@"time event passive-disabled label=%p text=%@ direct={%@} attributed={%@} host=%p window=%@ alpha=%.2f hidden=%d",
-                       label, label.text ?: label.attributedText.string,
-                       LGClockFontSummary(label.font), LGClockFontSummary(LGClockAttributedFont(label)),
-                       host, NSStringFromClass(host.window.class), label.alpha, label.hidden);
-        return;
-    }
-
-    LGClockState *state = LGClockStateForHost(host, YES);
-    if (state.applying) {
-        [state scheduleApply:@"text-after-apply"];
-        return;
-    }
-    LGClockSourceFontDidChange(label, nil, @"text");
-    LGClockLog(@"time update label=%@ text=%@ font=%@ %.2f host=%@ stateSource=%@",
-               NSStringFromClass(label.class), label.text ?: label.attributedText.string,
-               label.font.fontName, label.font.pointSize, NSStringFromClass(host.class),
-               state.sourceLabel.text ?: state.sourceLabel.attributedText.string);
-    [state scheduleApply:@"text"];
-}
-
-static void LGClockHostDidMove(UIView *host) {
-    LGClockState *state = LGClockStateForHost(host, LGClockEnabled() && host.window != nil);
-    if (!LGClockEnabled()) {
-        if (LGDebugLoggingEnabled())
-            LGClockLog(@"host move passive-disabled host=%p window=%@ existingState=%p labels=%@",
-                       host, NSStringFromClass(host.window.class), state, LGClockLabelSummary(host));
-        [state restore];
-        objc_setAssociatedObject(host, kLGClockStateKey, nil, OBJC_ASSOCIATION_ASSIGN);
-        return;
-    }
-    if (!host.window) {
-        [state restore];
-        objc_setAssociatedObject(host, kLGClockStateKey, nil, OBJC_ASSOCIATION_ASSIGN);
-        return;
-    }
-    [state scheduleApply:@"window"];
-}
-
-static void LGClockHostDidLayout(UIView *host) {
-    if (!LGClockEnabled()) return;
-    LGClockState *state = LGClockStateForHost(host, YES);
-    if (!state.glassView) [state scheduleApply:@"layout"];
-    [[LGClockMotionTracker shared] trackMotion];
-}
-
-static void LGClockRefreshWindows(void) {
-    for (UIWindow *window in UIApplication.sharedApplication.windows) {
-        NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:window];
-        while (stack.count) {
-            UIView *view = stack.lastObject;
-            [stack removeLastObject];
-            if (LGClockIsDateLabel(view)) LGClockApplyDateText((UILabel *)view);
-            if (LGClockIsHost(view)) {
-                LGClockState *state = LGClockStateForHost(view, LGClockEnabled());
-                if (LGClockEnabled()) [state scheduleApply:@"prefs"];
-                else [state restore];
-            }
-            [stack addObjectsFromArray:view.subviews];
-        }
-    }
-}
-
-static void LGClockReconcilePreferenceReload(void) {
-    NSArray<LGClockState *> *states = LGClockStates().allObjects;
-    BOOL enabled = LGClockEnabled();
-    LGClockLog(@"prefs reconcile enabled=%d states=%lu", enabled,
-               (unsigned long)states.count);
-    if (enabled) {
-        LGClockRefreshWindows();
-        return;
-    }
-    for (LGClockState *state in states) {
-        UIView *host = state.host;
-        LGClockLog(@"prefs disable restoring state=%p host=%p source=%p hostWindow=%@ sourceText=%@ sourceDirect={%@} sourceAttributed={%@} cached={%@} associated={%@} glass=%p",
-                   state, host, state.sourceLabel, NSStringFromClass(host.window.class),
-                   state.sourceLabel.text ?: state.sourceLabel.attributedText.string,
-                   LGClockFontSummary(state.sourceLabel.font),
-                   LGClockFontSummary(LGClockAttributedFont(state.sourceLabel)),
-                   LGClockFontSummary(state.originalFont),
-                   LGClockFontSummary(objc_getAssociatedObject(state.sourceLabel, kLGClockOriginalFontKey)),
-                   state.glassView);
-        [state restore];
-        if (LGClockIsLegacyHost(host)) LGClockPositionLegacyDateSubtitle(host);
-    }
-    LGClockRefreshPosterFloatingViews();
-}
-
-static void LGClockObstacleDidChange(UIView *view) {
-    if (view) [LGClockObstacleViews() addObject:view];
-    [[LGClockMotionTracker shared] trackMotion];
-}
-
-void LGScheduleClockRecoveryRefreshForPresentationChange(void) {
-    [[LGClockMotionTracker shared] trackMotion];
-}
-
-@interface MRUArtworkView : UIView
-@end
-
-static UIImageView *LGArtworkImageView(UIView *artworkView) {
-    Ivar ivar = class_getInstanceVariable([artworkView class], "_artworkImageView");
-    if (ivar) {
-        id value = object_getIvar(artworkView, ivar);
-        if ([value isKindOfClass:UIImageView.class]) return value;
-    }
-    for (UIView *sub in artworkView.subviews.reverseObjectEnumerator) {
-        if (![sub isKindOfClass:UIImageView.class] || sub.hidden) continue;
-        if (sub.contentMode == UIViewContentModeScaleAspectFit &&
-            sub.layer.cornerRadius > 0.5 && sub.clipsToBounds) {
-            return (UIImageView *)sub;
-        }
+static UIView *LGClockFindView(UIView *root, Class target, NSUInteger *remaining) {
+    if (!root || !target || !*remaining) return nil;
+    --*remaining;
+    if ([root isKindOfClass:target]) return root;
+    for (UIView *child in root.subviews) {
+        UIView *match = LGClockFindView(child, target, remaining);
+        if (match) return match;
     }
     return nil;
 }
 
-static BOOL LGIsCoverSheetArtworkView(UIView *artworkView) {
-    return hasAncestorOfClassName(artworkView,
-                                  @"MediaRemoteUI.CoverSheetBackgroundView") ||
-           hasAncestorOfClassName(artworkView, @"CoverSheetBackgroundView");
+static void LGClockRegisterEditorTimes(UIView *view, NSUInteger *remaining) {
+    if (!view || !*remaining) return;
+    --*remaining;
+    if ([NSStringFromClass(view.class) isEqualToString:@"CSProminentTimeView"])
+        [LGClockTimeViews() addObject:view];
+    for (UIView *child in view.subviews) LGClockRegisterEditorTimes(child, remaining);
 }
 
-static void LGPublishArtworkRect(UIView *artworkView) {
-    if (!LGIsCoverSheetArtworkView(artworkView)) return;
-
-    UIWindow *window = artworkView.window;
-    UIImageView *image = LGArtworkImageView(artworkView);
-    BOOL visible = window && image && !image.hidden && image.alpha > 0.01 &&
-                   !artworkView.hidden && artworkView.alpha > 0.01 &&
-                   image.image != nil && lgHostEnabled(@"Clock");
-    if (!visible) {
-        LGLensRectWrite(LGLensRectSlotNowPlayingArtwork, NO, 0.f, 0.f, 0.f, 0.f);
+static void LGClockLayoutEditor(UIViewController *controller) {
+    LGClockEditorState *state = LGClockEditorStateForController(controller);
+    if (state.applying) return;
+    state.applying = YES;
+    UIView *timeBox = controller.timeReticleView;
+    UIView *widgetsBox = controller.graphicComplicationsReticleView;
+    if (!lgHostEnabled(@"Clock") || !controller.usesEditingLayout || !state.modern) {
+        LGClockPublishWidgetFrame(CGRectZero, 0.0, NO);
+        state.clockAnimating = NO;
+        state.widgetPickerLayout = NO;
+        state.widgetAnimating = NO;
+        state.widgetsFrame = CGRectZero;
+        if (state.remoteWidgetDragging) controller.scrollView.scrollEnabled = state.scrollingEnabled;
+        state.remoteWidgetDragging = NO;
+        state.draggingWidgets = NO;
+        state.resizing = NO;
+        if (state.installed) {
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            objc_setAssociatedObject(timeBox, kLGClockEditorFrameKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(timeBox, kLGClockEditorHandleKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(controller.inlineComplicationReticleView, kLGClockEditorFrameKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(widgetsBox, kLGClockEditorFrameKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(state.reticleMaterial, kLGClockEditorMaterialHeightKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(state.reticleMaterial, kLGClockEditorFrameKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            timeBox.frame = state.originalTimeFrame;
+            controller.inlineComplicationReticleView.frame = state.originalInlineFrame;
+            objc_setAssociatedObject(state.cropHint, kLGClockCropHintCenterYKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            state.cropHint.frame = state.originalCropHintFrame;
+            [widgetsBox.layer removeAnimationForKey:@"lgWidgetPickerMove"];
+            [controller.graphicComplicationsEmptyView.layer removeAnimationForKey:@"lgWidgetPickerMove"];
+            widgetsBox.frame = state.originalWidgetsFrame;
+            state.reticleMaterial.frame = state.originalMaterialFrame;
+            timeBox.superview.frame = state.reticleMaterial.bounds;
+            controller.timeGestureView.frame = state.originalGestureFrame;
+            UIView *empty = controller.graphicComplicationsEmptyView;
+            objc_setAssociatedObject(empty, kLGClockEditorFrameKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [state.originalEmptySuperview addSubview:empty];
+            [state.handle removeFromSuperview];
+            [controller.view removeGestureRecognizer:state.widgetPan];
+            [controller.view removeGestureRecognizer:state.widgetTap];
+            state.installed = NO;
+            [CATransaction commit];
+        }
+        UIView *empty = controller.graphicComplicationsEmptyView;
+        if (lgHostEnabled(@"Clock") && controller.usesEditingLayout &&
+            state.originalEmptySuperview && empty.superview && widgetsBox.superview) {
+            CGRect widgetFrame = [widgetsBox convertRect:widgetsBox.bounds toView:empty.superview];
+            CGRect emptyFrame = (CGRect){CGPointMake(CGRectGetMidX(widgetFrame) - CGRectGetWidth(empty.bounds) * 0.5,
+                CGRectGetMidY(widgetFrame) - CGRectGetHeight(empty.bounds) * 0.5), empty.bounds.size};
+            objc_setAssociatedObject(empty, kLGClockEditorFrameKey, [NSValue valueWithCGRect:emptyFrame], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [UIView performWithoutAnimation:^{ empty.frame = emptyFrame; }];
+        } else objc_setAssociatedObject(empty, kLGClockEditorFrameKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        state.applying = NO;
         return;
     }
-
-    CGRect rect = [image convertRect:image.bounds toView:window];
-    CGSize screen = window.bounds.size;
-    if (screen.width < 1.0 || screen.height < 1.0) return;
-    LGLensRectWrite(LGLensRectSlotNowPlayingArtwork, YES,
-                    CGRectGetMinX(rect) / screen.width,
-                    CGRectGetMinY(rect) / screen.height,
-                    CGRectGetWidth(rect) / screen.width,
-                    CGRectGetHeight(rect) / screen.height);
+    if (!timeBox || !widgetsBox || !controller.inlineComplicationReticleView) {
+        state.applying = NO;
+        return;
+    }
+    if (!state.installed) {
+        UIView *material = timeBox.superview.superview;
+        if (![NSStringFromClass(material.class) isEqualToString:@"BSUIVibrancyEffectView"] ||
+            !material.window || CGRectGetMinY(material.frame) <= 0.0 ||
+            CGRectGetWidth(timeBox.bounds) <= 0.0) {
+            state.applying = NO;
+            return;
+        }
+        state.originalTimeFrame = timeBox.frame;
+        state.originalInlineFrame = controller.inlineComplicationReticleView.frame;
+        state.originalWidgetsFrame = widgetsBox.frame;
+        state.originalGestureFrame = controller.timeGestureView.frame;
+        state.originalEmptySuperview = controller.graphicComplicationsEmptyView.superview;
+        state.reticleMaterial = material;
+        state.originalMaterialFrame = state.reticleMaterial.frame;
+        UIView *inlineBox = controller.inlineComplicationReticleView;
+        CGRect inlineRect = [inlineBox convertRect:inlineBox.bounds toView:controller.view];
+        state.leadingInset = CGRectGetMinX(inlineRect) - CGRectGetMinX(controller.view.bounds);
+        state.trailingInset = CGRectGetMaxX(controller.view.bounds) - CGRectGetMaxX(inlineRect);
+        state.handle = [[LGClockResizeHandle alloc] initWithFrame:CGRectMake(0, 0, 48, 48)];
+        objc_setAssociatedObject(timeBox, kLGClockEditorHandleKey, state.handle, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        state.handle.alpha = timeBox.alpha;
+        state.handle.hidden = timeBox.hidden;
+        UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:state action:@selector(drag:)];
+        pan.cancelsTouchesInView = NO;
+        [state.handle addGestureRecognizer:pan];
+        __weak LGClockEditorState *weakState = state;
+        state.handle.adjust = ^(CGFloat change) {
+            LGClockEditorState *current = weakState;
+            if (!current) return;
+            current.progress = MIN(1.0, MAX(0.0, current.progress + change));
+            [current stageProgress];
+            [current persistProgress];
+            LGClockLayoutEditor(current.controller);
+            LGClockScheduleLayout();
+        };
+        [controller.view addSubview:state.handle];
+        state.widgetPan = [[UIPanGestureRecognizer alloc] initWithTarget:state action:@selector(dragWidgets:)];
+        state.widgetPan.delegate = state;
+        [controller.view addGestureRecognizer:state.widgetPan];
+        state.widgetTap = [[UITapGestureRecognizer alloc] initWithTarget:state action:@selector(tapWidgets:)];
+        state.widgetTap.delegate = state;
+        [state.widgetTap requireGestureRecognizerToFail:state.widgetPan];
+        [controller.view addGestureRecognizer:state.widgetTap];
+        state.installed = YES;
+    }
+    BOOL pickerOpen = controller.focusedComplicationElement == 2 ||
+        (state.widgetPickerLayout && controller.isPresentingModalViewController);
+    BOOL pickerLayout = pickerOpen && !state.widgetsAtTop;
+    BOOL openingPicker = pickerLayout && !state.widgetPickerLayout;
+    CFTimeInterval pickerStart = openingPicker ? LGClockWidgetPickerStart(NO) : 0;
+    CALayer *presentedWidgets = widgetsBox.layer.presentationLayer;
+    CGPoint widgetsFrom = presentedWidgets ? presentedWidgets.position : widgetsBox.layer.position;
+    if (!pickerLayout) [widgetsBox.layer removeAnimationForKey:@"lgWidgetPickerMove"];
+    if (pickerLayout != state.widgetPickerLayout) {
+        CGFloat current = [state displayProgress];
+        state.widgetPickerLayout = pickerLayout;
+        state.clockAnimationFrom = current;
+        state.clockAnimationStart = openingPicker ? pickerStart : CACurrentMediaTime();
+        state.clockAnimating = !UIAccessibilityIsReduceMotionEnabled() &&
+            fabs(current - (pickerLayout ? 0.0 : state.progress)) > 0.001;
+        state.widgetAnimationDuration = 0.42;
+    }
+    CGRect bounds = controller.view.bounds;
+    UIView *inlineBox = controller.inlineComplicationReticleView;
+    CGRect inlineRect = [inlineBox convertRect:inlineBox.bounds toView:controller.view];
+    inlineRect.origin.x = CGRectGetMinX(bounds) + state.leadingInset;
+    inlineRect.size.width = MAX(0.0, CGRectGetWidth(bounds) - state.leadingInset - state.trailingInset);
+    CGFloat scale = CGRectGetWidth(bounds) / 430.0;
+    CGFloat widgetHeight = MAX(86.0, state.originalWidgetsFrame.size.height);
+    CGFloat widgetTop = CGRectGetMaxY(bounds) - controller.view.safeAreaInsets.bottom - 96.0 - widgetHeight;
+    CGFloat clockTop = CGRectGetMaxY(inlineRect) + 5.0;
+    state.minimumHeight = 94.70703125 * scale;
+    state.maximumHeight = MAX(state.minimumHeight,
+        MIN(381.373046875 * scale, widgetTop - clockTop - 30.0));
+    if (!state.cropHint && [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.PhotosUIPrivate.PhotosPosterProvider"]) {
+        NSUInteger remaining = 16;
+        UIView *overlay = LGClockObjectIvar(controller, "_contentOverlayView");
+        state.cropHint = (UILabel *)LGClockFindView(overlay, UILabel.class, &remaining);
+        state.originalCropHintFrame = state.cropHint.frame;
+    }
+    if (state.cropHint) {
+        CGFloat hintY = (clockTop + state.maximumHeight + 20.0 + widgetTop) * 0.5;
+        CGPoint center = [controller.view convertPoint:CGPointMake(CGRectGetMidX(bounds), hintY) toView:state.cropHint.superview];
+        objc_setAssociatedObject(state.cropHint, kLGClockCropHintCenterYKey, @(center.y), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        state.cropHint.center = center;
+    }
+    CGFloat height = state.minimumHeight + [state displayProgress] * (state.maximumHeight - state.minimumHeight);
+    CGRect clockRect = CGRectMake(inlineRect.origin.x, clockTop, inlineRect.size.width, height + 20.0);
+    CGRect widgetsRect = CGRectMake(inlineRect.origin.x, widgetTop, inlineRect.size.width, widgetHeight);
+    CGFloat upperWidgetTop = MIN(widgetTop, clockTop + state.minimumHeight + 20.0 + 8.0 * scale);
+    if (state.draggingWidgets) widgetsRect.origin.y = MIN(widgetTop, MAX(upperWidgetTop, state.widgetDragTop));
+    else if (state.widgetsAtTop || state.widgetPickerLayout) widgetsRect.origin.y = upperWidgetTop;
+    CGRect widgetsDestination = widgetsRect;
+    if (fabs(state.widgetAnimationTarget - widgetsRect.origin.y) > 0.001) {
+        state.widgetAnimationFrom = CGRectGetMinY(state.widgetsFrame);
+        state.widgetAnimationTarget = widgetsRect.origin.y;
+        state.widgetAnimationStart = openingPicker ? pickerStart : CACurrentMediaTime();
+        state.widgetAnimating = !CGRectIsEmpty(state.widgetsFrame) &&
+            state.widgetAnimationDuration > 0.0 && !UIAccessibilityIsReduceMotionEnabled();
+    }
+    if (state.widgetAnimating) {
+        CGFloat time = MIN(1.0, MAX(0.0, (CACurrentMediaTime() - state.widgetAnimationStart) / state.widgetAnimationDuration));
+        CGFloat remaining = 1.0 - time;
+        widgetsRect.origin.y += (state.widgetAnimationFrom - state.widgetAnimationTarget) * remaining * remaining * remaining;
+        if (time >= 1.0) state.widgetAnimating = NO;
+    }
+    if (state.draggingWidgets && state.widgetDragTop < state.widgetStartTop &&
+        state.progress > 0.0 && widgetsRect.origin.y <= CGRectGetMaxY(clockRect) + 4.0) {
+        [state shrinkClock];
+        state.widgetShrankClock = YES;
+    }
+    state.widgetsFrame = widgetsRect;
+    LGClockPublishWidgetFrame(widgetsRect, upperWidgetTop, YES);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    UIView *material = state.reticleMaterial;
+    CGRect materialFrame = material.frame;
+    materialFrame.origin = state.originalMaterialFrame.origin;
+    objc_setAssociatedObject(material, kLGClockEditorFrameKey, [NSValue valueWithCGRect:materialFrame], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    material.frame = materialFrame;
+    timeBox.superview.frame = material.bounds;
+    CGRect localClock = [controller.view convertRect:clockRect toView:timeBox.superview];
+    CGRect localInline = [controller.view convertRect:inlineRect toView:inlineBox.superview];
+    CGRect renderedWidgets = state.widgetPickerLayout ? widgetsDestination : widgetsRect;
+    CGRect localWidgets = [controller.view convertRect:renderedWidgets toView:widgetsBox.superview];
+    objc_setAssociatedObject(timeBox, kLGClockEditorFrameKey, [NSValue valueWithCGRect:localClock], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(inlineBox, kLGClockEditorFrameKey, [NSValue valueWithCGRect:localInline], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(widgetsBox, kLGClockEditorFrameKey, [NSValue valueWithCGRect:localWidgets], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    CGFloat materialHeight = MAX(state.originalMaterialFrame.size.height, CGRectGetMaxY(localWidgets));
+    if (state.widgetPickerLayout && state.widgetAnimating) {
+        CGRect from = widgetsDestination;
+        from.origin.y = state.widgetAnimationFrom;
+        materialHeight = MAX(materialHeight,
+            CGRectGetMaxY([controller.view convertRect:from toView:widgetsBox.superview]));
+    }
+    objc_setAssociatedObject(material, kLGClockEditorMaterialHeightKey, @(materialHeight), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    materialFrame.size.height = materialHeight;
+    objc_setAssociatedObject(material, kLGClockEditorFrameKey, [NSValue valueWithCGRect:materialFrame], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    material.frame = materialFrame;
+    timeBox.superview.frame = material.bounds;
+    timeBox.frame = localClock;
+    inlineBox.frame = localInline;
+    widgetsBox.frame = localWidgets;
+    for (UIView *box in @[inlineBox, timeBox, widgetsBox]) {
+        for (UIView *outline in box.subviews) outline.frame = box.bounds;
+    }
+    controller.timeGestureView.frame = clockRect;
+    UIView *empty = controller.graphicComplicationsEmptyView;
+    if (empty) {
+        CALayer *presented = empty.layer.presentationLayer;
+        CGPoint from = presented ? presented.position : empty.layer.position;
+        from = [empty.superview convertPoint:from toView:controller.view];
+        if (!pickerLayout) [empty.layer removeAnimationForKey:@"lgWidgetPickerMove"];
+        if (empty.superview != controller.view) [controller.view addSubview:empty];
+        CGRect emptyFrame = (CGRect){CGPointMake(CGRectGetMidX(renderedWidgets) - CGRectGetWidth(empty.bounds) * 0.5,
+            CGRectGetMidY(renderedWidgets) - CGRectGetHeight(empty.bounds) * 0.5), empty.bounds.size};
+        objc_setAssociatedObject(empty, kLGClockEditorFrameKey, [NSValue valueWithCGRect:emptyFrame], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        empty.frame = emptyFrame;
+        if (openingPicker) LGClockAnimateWidgetMove(empty, from, pickerStart);
+    }
+    if (openingPicker) LGClockAnimateWidgetMove(widgetsBox, widgetsFrom, pickerStart);
+    CGRect handleFrame = CGRectMake(CGRectGetMaxX(clockRect) - 32.0,
+                                    CGRectGetMaxY(clockRect) - 32.0, 48.0, 48.0);
+    [UIView performWithoutAnimation:^{ state.handle.frame = handleFrame; }];
+    [controller.view bringSubviewToFront:state.handle];
+    [CATransaction commit];
+    NSUInteger remaining = 350;
+    LGClockRegisterEditorTimes(controller.view, &remaining);
+    state.applying = NO;
+    for (UIView *timeView in LGClockTimeViews().allObjects) LGClockUpdateTime(timeView);
 }
 
-%group LGNowPlayingArtwork
+static CGRect LGClockPresentedRect(UIView *view, UIView *target) {
+    CALayer *source = view.layer.presentationLayer;
+    CALayer *destination = target.layer.presentationLayer;
+    if (source && destination)
+        return [destination convertRect:source.bounds fromLayer:source];
+    return [view convertRect:view.bounds toView:target];
+}
 
-%hook MRUArtworkView
+static void LGClockUpdateDate(UIView *subtitle) {
+    NSUInteger remaining = 16;
+    UILabel *label = (UILabel *)LGClockFindView(subtitle, UILabel.class, &remaining);
+    if (!label) return;
+    static void *originalKey = &originalKey;
+    static void *customKey = &customKey;
+    NSString *lastCustom = objc_getAssociatedObject(label, customKey);
+    if (label.text.length && ![label.text isEqualToString:lastCustom])
+        objc_setAssociatedObject(label, originalKey, label.attributedText ?: label.text,
+                                 OBJC_ASSOCIATION_COPY_NONATOMIC);
+    if (!lgHostEnabled(@"Clock") || !LG_prefBool(@"Lockscreen.Clock.DateFormat.Enabled", YES)) {
+        if (lastCustom && [label.text isEqualToString:lastCustom]) {
+            id original = objc_getAssociatedObject(label, originalKey);
+            if ([original isKindOfClass:NSAttributedString.class]) label.attributedText = original;
+            else if ([original isKindOfClass:NSString.class]) label.text = original;
+        }
+        objc_setAssociatedObject(label, customKey, nil, OBJC_ASSOCIATION_ASSIGN);
+        return;
+    }
+    static NSDateFormatter *formatter;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ formatter = [NSDateFormatter new]; });
+    formatter.locale = NSLocale.autoupdatingCurrentLocale;
+    formatter.timeZone = NSTimeZone.localTimeZone;
+    NSString *format = LG_prefString(@"Lockscreen.Clock.DateFormat.Format", nil);
+    formatter.dateFormat = format.length ? format :
+        [NSDateFormatter dateFormatFromTemplate:@"EEE MMM d" options:0 locale:formatter.locale];
+    NSString *text = [[formatter stringFromDate:NSDate.date] stringByReplacingOccurrencesOfString:@"," withString:@""];
+    if (![label.text isEqualToString:text]) label.text = text;
+    objc_setAssociatedObject(label, customKey, text, OBJC_ASSOCIATION_COPY_NONATOMIC);
+}
 
+static void LGClockFindObstacles(UIView *root, UIView *timeView, BOOL visible,
+                                CGFloat top, CGFloat *bottom, NSUInteger *remaining) {
+    if (!root || !*remaining) return;
+    --*remaining;
+    CALayer *presented = root.layer.presentationLayer;
+    visible = visible && !root.hidden && (presented ? presented.opacity : root.alpha) > 0.01;
+    if (!visible) return;
+    NSString *name = NSStringFromClass(root.class);
+    if ([name isEqualToString:@"NCNotificationListCell"] ||
+        [name isEqualToString:@"CSAdjunctItemView"] ||
+        [name isEqualToString:@"NCNotificationListHeaderTitleView"] ||
+        [name isEqualToString:@"NCNotificationListSectionRevealHintView"]) {
+        CGRect rect = LGClockPresentedRect(root, timeView);
+        if (rect.size.width > timeView.bounds.size.width * 0.5 &&
+            rect.size.height >= 24.0 && CGRectGetMaxY(rect) > top &&
+            CGRectGetMaxX(rect) > 0.0 && CGRectGetMinX(rect) < timeView.bounds.size.width) {
+            *bottom = MIN(*bottom, CGRectGetMinY(rect) - 12.0);
+        }
+        return;
+    }
+    for (UIView *child in root.subviews)
+        LGClockFindObstacles(child, timeView, visible, top, bottom, remaining);
+}
+
+static UIFont *LGClockSizedFont(CGFloat size, CGFloat height, CGFloat width, CGFloat weight, CGFloat softness) {
+    UIFont *base = LGClockPrototypeFont();
+    if (!base) return nil;
+    NSDictionary *variation = @{ @((uint32_t)'wght'): @(weight), @((uint32_t)'SOFT'): @(softness),
+        @((uint32_t)'HGHT'): @(height), @((uint32_t)'wdth'): @(width) };
+    CTFontDescriptorRef descriptor = CTFontDescriptorCreateWithAttributes(
+        (__bridge CFDictionaryRef)@{(id)kCTFontVariationAttribute: variation});
+    UIFont *font = CFBridgingRelease(CTFontCreateCopyWithAttributes(
+        (__bridge CTFontRef)base, size, NULL, descriptor));
+    CFRelease(descriptor);
+    return font;
+}
+
+static CGFloat LGClockAdvance(NSString *text, UIFont *font) {
+    NSAttributedString *string = [[NSAttributedString alloc] initWithString:text
+        attributes:@{NSFontAttributeName: font}];
+    CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)string);
+    CGFloat advance = CTLineGetTypographicBounds(line, NULL, NULL, NULL);
+    CFRelease(line);
+    return advance;
+}
+
+static UIFont *LGClockAdaptiveFont(NSString *text, CGFloat availableHeight,
+                                  CGFloat availableWidth, CGFloat screenScale, CGFloat weight, CGFloat softness) {
+    static const CGFloat samples[][3] = {
+        {123.779297, 130.0, 100.0}, {139.666667, 133.08839, 114.5335},
+        {168.0, 139.07511, 138.2346}, {269.666667, 162.79664, 207.4169},
+        {299.666667, 167.13432, 227.559}, {337.666667, 170.27895, 254.8835},
+        {367.666667, 171.50405, 277.9167}, {397.333333, 171.97152, 301.749},
+        {407.869922, 172.0, 310.0}
+    };
+    CGFloat progress = MIN(1.0, MAX(0.0,
+        (availableHeight / screenScale - 94.70703125) / (381.373046875 - 94.70703125)));
+    CGFloat requested = 123.779297 + progress * (407.869922 - 123.779297);
+    CGFloat size = 130.0, height = 100.0;
+    for (NSUInteger index = 1; index < sizeof(samples) / sizeof(samples[0]); index++) {
+        if (requested > samples[index][0]) continue;
+        CGFloat fraction = (requested - samples[index - 1][0]) /
+                           (samples[index][0] - samples[index - 1][0]);
+        size = samples[index - 1][1] + fraction * (samples[index][1] - samples[index - 1][1]);
+        height = samples[index - 1][2] + fraction * (samples[index][2] - samples[index - 1][2]);
+        break;
+    }
+    static NSCache<NSString *, NSArray<NSNumber *> *> *widths;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ widths = [NSCache new]; widths.countLimit = 32; });
+    NSString *key = [NSString stringWithFormat:@"%@|%.4f|%.4f|%.2f|%.2f", text, availableWidth, screenScale, weight, softness];
+    NSArray<NSNumber *> *endpoints = [widths objectForKey:key];
+    if (!endpoints) {
+        CGFloat minimumAdvance = LGClockAdvance(text, LGClockSizedFont(130.0 * screenScale, 100.0, 100.0, weight, softness));
+        NSMutableArray<NSNumber *> *solved = [NSMutableArray arrayWithCapacity:2];
+        for (NSUInteger endpoint = 0; endpoint < 2; endpoint++) {
+            CGFloat pointSize = endpoint ? 172.0 : 130.0;
+            CGFloat axisHeight = endpoint ? 310.0 : 100.0;
+            CGFloat targetWidth = endpoint ? availableWidth : MIN(availableWidth, minimumAdvance);
+            CGFloat low = 60.0, high = 100.0;
+            for (NSUInteger iteration = 0; iteration < 7; iteration++) {
+                CGFloat width = (low + high) * 0.5;
+                UIFont *font = LGClockSizedFont(pointSize * screenScale, axisHeight, width, weight, softness);
+                if (LGClockAdvance(text, font) > targetWidth) high = width;
+                else low = width;
+            }
+            [solved addObject:@((low + high) * 0.5)];
+        }
+        endpoints = solved;
+        [widths setObject:endpoints forKey:key];
+    }
+    CGFloat widthProgress = (size - 130.0) / 42.0;
+    CGFloat width = endpoints[0].doubleValue + widthProgress *
+        (endpoints[1].doubleValue - endpoints[0].doubleValue);
+    return LGClockSizedFont(size * screenScale, height, width, weight, softness);
+}
+
+static void LGClockUpdateTime(UIView *timeView) {
+    LGClockReplacementTimeView *replacement =
+        objc_getAssociatedObject(timeView, kLGClockReplacementTimeKey);
+    UIViewController *editor = LGClockEditorController(timeView);
+    UIView *posterCell = LGClockPosterCell(timeView);
+    NSDictionary *posterInfo = posterCell ? LGClockPosterInfo(posterCell) : nil;
+    NSDictionary *style = posterCell ? LGClockValidatedStyle(posterInfo[LGClockPosterStyleKey]) : gLGClockSavedStyle;
+    NSNumber *progress = posterCell ? LGClockValidatedProgress(posterInfo[LGClockPosterProgressKey]) : gLGClockSavedProgress;
+    BOOL eligible = editor || posterCell || [NSStringFromClass(timeView.window.class) isEqualToString:@"SBCoverSheetWindow"];
+    BOOL attached = eligible;
+    LGClockEditorState *editorState = editor ? LGClockEditorStateForController(editor) : nil;
+    BOOL modern = editor ? editorState.modern : (!style || [style[@"modern"] boolValue]);
+    CGFloat weight = editor ? editorState.weight : (style ? [style[@"weight"] doubleValue] : 750);
+    CGFloat softness = editor ? editorState.softness : (style ? [style[@"softness"] doubleValue] : 60);
+    if (editorState.resizing || editorState.clockAnimating) {
+        CGRect onScreen = [timeView convertRect:timeView.bounds toView:timeView.window];
+        if (!CGRectIntersectsRect(onScreen, timeView.window.bounds)) return;
+    }
+    if (eligible) [LGClockTimeViews() addObject:timeView];
+    else [LGClockTimeViews() removeObject:timeView];
+    if (!attached || !lgHostEnabled(@"Clock") || !modern) {
+        [replacement.glass invalidateField];
+        [replacement.glass removeFromSuperview];
+        replacement.stockLabel.hidden = replacement.stockHidden;
+        [replacement removeFromSuperview];
+        objc_setAssociatedObject(timeView, kLGClockReplacementTimeKey, nil,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    CALayer *presentedTimeLayer = timeView.layer.presentationLayer;
+    CGFloat nativeAlpha = presentedTimeLayer ? presentedTimeLayer.opacity : timeView.alpha;
+    if (!editor && (timeView.hidden || nativeAlpha <= 0.01)) {
+        replacement.hidden = YES;
+        replacement.glass.hidden = YES;
+        return;
+    }
+    [LGClockTimeViews() addObject:timeView];
+    Ivar labelIvar = class_getInstanceVariable(timeView.class, "_textLabel");
+    id candidate = labelIvar ? object_getIvar(timeView, labelIvar) : nil;
+    UILabel *label = [candidate isKindOfClass:UILabel.class] ? candidate : nil;
+    NSString *text = label.attributedText.string.length ? label.attributedText.string : label.text;
+    if (!label || !text.length || !LGClockPrototypeFont() || CGRectIsEmpty(timeView.bounds)) {
+        replacement.stockLabel.hidden = replacement.stockHidden;
+        replacement.hidden = YES;
+        replacement.glass.hidden = YES;
+        return;
+    }
+    UIView *dateOwner = timeView;
+    NSString *ownerClass = (editor || posterCell) ? @"CSProminentDisplayView" : @"SBFLockScreenDateView";
+    while (dateOwner && ![NSStringFromClass(dateOwner.class) isEqualToString:ownerClass])
+        dateOwner = dateOwner.superview;
+    NSUInteger remaining = 128;
+    UIView *subtitle = LGClockFindView(dateOwner, NSClassFromString(@"CSProminentSubtitleDateView"), &remaining);
+    LGClockUpdateDate(subtitle);
+    remaining = 16;
+    UIView *dateLabel = LGClockFindView(subtitle, UILabel.class, &remaining);
+    CGFloat top = dateLabel ? CGRectGetMaxY(LGClockPresentedRect(dateLabel, timeView)) + 8.0 : 8.0;
+    top = MAX(0.0, top);
+    CGFloat screenScale = timeView.window.bounds.size.width / 430.0;
+    CGFloat bottom = top + 381.373046875 * screenScale;
+    UIView *viewport = posterCell ? dateOwner : timeView.window;
+    CGRect windowRect = [timeView convertRect:viewport.bounds fromView:viewport];
+    bottom = MIN(bottom, CGRectGetMaxY(windowRect) - 96.0);
+    remaining = 400;
+    if (!posterCell) LGClockFindObstacles(timeView.window, timeView, YES, top, &bottom, &remaining);
+    CGFloat availableHeight = MAX(1.0, bottom - top);
+    if (!editor && progress) {
+        CGFloat minimum = 94.70703125 * screenScale;
+        CGFloat maximum = 381.373046875 * screenScale;
+        availableHeight = MIN(availableHeight,
+            minimum + progress.doubleValue * (maximum - minimum));
+    }
+    if (editor) {
+        LGClockEditorState *state = LGClockEditorStateForController(editor);
+        top = CGRectGetMinY([editor.timeReticleView convertRect:editor.timeReticleView.bounds toView:timeView]) + 10.0;
+        top = MAX(0.0, top);
+        CGFloat minimum = state.minimumHeight > 0.0 ? state.minimumHeight : 94.70703125 * screenScale;
+        CGFloat maximum = state.maximumHeight > 0.0 ? state.maximumHeight : 381.373046875 * screenScale;
+        availableHeight = minimum + [state displayProgress] * (maximum - minimum);
+    }
+    CGFloat availableWidth = CGRectGetWidth(timeView.bounds);
+    CGSize canvas = CGSizeMake(availableWidth, ceil(381.373046875 * screenScale + MAX(top, 32.0) + 16.0));
+    if (!replacement) {
+        replacement = [[LGClockReplacementTimeView alloc] initWithFrame:timeView.bounds];
+        replacement.userInteractionEnabled = NO;
+        replacement.stockLabel = label;
+        replacement.stockHidden = label.hidden;
+        [(dateOwner ?: timeView) addSubview:replacement];
+        objc_setAssociatedObject(timeView, kLGClockReplacementTimeKey, replacement,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    BOOL canvasChanged = !CGSizeEqualToSize(replacement.bounds.size, canvas);
+    if (!replacement.glass && dateOwner) {
+        replacement.glass = [[LGClockGlassView alloc] initWithFrame:(CGRect){CGPointZero, canvas}];
+        [dateOwner addSubview:replacement.glass];
+    }
+    CAShapeLayer *shape = (CAShapeLayer *)replacement.layer;
+    BOOL textChanged = ![replacement.renderedText isEqualToString:text];
+    BOOL geometryChanged = fabs(replacement.renderedHeight - availableHeight) > 1.0 / 64.0 ||
+        fabs(replacement.renderedWidth - availableWidth) > 1.0 / 64.0 ||
+        fabs(replacement.renderedTop - top) > 1.0 / 64.0 || canvasChanged;
+    if (textChanged || geometryChanged || replacement.renderedWeight != weight || replacement.renderedSoftness != softness) {
+        UIFont *font = LGClockAdaptiveFont(text, availableHeight, availableWidth, screenScale, weight, softness);
+        NSAttributedString *string = [[NSAttributedString alloc] initWithString:text
+            attributes:@{NSFontAttributeName: font}];
+        CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)string);
+        CGMutablePathRef path = CGPathCreateMutable();
+        NSMutableArray *digitPaths = [NSMutableArray arrayWithCapacity:text.length];
+        for (NSUInteger i = 0; i < text.length; i++)
+            [digitPaths addObject:CFBridgingRelease(CGPathCreateMutable())];
+        NSArray *runs = (__bridge NSArray *)CTLineGetGlyphRuns(line);
+        for (id entry in runs) {
+            CTRunRef run = (__bridge CTRunRef)entry;
+            NSDictionary *attributes = (__bridge NSDictionary *)CTRunGetAttributes(run);
+            CTFontRef runFont = (__bridge CTFontRef)attributes[(id)kCTFontAttributeName];
+            for (CFIndex index = 0; index < CTRunGetGlyphCount(run); index++) {
+                CGGlyph glyph;
+                CGPoint position;
+                CTRunGetGlyphs(run, CFRangeMake(index, 1), &glyph);
+                CTRunGetPositions(run, CFRangeMake(index, 1), &position);
+                CGPathRef outline = CTFontCreatePathForGlyph(runFont, glyph, NULL);
+                if (outline) {
+                    CGAffineTransform transform = CGAffineTransformMake(1, 0, 0, -1,
+                                                                        position.x, -position.y);
+                    CGPathAddPath(path, &transform, outline);
+                    CFIndex character;
+                    CTRunGetStringIndices(run, CFRangeMake(index, 1), &character);
+                    if (character >= 0 && (NSUInteger)character < digitPaths.count)
+                        CGPathAddPath((__bridge CGMutablePathRef)digitPaths[character], &transform, outline);
+                    CGPathRelease(outline);
+                }
+            }
+        }
+        CGRect ink = CGPathGetPathBoundingBox(path);
+        if (CGRectIsEmpty(ink) || CGRectIsInfinite(ink)) {
+            CGPathRelease(path);
+            CFRelease(line);
+            label.hidden = replacement.stockHidden;
+            replacement.hidden = YES;
+            replacement.glass.hidden = YES;
+            return;
+        }
+        CGFloat scale = MIN(1.0, MIN(availableWidth / ink.size.width,
+                                    availableHeight / ink.size.height));
+        CGAffineTransform placement = CGAffineTransformMake(scale, 0, 0, scale,
+            (availableWidth - ink.size.width * scale) * 0.5 - ink.origin.x * scale,
+            top - ink.origin.y * scale);
+        CGPathRef placed = CGPathCreateCopyByTransformingPath(path, &placement);
+        NSMutableArray *placedDigits = [NSMutableArray arrayWithCapacity:digitPaths.count];
+        for (id digit in digitPaths)
+            [placedDigits addObject:CFBridgingRelease(CGPathCreateCopyByTransformingPath(
+                (__bridge CGPathRef)digit, &placement))];
+        [replacement.glass setGlyphPath:placed canvasSize:canvas deferRendering:!textChanged];
+        [replacement.glass transitionDigits:placedDigits text:text animated:
+            textChanged && !geometryChanged && replacement.renderedWeight == weight &&
+            replacement.renderedSoftness == softness &&
+            !replacement.glass.hidden && replacement.glass.alpha > 0.01 &&
+            !UIAccessibilityIsReduceMotionEnabled()];
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [shape removeAnimationForKey:@"clockHeight"];
+        shape.path = placed;
+        [CATransaction commit];
+        CGPathRelease(placed);
+        CGPathRelease(path);
+        CFRelease(line);
+        replacement.renderedText = text;
+        replacement.renderedHeight = availableHeight;
+        replacement.renderedWidth = availableWidth;
+        replacement.renderedTop = top;
+        replacement.renderedWeight = weight;
+        replacement.renderedSoftness = softness;
+        if (textChanged)
+            NSLog(@"[LGClockStage3] replacement=%p top=%.2f available=%.2f ink=%@ font=%.2f",
+                  replacement, top, availableHeight, NSStringFromCGRect(CGPathGetPathBoundingBox(shape.path)), font.pointSize);
+    }
+    CGRect ink = shape.path ? CGPathGetPathBoundingBox(shape.path) : CGRectZero;
+    if (CGRectIsEmpty(ink) || CGRectIsInfinite(ink)) {
+        label.hidden = replacement.stockHidden;
+        replacement.hidden = YES;
+        replacement.glass.hidden = YES;
+        return;
+    }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    replacement.transform = CGAffineTransformIdentity;
+    CGRect glassRect = LGClockPresentedRect(timeView, dateOwner ?: timeView);
+    CGFloat scaleX = glassRect.size.width / timeView.bounds.size.width;
+    CGFloat scaleY = glassRect.size.height / timeView.bounds.size.height;
+    replacement.bounds = (CGRect){CGPointZero, canvas};
+    replacement.center = CGPointMake(glassRect.origin.x + canvas.width * scaleX * 0.5,
+                                     glassRect.origin.y + canvas.height * scaleY * 0.5);
+    replacement.transform = CGAffineTransformMakeScale(scaleX, scaleY);
+    replacement.glass.bounds = (CGRect){CGPointZero, canvas};
+    replacement.glass.center = CGPointMake(glassRect.origin.x + canvas.width * scaleX * 0.5,
+                                            glassRect.origin.y + canvas.height * scaleY * 0.5);
+    replacement.glass.transform = CGAffineTransformMakeScale(scaleX, scaleY);
+    replacement.glass.hidden = NO;
+    if (!editor) {
+        replacement.hidden = timeView.hidden;
+        replacement.alpha = nativeAlpha;
+        replacement.glass.hidden = timeView.hidden;
+        replacement.glass.alpha = nativeAlpha;
+    }
+    [replacement.glass ensureFieldOwnership];
+    shape.fillColor = replacement.glass.fieldReady ? UIColor.clearColor.CGColor
+        : [UIColor colorWithWhite:1.0 alpha:0.25].CGColor;
+    if (editor) replacement.hidden = NO;
+    label.hidden = YES;
+    [CATransaction commit];
+}
+
+@interface LGClockLayoutDriver : NSObject
+@property (nonatomic, strong) CADisplayLink *displayLink;
+@property (nonatomic) CFTimeInterval deadline;
+- (void)start;
+@end
+
+@implementation LGClockLayoutDriver
+- (void)start {
+    self.deadline = CACurrentMediaTime() + 0.35;
+    if (self.displayLink) return;
+    self.displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
+    NSInteger maximum = MIN(UIScreen.mainScreen.maximumFramesPerSecond,
+        MAX(1, LG_prefInteger(@"Clock.FPS", UIScreen.mainScreen.maximumFramesPerSecond)));
+    self.displayLink.preferredFramesPerSecond = maximum;
+    if (@available(iOS 15.0, *))
+        self.displayLink.preferredFrameRateRange = CAFrameRateRangeMake(maximum, maximum, maximum);
+    [self.displayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+}
+- (void)tick:(CADisplayLink *)link {
+    BOOL visible = NO;
+    BOOL animating = NO;
+    NSMutableSet *editors = [NSMutableSet set];
+    for (UIView *timeView in LGClockTimeViews().allObjects) {
+        UIViewController *editor = LGClockEditorController(timeView);
+        if (!editor || [editors containsObject:editor]) continue;
+        [editors addObject:editor];
+        LGClockEditorState *state = LGClockEditorStateForController(editor);
+        if (state.clockAnimating || state.widgetAnimating) {
+            LGClockLayoutEditor(editor);
+            animating |= state.clockAnimating || state.widgetAnimating;
+        }
+    }
+    for (UIView *timeView in LGClockTimeViews().allObjects) {
+        if (!timeView.window || timeView.window.hidden) continue;
+        visible = YES;
+        LGClockUpdateTime(timeView);
+    }
+    if (!visible || (!animating && link.timestamp >= self.deadline)) {
+        [self.displayLink invalidate];
+        self.displayLink = nil;
+    }
+}
+@end
+
+static void LGClockScheduleLayout(void) {
+    if (!LGClockTimeViews().count) return;
+    static LGClockLayoutDriver *driver;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ driver = [LGClockLayoutDriver new]; });
+    [driver start];
+}
+
+@interface LGClockFontPanel : NSObject
+@property (nonatomic, weak) UIViewController *picker;
+@property (nonatomic, weak) LGClockEditorState *state;
+@property (nonatomic, strong) UISegmentedControl *mode;
+@property (nonatomic, strong) UIView *weightPanel;
+@property (nonatomic, strong) UISlider *slider;
+@property (nonatomic, strong) UILabel *label;
+@property (nonatomic, strong) UIButton *valueButton;
+@property (nonatomic, strong) UISlider *softnessSlider;
+@property (nonatomic, strong) UILabel *softnessLabel;
+@property (nonatomic, strong) UIButton *softnessValueButton;
+- (void)layout;
+@end
+
+@implementation LGClockFontPanel
+- (instancetype)initWithPicker:(UIViewController *)picker {
+    self = [super init];
+    if (!self) return nil;
+    UIViewController *root = picker.view.window.rootViewController;
+    if (![root isKindOfClass:NSClassFromString(@"PREditorCombinedRootViewController")]) return nil;
+    self.picker = picker;
+    self.state = LGClockEditorStateForController(root);
+    self.mode = [[UISegmentedControl alloc] initWithItems:@[@"Stock", @"iOS 26"]];
+    self.mode.selectedSegmentIndex = self.state.modern ? 1 : 0;
+    [self.mode addTarget:self action:@selector(changeMode:) forControlEvents:UIControlEventValueChanged];
+    [picker.view addSubview:self.mode];
+    self.weightPanel = [UIView new];
+    self.weightPanel.layer.cornerRadius = 23.25;
+    self.weightPanel.layer.cornerCurve = kCACornerCurveContinuous;
+    self.weightPanel.clipsToBounds = YES;
+    LGVibranceView *background = [[LGVibranceView alloc] initWithFrame:CGRectZero saturation:1.0 contrast:1.0];
+    background.brightness = 0.1;
+    background.userInteractionEnabled = NO;
+    background.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.weightPanel addSubview:background];
+    self.label = [UILabel new];
+    self.label.font = [UIFont systemFontOfSize:17.0 weight:UIFontWeightSemibold];
+    self.label.textColor = UIColor.labelColor;
+    self.label.text = @"Weight";
+    [self.weightPanel addSubview:self.label];
+    self.valueButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.valueButton.titleLabel.font = [UIFont monospacedDigitSystemFontOfSize:15.0 weight:UIFontWeightSemibold];
+    self.valueButton.contentHorizontalAlignment = UIControlContentHorizontalAlignmentRight;
+    self.valueButton.accessibilityLabel = @"Edit clock weight";
+    [self.valueButton addTarget:self action:@selector(editWeight:) forControlEvents:UIControlEventTouchUpInside];
+    [self.weightPanel addSubview:self.valueButton];
+    self.slider = [LGPrefsLiquidSlider new];
+    self.slider.minimumValue = 100;
+    self.slider.maximumValue = 1000;
+    self.slider.value = self.state.weight;
+    self.slider.accessibilityLabel = @"Clock weight";
+    [self.slider addTarget:self action:@selector(changeWeight:) forControlEvents:UIControlEventValueChanged];
+    [self.slider addTarget:self action:@selector(saveWeight:) forControlEvents:
+        UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+    [self.weightPanel addSubview:self.slider];
+    self.softnessLabel = [UILabel new];
+    self.softnessLabel.font = self.label.font;
+    self.softnessLabel.textColor = UIColor.labelColor;
+    self.softnessLabel.text = @"Softness";
+    [self.weightPanel addSubview:self.softnessLabel];
+    self.softnessValueButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.softnessValueButton.titleLabel.font = self.valueButton.titleLabel.font;
+    self.softnessValueButton.contentHorizontalAlignment = UIControlContentHorizontalAlignmentRight;
+    self.softnessValueButton.accessibilityLabel = @"Edit clock softness";
+    [self.softnessValueButton addTarget:self action:@selector(editWeight:) forControlEvents:UIControlEventTouchUpInside];
+    [self.weightPanel addSubview:self.softnessValueButton];
+    self.softnessSlider = [LGPrefsLiquidSlider new];
+    self.softnessSlider.minimumValue = 0;
+    self.softnessSlider.maximumValue = 100;
+    self.softnessSlider.value = self.state.softness;
+    self.softnessSlider.accessibilityLabel = @"Clock softness";
+    [self.softnessSlider addTarget:self action:@selector(changeWeight:) forControlEvents:UIControlEventValueChanged];
+    [self.softnessSlider addTarget:self action:@selector(saveWeight:) forControlEvents:
+        UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+    [self.weightPanel addSubview:self.softnessSlider];
+    [picker.view addSubview:self.weightPanel];
+    [self layout];
+    return self;
+}
+- (void)layout {
+    UIView *view = self.picker.view;
+    UIView *native = LGClockObjectIvar(self.picker, "_rootStackView");
+    native.hidden = self.state.modern;
+    self.weightPanel.hidden = !self.state.modern;
+    CGFloat width = CGRectGetWidth(view.bounds) - 48;
+    self.mode.frame = CGRectMake(24, CGRectGetHeight(view.bounds) - view.safeAreaInsets.bottom - 48, width, 32);
+    self.weightPanel.frame = CGRectMake(24, view.safeAreaInsets.top + 7, width, 208);
+    self.weightPanel.subviews.firstObject.frame = self.weightPanel.bounds;
+    self.label.frame = CGRectMake(14, 13, width - 108, 28);
+    self.valueButton.frame = CGRectMake(width - 86, 5, 72, 44);
+    NSString *value = [NSString stringWithFormat:@"%.0f", self.state.weight];
+    if (![self.valueButton.currentTitle isEqualToString:value]) {
+        [UIView performWithoutAnimation:^{
+            [self.valueButton setTitle:value forState:UIControlStateNormal];
+            [self.valueButton layoutIfNeeded];
+        }];
+    }
+    self.valueButton.accessibilityValue = value;
+    self.slider.frame = CGRectMake(14, 50, width - 28, 41);
+    self.softnessLabel.frame = CGRectOffset(self.label.frame, 0, 104);
+    self.softnessValueButton.frame = CGRectOffset(self.valueButton.frame, 0, 104);
+    self.softnessSlider.frame = CGRectOffset(self.slider.frame, 0, 104);
+    NSString *softness = [NSString stringWithFormat:@"%.0f", self.state.softness];
+    if (![self.softnessValueButton.currentTitle isEqualToString:softness]) {
+        [UIView performWithoutAnimation:^{
+            [self.softnessValueButton setTitle:softness forState:UIControlStateNormal];
+            [self.softnessValueButton layoutIfNeeded];
+        }];
+    }
+    self.softnessValueButton.accessibilityValue = softness;
+}
+- (void)editWeight:(UIButton *)sender {
+    UISlider *slider = sender == self.softnessValueButton ? self.softnessSlider : self.slider;
+    UIAlertController *prompt = [UIAlertController alertControllerWithTitle:sender == self.softnessValueButton ? @"Softness" : @"Weight"
+        message:[NSString stringWithFormat:@"Enter a value from %.0f to %.0f.", slider.minimumValue, slider.maximumValue]
+        preferredStyle:UIAlertControllerStyleAlert];
+    [prompt addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.keyboardType = UIKeyboardTypeDecimalPad;
+        field.text = [NSString stringWithFormat:@"%.0f", slider.value];
+        field.accessibilityLabel = slider.accessibilityLabel;
+    }];
+    [prompt addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    __weak LGClockFontPanel *weakSelf = self;
+    __weak UIAlertController *weakPrompt = prompt;
+    [prompt addAction:[UIAlertAction actionWithTitle:@"Apply" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        LGClockFontPanel *panel = weakSelf;
+        NSNumberFormatter *formatter = [NSNumberFormatter new];
+        formatter.numberStyle = NSNumberFormatterDecimalStyle;
+        NSNumber *number = [formatter numberFromString:weakPrompt.textFields.firstObject.text];
+        if (!panel || !number || !isfinite(number.doubleValue)) return;
+        slider.value = MIN(slider.maximumValue, MAX(slider.minimumValue, number.doubleValue));
+        [panel changeWeight:slider];
+        [panel saveWeight:slider];
+    }]];
+    [self.picker presentViewController:prompt animated:YES completion:nil];
+}
+- (void)changeMode:(UISegmentedControl *)sender {
+    self.state.modern = sender.selectedSegmentIndex == 1;
+    [self.state stageProgress];
+    [self.state persistProgress];
+    LGClockLayoutEditor(self.state.controller);
+    LGClockScheduleLayout();
+    [self layout];
+    if (@available(iOS 16.0, *)) {
+        UISheetPresentationController *sheet = self.picker.navigationController.sheetPresentationController;
+        __weak UIViewController *picker = self.picker;
+        NSString *identifier = sheet.detents.firstObject.identifier ?: @"LGClockFontPicker";
+        UISheetPresentationControllerDetent *detent = [UISheetPresentationControllerDetent
+            customDetentWithIdentifier:identifier resolver:^CGFloat(id<UISheetPresentationControllerDetentResolutionContext> context) {
+                return MIN(context.maximumDetentValue, [picker desiredDetent]);
+            }];
+        [UIView performWithoutAnimation:^{
+            sheet.detents = @[detent];
+            [sheet invalidateDetents];
+            [picker.view.window layoutIfNeeded];
+        }];
+    }
+}
+- (void)changeWeight:(UISlider *)sender {
+    if (sender == self.softnessSlider) self.state.softness = round(sender.value);
+    else self.state.weight = round(sender.value);
+    sender.accessibilityValue = [NSString stringWithFormat:@"%.0f", round(sender.value)];
+    [self.state stageProgress];
+    LGClockScheduleLayout();
+    [self layout];
+}
+- (void)saveWeight:(UISlider *)sender {
+    [self.state persistProgress];
+}
+@end
+
+static void *kLGClockFontPanelKey = &kLGClockFontPanelKey;
+
+%group LGClockStageOne
+
+%hook CSProminentSubtitleDateView
 - (void)layoutSubviews {
     %orig;
-    LGPublishArtworkRect((UIView *)self);
-}
-
-- (void)didMoveToWindow {
-    %orig;
-    LGPublishArtworkRect((UIView *)self);
-}
-
-- (void)dealloc {
-    if (LGIsCoverSheetArtworkView((UIView *)self))
-        LGLensRectWrite(LGLensRectSlotNowPlayingArtwork, NO, 0.f, 0.f, 0.f, 0.f);
-    %orig;
-}
-
-%end
-
-%end
-
-%group LGClockRewrite
-
-%hook _UIAnimatingLabel
-- (void)setFont:(UIFont *)font {
-    if (LGDebugLoggingEnabled() && LGClockLooksLikeTime(((UILabel *)self).text ?: ((UILabel *)self).attributedText.string))
-        LGClockLog(@"setFont entering label=%p supplied={%@} currentDirect={%@} currentAttributed={%@}",
-                   self, LGClockFontSummary(font), LGClockFontSummary(((UILabel *)self).font),
-                   LGClockFontSummary(LGClockAttributedFont((UILabel *)self)));
-    %orig(font);
-    LGClockSourceFontDidChange((UILabel *)self, font, @"setFont");
-}
-- (void)setText:(NSString *)text {
-    %orig(text);
-    if (LGClockIsDateLabel((UIView *)self)) {
-        LGClockApplyDateText((UILabel *)self);
-        return;
-    }
-    LGClockSourceTextDidChange((UILabel *)self);
-}
-- (void)setAttributedText:(NSAttributedString *)text {
-    %orig(text);
-    if (LGClockIsDateLabel((UIView *)self)) {
-        LGClockApplyDateText((UILabel *)self);
-        return;
-    }
-    LGClockSourceTextDidChange((UILabel *)self);
-}
-%end
-
-%hook UILabel
-- (void)setText:(NSString *)text {
-    %orig(text);
-    if (LGClockIsDateLabel((UIView *)self)) {
-        LGClockApplyDateText((UILabel *)self);
-        return;
-    }
-    if (LGClockIsLegacySystem() &&
-        LGClockLabelIsInsideClass((UILabel *)self, nil, @"SBUILegibilityLabel")) {
-        LGClockSourceTextDidChange((UILabel *)self);
-    }
-}
-- (void)setAttributedText:(NSAttributedString *)text {
-    %orig(text);
-    if (LGClockIsDateLabel((UIView *)self)) {
-        LGClockApplyDateText((UILabel *)self);
-        return;
-    }
-    if (LGClockIsLegacySystem() &&
-        LGClockLabelIsInsideClass((UILabel *)self, nil, @"SBUILegibilityLabel")) {
-        LGClockSourceTextDidChange((UILabel *)self);
-    }
+    LGClockUpdateDate((UIView *)self);
 }
 %end
 
 %hook CSProminentTimeView
-- (void)didMoveToWindow { %orig; LGClockHostDidMove((UIView *)self); }
-- (void)layoutSubviews { %orig; LGClockHostDidLayout((UIView *)self); }
-%end
-
-%hook PBUIPosterFloatingView
-- (void)didMoveToWindow {
-    %orig;
-    LGClockRaisePosterFloatingView((UIView *)self);
-}
 - (void)layoutSubviews {
     %orig;
-    LGClockRaisePosterFloatingView((UIView *)self);
+    if (gLGClockPosterBoard) LGClockUpdateTime((UIView *)self);
+    LGClockScheduleLayout();
+}
+- (void)setAlpha:(CGFloat)alpha {
+    %orig;
+    UIView *timeView = (UIView *)self;
+    BOOL coverSheet = [NSStringFromClass(timeView.window.class) isEqualToString:@"SBCoverSheetWindow"];
+    if (gLGClockPosterBoard || coverSheet) {
+        LGClockUpdateTime(timeView);
+        LGClockScheduleLayout();
+    }
+}
+- (void)setHidden:(BOOL)hidden {
+    %orig;
+    UIView *timeView = (UIView *)self;
+    if (gLGClockPosterBoard || [NSStringFromClass(timeView.window.class) isEqualToString:@"SBCoverSheetWindow"])
+        LGClockUpdateTime(timeView);
+}
+- (void)didMoveToWindow {
+    %orig;
+    LGClockUpdateTime((UIView *)self);
+}
+- (void)setDate:(NSDate *)date {
+    %orig(date);
+    LGClockUpdateTime((UIView *)self);
 }
 %end
 
 %hook SBFLockScreenDateView
 - (void)didMoveToWindow {
     %orig;
-    UIView *host = (UIView *)self;
-    if (LGClockIsLegacySystem()) {
-        LGClockApplyDateTextInView(host);
-        LGClockPositionLegacyDateSubtitle(host);
-    }
-    LGClockHostDidMove(host);
+    LGClockScheduleLayout();
 }
 - (void)layoutSubviews {
     %orig;
-    UIView *host = (UIView *)self;
-    if (LGClockIsLegacySystem()) {
-        LGClockApplyDateTextInView(host);
-        LGClockPositionLegacyDateSubtitle(host);
-    }
-    LGClockHostDidLayout(host);
+    LGClockScheduleLayout();
 }
-%end
-
-%hook SBFLockScreenDateSubtitleDateView
-- (void)didMoveToWindow {
-    %orig;
-    if (LGClockIsLegacySystem()) {
-        LGClockApplyDateTextInView((UIView *)self);
-        UIView *host = ((UIView *)self).superview;
-        while (host && !LGClockIsLegacyHost(host)) host = host.superview;
-        LGClockPositionLegacyDateSubtitle(host);
-    }
-}
-- (void)layoutSubviews {
-    %orig;
-    if (LGClockIsLegacySystem()) {
-        LGClockApplyDateTextInView((UIView *)self);
-        UIView *host = ((UIView *)self).superview;
-        while (host && !LGClockIsLegacyHost(host)) host = host.superview;
-        LGClockPositionLegacyDateSubtitle(host);
-    }
-}
-%end
-
-%hook PLPlatterView
-- (void)didMoveToWindow { %orig; LGClockObstacleDidChange((UIView *)self); }
-- (void)layoutSubviews { %orig; LGClockObstacleDidChange((UIView *)self); }
-%end
-
-%hook NCNotificationShortLookView
-- (void)didMoveToWindow { %orig; if (LGClockIsLegacySystem()) LGClockObstacleDidChange((UIView *)self); }
-- (void)layoutSubviews { %orig; if (LGClockIsLegacySystem()) LGClockObstacleDidChange((UIView *)self); }
-%end
-
-%hook NCNotificationLongLookView
-- (void)didMoveToWindow { %orig; if (LGClockIsLegacySystem()) LGClockObstacleDidChange((UIView *)self); }
-- (void)layoutSubviews { %orig; if (LGClockIsLegacySystem()) LGClockObstacleDidChange((UIView *)self); }
-%end
-
-%hook NCNotificationListSectionRevealHintView
-- (void)didMoveToWindow { %orig; if (LGClockIsLegacySystem()) LGClockObstacleDidChange((UIView *)self); }
-- (void)layoutSubviews { %orig; if (LGClockIsLegacySystem()) LGClockObstacleDidChange((UIView *)self); }
-%end
-
-%hook NCNotificationListHeaderTitleView
-- (void)didMoveToWindow { %orig; LGClockObstacleDidChange((UIView *)self); }
-- (void)layoutSubviews { %orig; LGClockObstacleDidChange((UIView *)self); }
 %end
 
 %hook NCNotificationListView
-- (void)setFrame:(CGRect)frame {
-    UIView *listView = (UIView *)self;
-    if (![objc_getAssociatedObject(listView, kLGClockLegacyNotificationApplyingKey) boolValue]) {
-        frame = LGClockAdjustedLegacyNotificationFrame(listView, frame);
-    }
-    %orig(frame);
+- (void)layoutSubviews {
+    %orig;
+    LGClockScheduleLayout();
 }
 - (void)setContentOffset:(CGPoint)offset {
     %orig(offset);
-    LGClockObstacleDidChange(nil);
-}
-- (void)didMoveToWindow {
-    %orig;
-    LGClockScheduleLegacyNotificationRelayout((UIView *)self);
-}
-- (void)layoutSubviews {
-    %orig;
-    LGClockScheduleLegacyNotificationRelayout((UIView *)self);
+    LGClockScheduleLayout();
 }
 %end
 
-%hook NCNotificationStructuredListViewController
-- (void)viewWillLayoutSubviews {
+%hook NCNotificationListHeaderTitleView
+- (void)didMoveToWindow {
     %orig;
-    if (LGClockIsLegacySystem()) {
-        UIView *listView = LGClockFindDescendantNamed(((UIViewController *)self).view,
-                                                       @"NCNotificationListView");
-        LGClockScheduleLegacyNotificationRelayout(listView);
+    LGClockScheduleLayout();
+}
+- (void)layoutSubviews {
+    %orig;
+    LGClockScheduleLayout();
+}
+%end
+
+%hook NCNotificationListSectionRevealHintView
+- (void)didMoveToWindow {
+    %orig;
+    LGClockScheduleLayout();
+}
+- (void)layoutSubviews {
+    %orig;
+    LGClockScheduleLayout();
+}
+%end
+
+%end
+
+%group LGClockPosterEditor
+
+%hook PREditingFontAndColorPickerViewController
+- (void)viewDidLayoutSubviews {
+    %orig;
+    if (!lgHostEnabled(@"Clock")) return;
+    LGClockFontPanel *panel = objc_getAssociatedObject(self, kLGClockFontPanelKey);
+    if (!panel) {
+        panel = [[LGClockFontPanel alloc] initWithPicker:(UIViewController *)self];
+        objc_setAssociatedObject(self, kLGClockFontPanelKey, panel, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    [panel layout];
+}
+- (CGFloat)desiredDetent {
+    CGFloat native = %orig;
+    if (!lgHostEnabled(@"Clock")) return native;
+    UIViewController *picker = (UIViewController *)self;
+    UIViewController *root = picker.viewIfLoaded.window.rootViewController;
+    LGClockEditorState *state = root ? objc_getAssociatedObject(root, kLGClockEditorStateKey) : nil;
+    if (state && !state.modern) return native + 60.0;
+    return MAX(56.0, picker.viewIfLoaded.safeAreaInsets.top) + 7.0 + 208.0 + 16.0 + 32.0 + 16.0 +
+        picker.viewIfLoaded.safeAreaInsets.bottom;
+}
+%end
+
+%hook UILabel
+- (void)setFrame:(CGRect)frame {
+    NSNumber *centerY = objc_getAssociatedObject(self, kLGClockCropHintCenterYKey);
+    if (centerY) frame.origin.y = centerY.doubleValue - frame.size.height * 0.5;
+    %orig(frame);
+}
+- (void)setCenter:(CGPoint)center {
+    NSNumber *centerY = objc_getAssociatedObject(self, kLGClockCropHintCenterYKey);
+    if (centerY) center.y = centerY.doubleValue;
+    %orig(center);
+}
+%end
+
+%hook PRMutablePosterConfiguration
+- (BOOL)storeUserInfo:(NSDictionary *)info error:(NSError **)error {
+    NSNumber *progress = LGClockValidatedProgress(objc_getAssociatedObject(self, kLGClockPendingProgressKey));
+    NSDictionary *style = LGClockValidatedStyle(objc_getAssociatedObject(self, kLGClockPendingStyleKey));
+    NSNumber *position = LGClockValidatedWidgetPosition(objc_getAssociatedObject(self, kLGClockPendingWidgetPositionKey));
+    if (!progress && !style && !position) return %orig(info, error);
+    if (info && ![info isKindOfClass:NSDictionary.class]) return %orig(info, error);
+    NSDictionary *source = objc_getAssociatedObject(self, kLGClockSourceUserInfoKey);
+    NSMutableDictionary *merged = [(info ?: source ?: @{}) mutableCopy];
+    if (progress) merged[LGClockPosterProgressKey] = progress;
+    if (style) merged[LGClockPosterStyleKey] = style;
+    if (position) merged[LGClockPosterWidgetPositionKey] = position;
+    return %orig(merged, error);
+}
+- (BOOL)storeConfiguredProperties:(id)properties error:(NSError **)error {
+    if (!%orig(properties, error)) return NO;
+    NSNumber *progress = LGClockValidatedProgress(objc_getAssociatedObject(self, kLGClockPendingProgressKey));
+    NSNumber *position = LGClockValidatedWidgetPosition(objc_getAssociatedObject(self, kLGClockPendingWidgetPositionKey));
+    if (!progress && !objc_getAssociatedObject(self, kLGClockPendingStyleKey) && !position) return YES;
+    NSDictionary *info = LGClockConfigurationUserInfo(self) ?:
+        objc_getAssociatedObject(self, kLGClockSourceUserInfoKey);
+    BOOL saved = [(id)self storeUserInfo:info error:error];
+    LGLog(@"[ClockPoster] target save progress=%.4f success=%d", progress.doubleValue, saved);
+    return saved;
+}
+%end
+
+%hook PREditingReticleView
+- (void)setAlpha:(CGFloat)alpha {
+    %orig;
+    UIView *handle = objc_getAssociatedObject(self, kLGClockEditorHandleKey);
+    handle.alpha = alpha;
+}
+- (void)setHidden:(BOOL)hidden {
+    %orig;
+    UIView *handle = objc_getAssociatedObject(self, kLGClockEditorHandleKey);
+    handle.hidden = hidden;
+}
+- (void)setFrame:(CGRect)frame {
+    NSValue *desired = objc_getAssociatedObject(self, kLGClockEditorFrameKey);
+    %orig(desired ? desired.CGRectValue : frame);
+}
+- (void)setBounds:(CGRect)bounds {
+    NSValue *desired = objc_getAssociatedObject(self, kLGClockEditorFrameKey);
+    if (desired) bounds.size = desired.CGRectValue.size;
+    %orig(bounds);
+}
+- (void)setCenter:(CGPoint)center {
+    NSValue *desired = objc_getAssociatedObject(self, kLGClockEditorFrameKey);
+    if (desired) center = CGPointMake(CGRectGetMidX(desired.CGRectValue), CGRectGetMidY(desired.CGRectValue));
+    %orig(center);
+}
+- (void)layoutSubviews {
+    %orig;
+    if (objc_getAssociatedObject(self, kLGClockEditorFrameKey)) {
+        UIView *reticle = (UIView *)self;
+        for (UIView *outline in reticle.subviews) outline.frame = reticle.bounds;
+    }
+}
+%end
+
+%hook BSUIVibrancyEffectView
+- (void)setFrame:(CGRect)frame {
+    NSNumber *height = objc_getAssociatedObject(self, kLGClockEditorMaterialHeightKey);
+    NSValue *desired = objc_getAssociatedObject(self, kLGClockEditorFrameKey);
+    if (height && desired) {
+        frame.origin = desired.CGRectValue.origin;
+        frame.size.height = height.doubleValue;
+    } else if (desired) frame = desired.CGRectValue;
+    %orig(frame);
+}
+- (void)setBounds:(CGRect)bounds {
+    NSNumber *height = objc_getAssociatedObject(self, kLGClockEditorMaterialHeightKey);
+    if (height) bounds.size.height = height.doubleValue;
+    else {
+        NSValue *desired = objc_getAssociatedObject(self, kLGClockEditorFrameKey);
+        if (desired) bounds.size = desired.CGRectValue.size;
+    }
+    %orig(bounds);
+}
+- (void)setCenter:(CGPoint)center {
+    NSValue *desired = objc_getAssociatedObject(self, kLGClockEditorFrameKey);
+    if (desired) center = CGPointMake(CGRectGetMidX(desired.CGRectValue), CGRectGetMidY(desired.CGRectValue));
+    %orig(center);
+}
+%end
+
+%hook PREditorRootViewController
+- (void)setPresentingModalViewController:(BOOL)presenting {
+    %orig;
+    if (LGClockEditorController(((UIViewController *)self).view) == (UIViewController *)self) {
+        LGClockLayoutEditor((UIViewController *)self);
+        LGClockScheduleLayout();
+    }
+}
+- (void)setFocusedComplicationElement:(NSInteger)element {
+    %orig;
+    if (LGClockEditorController(((UIViewController *)self).view) == (UIViewController *)self) {
+        LGClockLayoutEditor((UIViewController *)self);
+        LGClockScheduleLayout();
+    }
+}
+%end
+
+%hook PREditorCombinedRootViewController
+- (void)viewDidLayoutSubviews {
+    %orig;
+    LGClockLayoutEditor((UIViewController *)self);
+    LGClockScheduleLayout();
+}
+- (void)updateReticlesIfNeeded {
+    %orig;
+    LGClockLayoutEditor((UIViewController *)self);
+    LGClockScheduleLayout();
+}
+%end
+
+%end
+
+%group LGClockPosterSelection
+
+%hook PBUIPosterViewController
+- (void)viewDidLoad {
+    %orig;
+    LGClockUsePosterConfiguration(LGClockObjectIvar(self, "_configuration"));
+}
+- (void)updateConfiguration:(id)configuration {
+    %orig(configuration);
+    LGClockUsePosterConfiguration(LGClockObjectIvar(self, "_configuration"));
+}
+%end
+
+%end
+
+static NSHashTable<UIViewController *> *gLGClockWidgetControllers;
+static int gLGClockWidgetLayoutToken;
+static void *kLGClockOriginalGraphicFrameKey = &kLGClockOriginalGraphicFrameKey;
+static void *kLGClockWidgetDragRelayKey = &kLGClockWidgetDragRelayKey;
+
+@interface LGClockWidgetDragRelay : NSObject <UIGestureRecognizerDelegate>
+@property (nonatomic, weak) UIViewController *controller;
+@property (nonatomic, strong) UIPanGestureRecognizer *pan;
+@end
+
+@implementation LGClockWidgetDragRelay
+- (BOOL)gestureRecognizerShouldBegin:(UIPanGestureRecognizer *)gesture {
+    UIViewController *controller = self.controller;
+    if (!controller || [(id)controller isFocused] || !controller.view.subviews.count) return NO;
+    CGPoint velocity = [gesture velocityInView:controller.view];
+    return fabs(velocity.y) > fabs(velocity.x);
+}
+- (void)drag:(UIPanGestureRecognizer *)gesture {
+    UIGestureRecognizerState phase = gesture.state;
+    CGFloat translation = [gesture translationInView:self.controller.parentViewController.view].y;
+    if (gLGClockWidgetDragToken < 0 || !isfinite(translation) ||
+        fabs(translation) > 65535.0 || phase < UIGestureRecognizerStateBegan ||
+        phase > UIGestureRecognizerStateCancelled) return;
+    uint64_t value = (uint32_t)(int32_t)llround(translation * 16.0) | ((uint64_t)phase << 32);
+    notify_set_state(gLGClockWidgetDragToken, value);
+    notify_post(LGClockWidgetDragNotification);
+}
+@end
+
+static void LGClockApplyWidgetFrame(UIViewController *controller) {
+    uint64_t value = 0;
+    if (notify_get_state(gLGClockWidgetLayoutToken, &value) != NOTIFY_STATUS_OK) return;
+    UIView *addGestureView = LGClockObjectIvar(controller, "_complicationsAddGestureView");
+    if ([addGestureView isKindOfClass:UIView.class]) {
+        [(id)controller _updateAddComplicationsTapGestureAllowed];
+        return;
+    }
+    UIViewController *child = LGClockObjectIvar(controller, "_graphicComplicationContainerViewController");
+    if (![child isKindOfClass:UIViewController.class]) return;
+    UIView *graphic = child.view;
+    NSValue *original = objc_getAssociatedObject(graphic, kLGClockOriginalGraphicFrameKey);
+    LGClockWidgetDragRelay *relay = objc_getAssociatedObject(graphic, kLGClockWidgetDragRelayKey);
+    if (!(value & (1ULL << 63)) || !lgHostEnabled(@"Clock")) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        relay.pan.enabled = NO;
+        for (UIGestureRecognizer *gesture in graphic.gestureRecognizers)
+            if ([gesture isKindOfClass:UITapGestureRecognizer.class]) gesture.enabled = YES;
+        [graphic.layer removeAnimationForKey:@"lgWidgetPickerMove"];
+        if (original) graphic.frame = original.CGRectValue;
+        [CATransaction commit];
+        return;
+    }
+    if (!relay) {
+        relay = [LGClockWidgetDragRelay new];
+        relay.controller = child;
+        relay.pan = [[UIPanGestureRecognizer alloc] initWithTarget:relay action:@selector(drag:)];
+        relay.pan.delegate = relay;
+        relay.pan.maximumNumberOfTouches = 1;
+        [graphic addGestureRecognizer:relay.pan];
+        objc_setAssociatedObject(graphic, kLGClockWidgetDragRelayKey, relay, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    relay.pan.enabled = graphic.subviews.count > 0 && ![(id)child isFocused];
+    for (UIGestureRecognizer *gesture in graphic.gestureRecognizers)
+        if ([gesture isKindOfClass:UITapGestureRecognizer.class])
+            gesture.enabled = graphic.subviews.count > 0;
+    CGFloat top = ((value >> 24) & 0xFFFFFF) / 16.0;
+    CGFloat height = (value & 0xFFFFFF) / 16.0;
+    if (height <= 0 || top + height > CGRectGetHeight(controller.view.bounds) + 1) return;
+    CGRect frame = graphic.frame;
+    CGPoint center = [controller.view convertPoint:CGPointMake(0, top + height * 0.5) toView:graphic.superview];
+    frame.origin.y = center.y - CGRectGetHeight(frame) * 0.5;
+    [UIView performWithoutAnimation:^{
+        if (!CGRectEqualToRect(frame, graphic.frame)) graphic.frame = frame;
+    }];
+}
+
+%group LGClockPosterWidgets
+
+%hook PosterBoardLockScreenPosterCollectionViewCell
+- (void)descriptorsDidChangeForDescriptorProvider:(id)provider {
+    %orig;
+    objc_setAssociatedObject(self, kLGClockPosterConfigurationKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSUInteger remaining = 128;
+    LGClockRegisterEditorTimes((UIView *)self, &remaining);
+    LGClockScheduleLayout();
+}
+%end
+
+%hook PREditingSceneViewController
+- (void)setFocusedElement:(NSInteger)element {
+    uint64_t value = 0;
+    if (element == 2 && [(id)self focusedElement] != 2 && lgHostEnabled(@"Clock") &&
+        notify_get_state(gLGClockWidgetLayoutToken, &value) == NOTIFY_STATUS_OK &&
+        (value & (1ULL << 63))) LGClockWidgetPickerStart(YES);
+    %orig;
+}
+- (void)_presentComplicationGallery {
+    uint64_t value = 0;
+    if (lgHostEnabled(@"Clock") &&
+        notify_get_state(gLGClockWidgetLayoutToken, &value) == NOTIFY_STATUS_OK &&
+        (value & (1ULL << 63)) && [(id)self presentedComplicationsGallery]) return;
+    %orig;
+}
+- (BOOL)_shouldAllowAddComplicationsTapGesture {
+    uint64_t value = 0;
+    if (lgHostEnabled(@"Clock") &&
+        notify_get_state(gLGClockWidgetLayoutToken, &value) == NOTIFY_STATUS_OK &&
+        (value & (1ULL << 63))) return NO;
+    return %orig;
 }
 - (void)viewDidLayoutSubviews {
     %orig;
-    if (LGClockIsLegacySystem()) {
-        UIView *listView = LGClockFindDescendantNamed(((UIViewController *)self).view,
-                                                       @"NCNotificationListView");
-        LGClockScheduleLegacyNotificationRelayout(listView);
+    [gLGClockWidgetControllers addObject:(UIViewController *)self];
+    LGClockApplyWidgetFrame((UIViewController *)self);
+}
+%end
+
+%hook PRGraphicComplicationContainerViewController
+- (void)setFocused:(BOOL)focused animationSettings:(id)settings {
+    %orig;
+    UIViewController *container = ((UIViewController *)self).parentViewController;
+    if (!container || ![(id)container usesEditingLayout]) return;
+    UIView *graphic = ((UIViewController *)self).view;
+    if (!focused) [graphic.layer removeAnimationForKey:@"lgWidgetPickerMove"];
+    LGClockApplyWidgetFrame(container);
+    uint64_t value = 0;
+    if (!focused || !lgHostEnabled(@"Clock") ||
+        notify_get_state(gLGClockWidgetLayoutToken, &value) != NOTIFY_STATUS_OK ||
+        !(value & (1ULL << 63))) return;
+    CGFloat upperTop = ((value >> 48) & 0x7FFF) / 16.0;
+    CGFloat height = (value & 0xFFFFFF) / 16.0;
+    if (height <= 0 || upperTop + height > CGRectGetHeight(container.view.bounds) + 1 ||
+        [graphic.layer animationForKey:@"lgWidgetPickerMove"]) return;
+    CALayer *presented = graphic.layer.presentationLayer;
+    CGPoint from = presented ? presented.position : graphic.center;
+    CGPoint target = [container.view convertPoint:CGPointMake(0, upperTop + height * 0.5)
+                                         toView:graphic.superview];
+    target.x = graphic.center.x;
+    if (fabs(from.y - target.y) <= 1.0) return;
+    [UIView performWithoutAnimation:^{ graphic.center = target; }];
+    LGClockAnimateWidgetMove(graphic, from, LGClockWidgetPickerStart(NO));
+    [CATransaction flush];
+}
+- (void)_tapGestureRecognized:(UITapGestureRecognizer *)gesture {
+    uint64_t value = 0;
+    if (lgHostEnabled(@"Clock") &&
+        notify_get_state(gLGClockWidgetLayoutToken, &value) == NOTIFY_STATUS_OK &&
+        (value & (1ULL << 63))) {
+        if (!((UIViewController *)self).view.subviews.count) return;
+        UIViewController *container = ((UIViewController *)self).parentViewController;
+        if (container && [(id)container usesEditingLayout]) {
+            CGFloat top = ((value >> 24) & 0xFFFFFF) / 16.0;
+            CGFloat height = (value & 0xFFFFFF) / 16.0;
+            CGFloat touchY = [gesture locationInView:container.view].y;
+            if (height <= 0 || touchY < top || touchY > top + height) return;
+        }
     }
+    %orig;
+}
+%end
+
+%hook PRComplicationContainerViewController
+- (void)viewDidLayoutSubviews {
+    %orig;
+    UIViewController *controller = (UIViewController *)self;
+    if (!lgHostEnabled(@"Clock") || ![(id)self usesEditingLayout]) return;
+    id child = LGClockObjectIvar(self, "_graphicComplicationContainerViewController");
+    if (![child isKindOfClass:UIViewController.class]) return;
+    UIView *graphic = ((UIViewController *)child).view;
+    if (!objc_getAssociatedObject(graphic, kLGClockOriginalGraphicFrameKey))
+        objc_setAssociatedObject(graphic, kLGClockOriginalGraphicFrameKey,
+            [NSValue valueWithCGRect:graphic.frame], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [gLGClockWidgetControllers addObject:controller];
+    LGClockApplyWidgetFrame(controller);
 }
 %end
 
 %end
 
 %ctor {
-    if (objc_getClass("MRUArtworkView")) %init(LGNowPlayingArtwork);
-
-    if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.springboard"]) return;
-    LGClockLog(@"rewrite ctor os=%@ sim=%d font=%@ hostModern=%@ hostLegacy=%@ animLabel=%@ enabled=%d variable=%d",
-               UIDevice.currentDevice.systemVersion, TARGET_OS_SIMULATOR,
-               LGClockVariableFontPath(), NSClassFromString(@"CSProminentTimeView"),
-               NSClassFromString(@"SBFLockScreenDateView"), NSClassFromString(@"_UIAnimatingLabel"),
-               LGClockEnabled(), LGClockVariableFontEnabled());
-    [LGClockFontStore shared];
-    [[NSNotificationCenter defaultCenter]
-        addObserverForName:@"LGLiveBackdropViewFilterDidAttach"
-                    object:nil
-                     queue:NSOperationQueue.mainQueue
-                usingBlock:^(__unused NSNotification *note) {
-                    LGLiveBackdropView *attached = note.object;
-                    for (LGClockState *state in LGClockStates().allObjects) {
-                        if (state.glassView != attached) continue;
-                        UILabel *label = state.sourceLabel;
-                        label.alpha = 0.0;
-                        UIView *visible = state.visibleSourceView;
-                        if (visible && visible != label) {
-                            visible.hidden = YES;
-                            visible.alpha = 0.0;
-                            visible.layer.opacity = 0.0;
-                        }
+    NSString *bundle = NSBundle.mainBundle.bundleIdentifier;
+    gLGClockPosterBoard = [bundle isEqualToString:@"com.apple.PosterBoard"];
+    if (gLGClockPosterBoard) {
+        notify_register_check(LGClockWidgetDragNotification, &gLGClockWidgetDragToken);
+        gLGClockWidgetControllers = NSHashTable.weakObjectsHashTable;
+        notify_register_dispatch(LGClockWidgetLayoutNotification, &gLGClockWidgetLayoutToken,
+            dispatch_get_main_queue(), ^(int token) {
+                for (UIViewController *controller in gLGClockWidgetControllers.allObjects)
+                    LGClockApplyWidgetFrame(controller);
+            });
+        static int addToken;
+        notify_register_dispatch(LGClockWidgetAddNotification, &addToken,
+            dispatch_get_main_queue(), ^(int token) {
+                if (!lgHostEnabled(@"Clock")) return;
+                uint64_t value = 0;
+                if (notify_get_state(gLGClockWidgetLayoutToken, &value) != NOTIFY_STATUS_OK ||
+                    !(value & (1ULL << 63))) return;
+                for (UIViewController *controller in gLGClockWidgetControllers.allObjects) {
+                    if (!controller.view.window || controller.view.window.hidden || ![(id)controller usesEditingLayout]) continue;
+                    id child = LGClockObjectIvar(controller, "_graphicComplicationContainerViewController");
+                    if (child && [controller respondsToSelector:@selector(graphicComplicationContainerViewControllerDidTapAdd:)]) {
+                        [(id)controller graphicComplicationContainerViewControllerDidTapAdd:child];
                         break;
                     }
-                }];
-    lgObservePreferenceReload(^{ LGClockReconcilePreferenceReload(); });
-    %init(LGClockRewrite);
+                }
+            });
+        %init(LGClockPosterWidgets, PosterBoardLockScreenPosterCollectionViewCell = NSClassFromString(@"PosterBoard.LockScreenPosterCollectionViewCell"));
+    }
+    NSDictionary *extension = NSBundle.mainBundle.infoDictionary[@"NSExtension"];
+    gLGClockPosterProcess = [extension[@"NSExtensionPointIdentifier"] isEqualToString:@"com.apple.posterkit.provider"];
+    if (![bundle isEqualToString:@"com.apple.springboard"] && !gLGClockPosterProcess && !gLGClockPosterBoard) return;
+    %init(LGClockStageOne);
+    if (gLGClockPosterProcess) {
+        %init(LGClockPosterEditor);
+        notify_register_dispatch(LGClockWidgetDragNotification, &gLGClockWidgetDragToken,
+            dispatch_get_main_queue(), ^(int token) {
+                uint64_t value = 0;
+                if (notify_get_state(token, &value) != NOTIFY_STATUS_OK) return;
+                UIGestureRecognizerState phase = (UIGestureRecognizerState)(value >> 32);
+                CGFloat translation = (int32_t)(uint32_t)value / 16.0;
+                if (phase < UIGestureRecognizerStateBegan || phase > UIGestureRecognizerStateCancelled) return;
+                for (UIView *timeView in LGClockTimeViews().allObjects) {
+                    UIViewController *controller = LGClockEditorController(timeView);
+                    if (!controller || controller.view.window.hidden) continue;
+                    LGClockEditorState *state = objc_getAssociatedObject(controller, kLGClockEditorStateKey);
+                    if (!state.installed || !state.modern ||
+                        fabs(translation) > CGRectGetHeight(controller.view.bounds) * 4.0) continue;
+                    if (phase == UIGestureRecognizerStateBegan && state.remoteWidgetDragging) {
+                        [state dragWidgetsWithState:UIGestureRecognizerStateCancelled translation:0];
+                        state.remoteWidgetDragging = NO;
+                    }
+                    if (!state.remoteWidgetDragging) {
+                        if (state.draggingWidgets || phase == UIGestureRecognizerStateCancelled) return;
+                        state.remoteWidgetDragging = YES;
+                        [state dragWidgetsWithState:UIGestureRecognizerStateBegan translation:0];
+                    }
+                    if (phase != UIGestureRecognizerStateBegan)
+                        [state dragWidgetsWithState:phase translation:translation];
+                    if (phase == UIGestureRecognizerStateEnded || phase == UIGestureRecognizerStateCancelled)
+                        state.remoteWidgetDragging = NO;
+                    break;
+                }
+            });
+    }
+    else if (!gLGClockPosterBoard) { %init(LGClockPosterSelection); }
+    LGObservePreferenceChanges(^{
+        for (UIView *timeView in LGClockTimeViews().allObjects) {
+            LGClockUpdateTime(timeView);
+            LGClockReplacementTimeView *replacement = objc_getAssociatedObject(timeView, kLGClockReplacementTimeKey);
+            [replacement.glass refreshAppearance];
+        }
+        LGClockScheduleLayout();
+    });
+    [NSNotificationCenter.defaultCenter addObserverForName:@"LGLiveBackdropViewFilterDidAttach"
+        object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+            if ([note.object isKindOfClass:LGLiveBackdropView.class] &&
+                ([((LGLiveBackdropView *)note.object).lgFilterType isEqualToString:@"dylv.liquidglass.clock"] ||
+                 [((LGLiveBackdropView *)note.object).lgFilterType hasPrefix:@"dylv.liquidglass.clockeditor"]))
+                LGClockScheduleLayout();
+        }];
 }

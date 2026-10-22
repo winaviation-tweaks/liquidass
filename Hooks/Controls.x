@@ -1,4 +1,5 @@
 #import <UIKit/UIKit.h>
+#import "../Shared/LGLegacyCompat.h"
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <float.h>
@@ -19,14 +20,13 @@ static void *kLGSettingsSliderVisualHostKey = &kLGSettingsSliderVisualHostKey;
 static void *kLGSettingsSegmentGlassKey = &kLGSettingsSegmentGlassKey;
 static void *kLGSettingsBarButtonGlassKey = &kLGSettingsBarButtonGlassKey;
 static void *kLGSettingsBarButtonStackGlassKey = &kLGSettingsBarButtonStackGlassKey;
-static void *kLGSettingsBackButtonKey = &kLGSettingsBackButtonKey;
-static void *kLGSettingsStockBackStateKey = &kLGSettingsStockBackStateKey;
+static void *kLGSettingsBarButtonGroupsKey = &kLGSettingsBarButtonGroupsKey;
 static BOOL gLGApplyingSettingsBarButtonTransform = NO;
-static void *kLGLiquidAssEntryFooterKey = &kLGLiquidAssEntryFooterKey;
 static void *kLGSettingsBarBackgroundStateKey =
     &kLGSettingsBarBackgroundStateKey;
 static void *kLGNavigationBackgroundAncestorKey = &kLGNavigationBackgroundAncestorKey;
 static void *kLGNavigationFadeRefreshPendingKey = &kLGNavigationFadeRefreshPendingKey;
+static void *kLGNavigationTopFadeKey = &kLGNavigationTopFadeKey;
 static BOOL gLGSettingsControlsEnabled = NO;
 static BOOL gLGTextButtonsEnabled = NO;
 static BOOL gLGNavigationTopFadeEnabled = NO;
@@ -34,32 +34,6 @@ static BOOL gLGSwitchControlsEnabled = NO;
 static BOOL gLGSliderControlsEnabled = NO;
 static BOOL gLGSegmentControlsEnabled = NO;
 static BOOL gLGControlsDiagnosticsEnabled = NO;
-
-static BOOL LGIsCarPlayControl(UIView *view) {
-    if (!view) return NO;
-    if (view.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomCarPlay) return YES;
-    UIWindow *window = view.window;
-    if (window) {
-        if (window.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomCarPlay) return YES;
-        if (window.screen.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomCarPlay) return YES;
-        NSString *winClass = NSStringFromClass(window.class);
-        if ([winClass containsString:@"CarPlay"] || [winClass hasPrefix:@"CP"]) return YES;
-        if (@available(iOS 13.0, *)) {
-            UIScene *scene = window.windowScene;
-            if (scene) {
-                if ([scene.session.role containsString:@"CarPlay"]) return YES;
-                if ([NSStringFromClass(scene.class) containsString:@"CarPlay"]) return YES;
-            }
-        }
-    }
-    return NO;
-}
-
-static id LGPreferenceSpecifierProperty(id specifier, NSString *key) {
-    SEL selector = NSSelectorFromString(@"propertyForKey:");
-    if (!specifier || ![specifier respondsToSelector:selector]) return nil;
-    return ((id (*)(id, SEL, NSString *))objc_msgSend)(specifier, selector, key);
-}
 
 
 typedef NS_ENUM(NSUInteger, LGControlsDiagnosticKind) {
@@ -194,7 +168,7 @@ static UIColor *LGNavigationTopFadeTint(void) {
 
 
 @implementation LGNavigationTopFadeView {
-    LGAdjustableBlurView *_blur;
+    LGBlurView *_blur;
     CAGradientLayer *_mask;
     CAGradientLayer *_tint;
 }
@@ -202,7 +176,7 @@ static UIColor *LGNavigationTopFadeTint(void) {
     self = [super initWithFrame:frame];
     if (!self) return nil;
     self.userInteractionEnabled = NO;
-    _blur = [[LGAdjustableBlurView alloc] initWithFrame:self.bounds
+    _blur = [[LGBlurView alloc] initWithFrame:self.bounds
                                              blurRadius:kLGNavigationTopFadeBlurRadius];
     [self addSubview:_blur];
     _mask = [CAGradientLayer layer];
@@ -279,7 +253,19 @@ static UIView *LGNavigationBarDirectBackground(UINavigationBar *bar) {
     return nil;
 }
 
+static UINavigationBar *LGNavigationBarOwner(UIView *view) {
+    for (UIView *ancestor = view.superview; ancestor; ancestor = ancestor.superview)
+        if ([ancestor isKindOfClass:UINavigationBar.class]) return (UINavigationBar *)ancestor;
+    return nil;
+}
+
+static UIView *LGNavigationSidebarHost(UINavigationBar *bar) {
+    return [objc_getAssociatedObject(bar, NSSelectorFromString(@"lg_sidebarContentHost")) anyObject];
+}
+
 static UIView *LGNavigationTopFadeForBar(UINavigationBar *bar) {
+    UIView *fade = objc_getAssociatedObject(bar, kLGNavigationTopFadeKey);
+    if (fade.superview) return fade;
     Class fadeClass = NSClassFromString(@"LGNavigationTopFadeView");
     for (UIView *subview in bar.subviews)
         if (fadeClass && [subview isKindOfClass:fadeClass]) return subview;
@@ -305,6 +291,7 @@ static NSArray<UIView *> *LGNavigationBarAnchoredBackgrounds(UINavigationBar *ba
     UIWindow *window = bar.window;
     if (!backgroundClass || !window) return @[];
     UIView *topBackground = LGNavigationBarDirectBackground(bar);
+    if (topBackground && LGNavigationSidebarHost(bar)) return @[topBackground];
     if (!topBackground || !LGNavigationBarBackgroundIsAtTop(topBackground)) return @[];
     NSMutableArray<UIView *> *backgrounds = [NSMutableArray array];
     NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithArray:window.subviews];
@@ -312,6 +299,8 @@ static NSArray<UIView *> *LGNavigationBarAnchoredBackgrounds(UINavigationBar *ba
         UIView *view = stack.lastObject;
         [stack removeLastObject];
         if ([view isKindOfClass:backgroundClass]) {
+            UINavigationBar *owner = LGNavigationBarOwner(view);
+            if (owner && owner != bar) continue;
             [backgrounds addObject:view];
             LGMarkNavigationBackgroundAncestors(view);
         }
@@ -351,6 +340,11 @@ static CGRect LGNavigationBarTopBackgroundFrame(UINavigationBar *bar) {
 }
 
 static BOOL LGNavigationBarHasVisibleLargeTitle(UINavigationBar *bar) {
+    if (LGNavigationSidebarHost(bar)) {
+        NSNumber *expanded = objc_getAssociatedObject(bar,
+            NSSelectorFromString(@"lg_sidebarVirtualLargeTitleExpanded"));
+        return expanded ? expanded.boolValue : YES;
+    }
     Class titleClass = NSClassFromString(@"_UINavigationBarLargeTitleView");
     if (!bar || !titleClass) return NO;
     NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithArray:bar.subviews];
@@ -371,6 +365,12 @@ static BOOL LGNavigationBarHasVisibleLargeTitle(UINavigationBar *bar) {
 }
 
 static void LGPositionNavigationTopFade(UINavigationBar *bar, UIView *fade) {
+    UIView *sidebar = LGNavigationSidebarHost(bar);
+    if (sidebar) {
+        if (fade.superview != sidebar) [sidebar addSubview:fade];
+        [sidebar bringSubviewToFront:fade];
+        return;
+    }
     UIView *background = LGNavigationBarDirectBackground(bar);
     if (!background || !fade) return;
     NSUInteger fadeIndex = [bar.subviews indexOfObjectIdenticalTo:fade];
@@ -394,7 +394,9 @@ static UIView *LGEnsureNavigationTopFadeForBar(UINavigationBar *bar, BOOL animat
     UIWindow *window = bar.window;
     if (!window) return nil;
     UIView *fade = LGNavigationTopFadeForBar(bar);
-    BOOL animateFrame = animated && fade.superview == bar;
+    UIView *sidebar = LGNavigationSidebarHost(bar);
+    UIView *host = sidebar ?: bar;
+    BOOL animateFrame = animated && fade.superview == host;
     if (!fade) {
         fade = [[LGNavigationTopFadeView alloc] initWithFrame:CGRectZero];
         fade.alpha = 0.0;
@@ -402,7 +404,16 @@ static UIView *LGEnsureNavigationTopFadeForBar(UINavigationBar *bar, BOOL animat
                                 UIViewAutoresizingFlexibleBottomMargin;
     }
     frame.size.height += kLGNavigationTopFadeTaper;
-    CGRect targetFrame = [bar convertRect:frame fromView:window];
+    if (!sidebar && bar.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomPad &&
+        [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.Preferences"]) {
+        frame.origin.x = CGRectGetMinX(window.bounds);
+        frame.size.width = CGRectGetWidth(window.bounds);
+    }
+    CGRect targetFrame = [host convertRect:frame fromView:window];
+    if (sidebar) {
+        targetFrame = CGRectMake(0.0, 0.0, CGRectGetWidth(sidebar.bounds),
+                                MAX(0.0, CGRectGetMaxY(targetFrame)));
+    }
     if (animateFrame && !CGRectEqualToRect(fade.frame, targetFrame)) {
         [UIView animateWithDuration:0.2 delay:0.0
                             options:UIViewAnimationOptionBeginFromCurrentState |
@@ -413,6 +424,7 @@ static UIView *LGEnsureNavigationTopFadeForBar(UINavigationBar *bar, BOOL animat
         fade.frame = targetFrame;
     }
     LGPositionNavigationTopFade(bar, fade);
+    objc_setAssociatedObject(bar, kLGNavigationTopFadeKey, fade, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return fade;
 }
 
@@ -449,12 +461,14 @@ static void LGHideNavigationBarBackground(UINavigationBar *bar) {
     if (!backgroundClass || !window) return;
     NSArray<UIView *> *anchored = LGNavigationBarAnchoredBackgrounds(bar);
     BOOL shouldHide = gLGNavigationTopFadeEnabled && anchored.count == 1 &&
-                      !LGNavigationBarHasVisibleLargeTitle(bar);
+                      (LGNavigationSidebarHost(bar) || !LGNavigationBarHasVisibleLargeTitle(bar));
     NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithArray:window.subviews];
     while (stack.count) {
         UIView *view = stack.lastObject;
         [stack removeLastObject];
         if ([view isKindOfClass:backgroundClass]) {
+            UINavigationBar *owner = LGNavigationBarOwner(view);
+            if (owner && owner != bar) continue;
             NSDictionary *original = objc_getAssociatedObject(view, kLGSettingsBarBackgroundStateKey);
             if (!shouldHide || ![anchored containsObject:view]) {
                 if (original) {
@@ -496,16 +510,6 @@ static void LGUpdateNavigationTopFadeForBarAnimated(UINavigationBar *bar, BOOL a
 
 static void LGUpdateNavigationTopFadeForBar(UINavigationBar *bar) {
     LGUpdateNavigationTopFadeForBarAnimated(bar, NO);
-}
-
-static BOOL LGInsideLiquidAssPrefs(UIView *view) {
-    for (UIResponder *r = view; r; r = r.nextResponder) {
-        if (![r isKindOfClass:UIViewController.class]) continue;
-        NSBundle *bundle = [NSBundle bundleForClass:r.class];
-        if ([bundle.bundleIdentifier isEqualToString:@"dylv.liquidassprefs"] ||
-            [NSStringFromClass(r.class) hasPrefix:@"LG"]) return YES;
-    }
-    return NO;
 }
 
 
@@ -556,14 +560,7 @@ static void LGSuppressNativeSliderContents(UISlider *owner,
 }
 
 static UIView *LGSettingsSliderOverlayContainer(UISlider *owner) {
-    // mount outside the stock slider so value labels stay untouched
-    UIView *start = owner.superview ?: owner;
-    UIView *container = start;
-    for (UIView *candidate = start; candidate; candidate = candidate.superview) {
-        if ([candidate isKindOfClass:UIScrollView.class]) break;
-        container = candidate;
-    }
-    return container;
+    return owner.superview ?: owner;
 }
 
 static CGRect LGSettingsSliderOverlayFrame(UISlider *owner, UIView *container) {
@@ -605,8 +602,8 @@ static void LGInstallSettingsSwitch(UISwitch *owner) {
     }
     if (!owner.window ||
         [owner isKindOfClass:LGPrefsLiquidSwitch.class] ||
-        LGInsideLiquidAssPrefs(owner) ||
-        LGIsCarPlayControl(owner)) return;
+        LGViewIsInLiquidAssPrefs(owner) ||
+        LGViewIsCarPlay(owner)) return;
 
     LGPrefsLiquidSwitch *overlay =
         objc_getAssociatedObject(owner, kLGSettingsSwitchOverlayKey);
@@ -615,13 +612,13 @@ static void LGInstallSettingsSwitch(UISwitch *owner) {
         overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth |
                                    UIViewAutoresizingFlexibleHeight;
         __weak UISwitch *weakOwner = owner;
-        [overlay addAction:[UIAction actionWithHandler:^(UIAction *action) {
+        LGAddControlHandler(overlay, UIControlEventValueChanged, ^(UIControl *action) {
             UISwitch *strongOwner = weakOwner;
-            LGPrefsLiquidSwitch *sender = (LGPrefsLiquidSwitch *)action.sender;
+            LGPrefsLiquidSwitch *sender = (LGPrefsLiquidSwitch *)action;
             if (!strongOwner) return;
             [strongOwner setOn:sender.isOn animated:NO];
             [strongOwner sendActionsForControlEvents:UIControlEventValueChanged];
-        }] forControlEvents:UIControlEventValueChanged];
+        });
         objc_setAssociatedObject(owner, kLGSettingsSwitchOverlayKey, overlay,
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [owner addSubview:overlay];
@@ -699,17 +696,6 @@ static void LGSegmentSetGestureClipping(LGSegmentMotionState *state,
                                         UISegmentedControl *control,
                                         BOOL clipping);
 
-static BOOL LGIsRTLControl(UIView *view) {
-    if (@available(iOS 9.0, *)) {
-        if (view && view.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft)
-            return YES;
-        if ([UIView userInterfaceLayoutDirectionForSemanticContentAttribute:
-                view ? view.semanticContentAttribute : UISemanticContentAttributeUnspecified] == UIUserInterfaceLayoutDirectionRightToLeft)
-            return YES;
-    }
-    return [UIApplication sharedApplication].userInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
-}
-
 static const CGFloat kLGSegmentShapeScale = 0.70;
 static NSArray<UIView *> *LGSegmentViews(UISegmentedControl *control) {
     NSMutableArray<UIView *> *segments = [NSMutableArray array];
@@ -717,7 +703,7 @@ static NSArray<UIView *> *LGSegmentViews(UISegmentedControl *control) {
         if ([NSStringFromClass(subview.class) isEqualToString:@"UISegment"])
             [segments addObject:subview];
     }
-    const BOOL isRTL = LGIsRTLControl(control);
+    const BOOL isRTL = LGViewIsRTL(control);
     [segments sortUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
         CGFloat ax = CGRectGetMinX(a.frame), bx = CGRectGetMinX(b.frame);
         if (isRTL)
@@ -971,9 +957,9 @@ static void LGInstallSettingsSegment(UISegmentedControl *control) {
         return;
     }
     if (!control.window ||
-        (LGInsideLiquidAssPrefs(control) &&
+        (LGViewIsInLiquidAssPrefs(control) &&
          ![control.accessibilityIdentifier hasSuffix:@".SpecularMode"]) ||
-        LGIsCarPlayControl(control)) return;
+        LGViewIsCarPlay(control)) return;
 
     UIImageView *indicator = LGSegmentSelectionIndicator(control);
     if (!indicator) return;
@@ -1197,8 +1183,8 @@ static void LGInstallSettingsSlider(UISlider *owner) {
     }
     if (!owner.window ||
         [owner isKindOfClass:LGPrefsLiquidSlider.class] ||
-        LGInsideLiquidAssPrefs(owner) ||
-        LGIsCarPlayControl(owner)) return;
+        LGViewIsInLiquidAssPrefs(owner) ||
+        LGViewIsCarPlay(owner)) return;
     if (!LGSliderUsesStockArtwork(owner)) {
         LGRemoveSettingsSliderOverlay(owner);
         return;
@@ -1213,13 +1199,13 @@ static void LGInstallSettingsSlider(UISlider *owner) {
     if (!overlay) {
         overlay = [[LGPrefsLiquidSlider alloc] initWithFrame:CGRectZero];
         __weak UISlider *weakOwner = owner;
-        [overlay addAction:[UIAction actionWithHandler:^(UIAction *action) {
+        LGAddControlHandler(overlay, UIControlEventValueChanged, ^(UIControl *action) {
             UISlider *strongOwner = weakOwner;
-            LGPrefsLiquidSlider *sender = (LGPrefsLiquidSlider *)action.sender;
+            LGPrefsLiquidSlider *sender = (LGPrefsLiquidSlider *)action;
             if (!strongOwner) return;
             [strongOwner setValue:sender.value animated:NO];
             [strongOwner sendActionsForControlEvents:UIControlEventValueChanged];
-        }] forControlEvents:UIControlEventValueChanged];
+        });
         objc_setAssociatedObject(owner, kLGSettingsSliderOverlayKey, overlay,
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
@@ -1311,28 +1297,28 @@ static void LGInstallSettingsSlider(UISlider *owner) {
     [container bringSubviewToFront:overlay];
 }
 
+static NSAttributedString *LGNavigationLabelText(NSAttributedString *text);
+
 static void LGColorSettingsBarButtonLabels(UIView *view) {
-    if ([NSStringFromClass(view.class) isEqualToString:@"_UIModernBarButton"] &&
-        [view isKindOfClass:UIButton.class]) {
+    if ([view isKindOfClass:UIButton.class]) {
         UIButton *button = (UIButton *)view;
-        button.tintColor = UIColor.labelColor;
-        [button setTitleColor:UIColor.labelColor forState:UIControlStateNormal];
-        [button setTitleColor:UIColor.labelColor forState:UIControlStateHighlighted];
+        if (![button.tintColor isEqual:UIColor.labelColor]) button.tintColor = UIColor.labelColor;
+        if (![[button titleColorForState:UIControlStateNormal] isEqual:UIColor.labelColor])
+            [button setTitleColor:UIColor.labelColor forState:UIControlStateNormal];
+        if (![[button titleColorForState:UIControlStateHighlighted] isEqual:UIColor.labelColor])
+            [button setTitleColor:UIColor.labelColor forState:UIControlStateHighlighted];
     }
-    // For _UITAMICAdaptorView child UIButtons: tint their image views
-    // (template SF symbol icons) with the label color.
-    if ([view isKindOfClass:UIButton.class] &&
-        [NSClassFromString(@"_UITAMICAdaptorView") isEqual:nil] == NO &&
-        [view.superview isKindOfClass:NSClassFromString(@"_UITAMICAdaptorView")]) {
-        UIButton *btn = (UIButton *)view;
-        btn.tintColor = UIColor.labelColor;
+    if ([view isKindOfClass:UILabel.class]) {
+        UILabel *label = (UILabel *)view;
+        if (![label.textColor isEqual:UIColor.labelColor]) label.textColor = UIColor.labelColor;
+        if (label.attributedText.length) {
+            NSAttributedString *text = LGNavigationLabelText(label.attributedText);
+            if (![label.attributedText isEqualToAttributedString:text]) label.attributedText = text;
+        }
     }
-    if ([view isKindOfClass:UILabel.class])
-        ((UILabel *)view).textColor = UIColor.labelColor;
     if ([view isKindOfClass:UIImageView.class]) {
         UIImageView *iv = (UIImageView *)view;
-        // Only force tint on template-mode images (symbol icons)
-        if (iv.image.renderingMode == UIImageRenderingModeAlwaysTemplate)
+        if (iv.image.renderingMode != UIImageRenderingModeAlwaysOriginal && ![iv.tintColor isEqual:UIColor.labelColor])
             iv.tintColor = UIColor.labelColor;
     }
     for (UIView *subview in view.subviews)
@@ -1340,7 +1326,11 @@ static void LGColorSettingsBarButtonLabels(UIView *view) {
 }
 
 static BOOL LGBarButtonContainsText(UIView *view) {
-    if ([view isKindOfClass:UILabel.class] && ((UILabel *)view).text.length) return YES;
+    if ([view isKindOfClass:LGButtonView.class]) return NO;
+    if ([view isKindOfClass:UIButton.class] &&
+        (((UIButton *)view).currentTitle.length || ((UIButton *)view).currentAttributedTitle.length)) return YES;
+    if ([view isKindOfClass:UILabel.class] &&
+        (((UILabel *)view).text.length || ((UILabel *)view).attributedText.length)) return YES;
     for (UIView *subview in view.subviews)
         if (LGBarButtonContainsText(subview)) return YES;
     return NO;
@@ -1348,14 +1338,11 @@ static BOOL LGBarButtonContainsText(UIView *view) {
 
 @interface LGSettingsBarButtonPhysicsView : LGButtonView
 @property (nonatomic, weak) UIView *nativeButton;
+@property (nonatomic, strong) NSHashTable<UIView *> *nativeMembers;
+@property (nonatomic, strong) NSMapTable<UIView *, NSNumber *> *nativeMemberOffsets;
 @property (nonatomic, assign) CGPoint nativeContentOffset;
 @property (nonatomic, assign) BOOL iconOnly;
-@property (nonatomic, strong) CADisplayLink *layoutDisplayLink;
-@property (nonatomic, assign) CGRect layoutStartFrame;
-@property (nonatomic, assign) CGRect layoutTargetFrame;
-@property (nonatomic, assign) CGRect layoutContentFrame;
-@property (nonatomic, assign) CFTimeInterval layoutStartTime;
-@property (nonatomic, assign) NSTimeInterval layoutDuration;
+@property (nonatomic, strong) NSMapTable<UIView *, NSNumber *> *nativeBackContents;
 @end
 
 static void LGCenterSettingsBarButtonContent(UIView *button,
@@ -1363,44 +1350,10 @@ static void LGCenterSettingsBarButtonContent(UIView *button,
                                              CGRect content);
 
 @implementation LGSettingsBarButtonPhysicsView
-- (void)lg_stopLayoutAnimation {
-    [self.layoutDisplayLink invalidate];
-    self.layoutDisplayLink = nil;
-}
-
-- (void)lg_layoutTick:(CADisplayLink *)link {
-    if (!self.window || self.isPressed) {
-        [self lg_stopLayoutAnimation];
-        return;
-    }
-    CGFloat progress = MIN(1.0, MAX(0.0,
-        (link.timestamp - self.layoutStartTime) / self.layoutDuration));
-    CGFloat eased = progress * progress * (3.0 - 2.0 * progress);
-    CGRect start = self.layoutStartFrame;
-    CGRect target = self.layoutTargetFrame;
-    CGRect frame = CGRectMake(start.origin.x + (target.origin.x - start.origin.x) * eased,
-                              start.origin.y + (target.origin.y - start.origin.y) * eased,
-                              start.size.width + (target.size.width - start.size.width) * eased,
-                              start.size.height + (target.size.height - start.size.height) * eased);
-    [UIView performWithoutAnimation:^{
-        [self updateLayoutWithFrame:frame];
-        LGCenterSettingsBarButtonContent(self.nativeButton, self, self.layoutContentFrame);
-        [self layoutIfNeeded];
-    }];
-    if (progress >= 1.0) [self lg_stopLayoutAnimation];
-}
-
-- (void)lg_animateLayoutToFrame:(CGRect)frame content:(CGRect)content duration:(NSTimeInterval)duration {
-    self.layoutContentFrame = content;
-    if (self.layoutDisplayLink && CGRectEqualToRect(self.layoutTargetFrame, frame)) return;
-    self.layoutStartFrame = self.frame;
-    self.layoutTargetFrame = frame;
-    self.layoutStartTime = CACurrentMediaTime();
-    self.layoutDuration = MAX(duration, 0.001);
-    if (!self.layoutDisplayLink) {
-        self.layoutDisplayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(lg_layoutTick:)];
-        [self.layoutDisplayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
-    }
+- (instancetype)initWithFrame:(CGRect)frame title:(NSString *)title blurRadius:(CGFloat)blurRadius {
+    self = [super initWithFrame:frame title:title blurRadius:blurRadius];
+    if (self) self.innerGlowView.brightness = 0.60;
+    return self;
 }
 
 - (void)unclipHierarchy {
@@ -1432,9 +1385,9 @@ static void LGCenterSettingsBarButtonContent(UIView *button,
         }
     }
     CGPoint target = CGPointMake(width * 0.5 + deltaX, height * 0.5 + deltaY);
-    CGPoint current = self.innerGlowView.center;
-    self.innerGlowView.center = CGPointMake(current.x + (target.x - current.x) * 0.20,
-                                            current.y + (target.y - current.y) * 0.20);
+    CGPoint current = self.innerGlowView.glowPoint;
+    [self.innerGlowView moveToPoint:CGPointMake(current.x + (target.x - current.x) * 0.20,
+                                               current.y + (target.y - current.y) * 0.20)];
 }
 
 - (void)updateGlowPositionWithTouchPoint:(CGPoint)point
@@ -1446,26 +1399,28 @@ static void LGCenterSettingsBarButtonContent(UIView *button,
 }
 
 - (void)lg_transformNativeContent:(CGAffineTransform)transform {
+    if (self.nativeBackContents.count || (!self.nativeButton && !self.nativeMembers)) return;
     transform.tx += self.nativeContentOffset.x;
     transform.ty += self.nativeContentOffset.y;
     gLGApplyingSettingsBarButtonTransform = YES;
     Class adaptorClass = NSClassFromString(@"_UITAMICAdaptorView");
     Class barButtonClass = NSClassFromString(@"_UIButtonBarButton");
-    BOOL stackContent = objc_getAssociatedObject(self.nativeButton,
-        kLGSettingsBarButtonStackGlassKey) == self;
-    NSMutableArray<UIView *> *views = [NSMutableArray arrayWithArray:self.nativeButton.subviews];
+    BOOL stackContent = self.nativeMembers != nil;
+    NSMutableArray<UIView *> *views = [NSMutableArray arrayWithArray:
+        stackContent ? self.nativeMembers.allObjects : self.nativeButton.subviews];
     while (views.count) {
         UIView *view = views.lastObject;
         [views removeLastObject];
-        // Never recurse into the glass itself (it's a sibling inside _UITAMICAdaptorView)
         if ([view isKindOfClass:[LGSettingsBarButtonPhysicsView class]]) continue;
         if (stackContent &&
             ((barButtonClass && [view isKindOfClass:barButtonClass]) ||
-             (adaptorClass && [view isKindOfClass:adaptorClass]))) {
-            CGPoint offset = CGPointMake(view.center.x - self.center.x,
+             (adaptorClass && [view isKindOfClass:adaptorClass]) ||
+             [view isKindOfClass:UIButton.class])) {
+            CGFloat spacing = [[self.nativeMemberOffsets objectForKey:view] doubleValue];
+            CGPoint offset = CGPointMake(view.center.x + spacing - self.center.x,
                                          view.center.y - self.center.y);
             CGAffineTransform contentTransform = transform;
-            contentTransform.tx += offset.x * (transform.a - 1.0) + offset.y * transform.c;
+            contentTransform.tx += spacing + offset.x * (transform.a - 1.0) + offset.y * transform.c;
             contentTransform.ty += offset.x * transform.b + offset.y * (transform.d - 1.0);
             view.transform = contentTransform;
             continue;
@@ -1482,9 +1437,6 @@ static void LGCenterSettingsBarButtonContent(UIView *button,
             view.transform = contentTransform;
             continue;
         }
-        // For _UITAMICAdaptorView buttons in iconOnly mode: transform the child UIButton
-        // directly (like _UIModernBarButton) so UIButton's own layout pass can't reset
-        // the UIImageView's transform and kill the drag translation.
         if (self.iconOnly && adaptorClass &&
             [self.nativeButton isKindOfClass:adaptorClass] &&
             [view isKindOfClass:UIButton.class]) {
@@ -1499,81 +1451,23 @@ static void LGCenterSettingsBarButtonContent(UIView *button,
     gLGApplyingSettingsBarButtonTransform = NO;
 }
 
-- (void)handleTouchDownAtPoint:(CGPoint)point {
-    [self lg_stopLayoutAnimation];
-    if (self.iconOnly) {
-        [super handleTouchDownAtPoint:point];
-        [UIView animateWithDuration:0.18 delay:0
-            usingSpringWithDamping:0.55 initialSpringVelocity:1.2
-            options:UIViewAnimationOptionAllowUserInteraction |
-                    UIViewAnimationOptionBeginFromCurrentState animations:^{
-            [self lg_transformNativeContent:CGAffineTransformMakeScale(1.10, 1.10)];
-        } completion:nil];
-        return;
-    }
-    [super handleTouchDownAtPoint:point];
-    [UIView animateWithDuration:0.18 delay:0
-        usingSpringWithDamping:0.55 initialSpringVelocity:1.2
-        options:UIViewAnimationOptionAllowUserInteraction |
-                UIViewAnimationOptionBeginFromCurrentState animations:^{
-        [self lg_transformNativeContent:CGAffineTransformMakeScale(1.10, 1.10)];
-    } completion:nil];
+- (void)updateShapeWithTransform:(CGAffineTransform)transform
+                         shiftX:(CGFloat)shiftX shiftY:(CGFloat)shiftY {
+    transform.a = 1.0 + (transform.a - 1.0) * 0.85;
+    transform.d = 1.0 + (transform.d - 1.0) * 0.85;
+    [super updateShapeWithTransform:transform shiftX:shiftX shiftY:shiftY];
+    [self lg_transformNativeContent:transform];
 }
 
 - (void)handleTouchMovedToPoint:(CGPoint)point {
-    if (self.iconOnly) {
-        [super handleTouchMovedToPoint:point];
-        [self lg_transformNativeContent:self.backgroundContainer.transform];
-        return;
-    }
-    if (!self.isPressed) {
-        [self handleTouchDownAtPoint:point];
-        return;
-    }
-
-    CGFloat deltaX = point.x - self.touchStartPoint.x;
-    CGFloat deltaY = point.y - self.touchStartPoint.y;
-    CGFloat distance = hypot(deltaX, deltaY);
-    CGFloat effect = 50.0 * (1.0 - 1.0 / (distance * 0.025 + 1.0));
-    CGFloat effectX = distance > 0.001 ? deltaX / distance * effect : 0.0;
-    CGFloat effectY = distance > 0.001 ? deltaY / distance * effect : 0.0;
-    CGFloat stretchX = 1.10 * (1.0 + fabs(effectX) * 0.003);
-    CGFloat stretchY = 1.10 * (1.0 + fabs(effectY) * 0.006);
-    CGFloat shiftX = effectX * 0.5;
-    CGFloat shiftY = effectY * 0.5;
-
-    CGAffineTransform transform = CGAffineTransformConcat(
-        CGAffineTransformMakeTranslation(shiftX, shiftY),
-        CGAffineTransformMakeScale(stretchX, stretchY));
-    self.backgroundContainer.transform = transform;
-    [self lg_transformNativeContent:transform];
-    [self lg_updateGlowAtPoint:point shiftX:shiftX shiftY:shiftY
-                         width:CGRectGetWidth(self.bounds) * stretchX
-                        height:CGRectGetHeight(self.bounds) * stretchY];
-    CGFloat glowScale = 1.0 + MIN(distance * 0.002, 0.18);
-    self.innerGlowView.transform = CGAffineTransformMakeScale(glowScale, glowScale);
-    self.innerGlowView.alpha = MIN(0.22 + distance * 0.0004, 0.30);
+    [super handleTouchMovedToPoint:point];
+    CGAffineTransform transform = self.backgroundContainer.transform;
+    if (!self.iconOnly)
+        [self lg_updateGlowAtPoint:point shiftX:transform.tx shiftY:transform.ty
+                             width:CGRectGetWidth(self.bounds) * transform.a
+                            height:CGRectGetHeight(self.bounds) * transform.d];
 }
 
-- (void)handleTouchEnded {
-    if (self.iconOnly) {
-        [super handleTouchEnded];
-        [UIView animateWithDuration:0.52 delay:0
-            usingSpringWithDamping:0.44 initialSpringVelocity:1.8
-            options:UIViewAnimationOptionAllowUserInteraction |
-                    UIViewAnimationOptionBeginFromCurrentState animations:^{
-            [self lg_transformNativeContent:CGAffineTransformIdentity];
-        } completion:nil];
-        return;
-    }
-    [super handleTouchEnded];
-    [UIView animateWithDuration:0.52 delay:0
-        usingSpringWithDamping:0.44 initialSpringVelocity:1.8
-        options:UIViewAnimationOptionAllowUserInteraction |
-                UIViewAnimationOptionBeginFromCurrentState animations:^{
-        [self lg_transformNativeContent:CGAffineTransformIdentity];
-    } completion:nil];
-}
 @end
 
 
@@ -1586,12 +1480,17 @@ static BOOL LGBarButtonContainsVisibleImage(UIView *view) {
     return NO;
 }
 
+static UIView *LGSettingsDescendantNamed(UIView *root, NSString *name);
+
 static CGRect LGSettingsBarButtonGlassFrame(UIView *button, CGRect content,
                                             BOOL iconOnly) {
     CGFloat height = 44.0;
     CGRect bounds = button.bounds;
     if (iconOnly) {
         CGFloat originX = round(CGRectGetMidX(bounds) - height * 0.5);
+        if (LGSettingsDescendantNamed(button, @"_UIBackButtonMaskView"))
+            originX = button.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft
+                ? CGRectGetMaxX(bounds) - height : CGRectGetMinX(bounds);
         if ([button.superview isKindOfClass:NSClassFromString(@"_UINavigationBarContentView")]) {
             BOOL onLeft = CGRectGetMidX([button convertRect:bounds toView:button.window]) <
                           CGRectGetMidX(button.window.bounds);
@@ -1605,7 +1504,8 @@ static CGRect LGSettingsBarButtonGlassFrame(UIView *button, CGRect content,
                           height, height);
     }
 
-    CGFloat padding = LGBarButtonContainsVisibleImage(button) ? 16.0 : 24.0;
+    BOOL backButton = LGSettingsDescendantNamed(button, @"_UIBackButtonMaskView") != nil;
+    CGFloat padding = !backButton && LGBarButtonContainsVisibleImage(button) ? 16.0 : 24.0;
     CGFloat width = MAX(height, CGRectGetWidth(content) + padding);
     CGFloat originX = round(CGRectGetMidX(content) - width * 0.5);
     UIView *container = button.superview;
@@ -1623,9 +1523,10 @@ static CGRect LGSettingsBarButtonGlassFrame(UIView *button, CGRect content,
             CGRect siblingFrame = [sibling convertRect:sibling.bounds toView:container];
             if (CGRectIntersectsRect(buttonFrame, siblingFrame)) continue;
             LGSettingsBarButtonPhysicsView *siblingGlass =
-                objc_getAssociatedObject(sibling, kLGSettingsBarButtonGlassKey);
+                objc_getAssociatedObject(sibling, kLGSettingsBarButtonGlassKey) ?:
+                objc_getAssociatedObject(sibling, kLGSettingsBarButtonStackGlassKey);
             CGRect neighborFrame = siblingGlass
-                ? [sibling convertRect:siblingGlass.frame toView:container]
+                ? [siblingGlass convertRect:siblingGlass.bounds toView:container]
                 : siblingFrame;
             if (CGRectGetMidX(siblingFrame) < CGRectGetMidX(buttonFrame)) {
                 minimumOrigin = MAX(minimumOrigin,
@@ -1668,11 +1569,63 @@ static UIView *LGSettingsDescendantNamed(UIView *root, NSString *name) {
     return nil;
 }
 
+static BOOL LGNavigationViewHasGlass(UIView *view, NSUInteger depth) {
+    UIView *glass = objc_getAssociatedObject(view, kLGSettingsBarButtonGlassKey) ?:
+        objc_getAssociatedObject(view, kLGSettingsBarButtonStackGlassKey);
+    if (glass.superview && !glass.hidden) return YES;
+    if (depth >= 3) return NO;
+    for (UIView *child in view.subviews)
+        if (LGNavigationViewHasGlass(child, depth + 1)) return YES;
+    return NO;
+}
+
+static BOOL LGNavigationContentNeedsUnclipping(id view) {
+    return gLGTextButtonsEnabled &&
+        [view isKindOfClass:NSClassFromString(@"_UINavigationBarContentView")] &&
+        LGNavigationViewHasGlass(view, 0);
+}
+
+static BOOL LGNavigationLabelHasGlass(UIView *label) {
+    if (!gLGTextButtonsEnabled) return NO;
+    for (UIView *parent = label; parent; parent = parent.superview) {
+        UIView *glass = objc_getAssociatedObject(parent, kLGSettingsBarButtonGlassKey) ?:
+            objc_getAssociatedObject(parent, kLGSettingsBarButtonStackGlassKey);
+        if (glass.superview && !glass.hidden) return YES;
+    }
+    return NO;
+}
+
+static NSAttributedString *LGNavigationLabelText(NSAttributedString *text) {
+    if (!text.length) return text;
+    NSMutableAttributedString *fixed = [text mutableCopy];
+    [fixed addAttribute:NSForegroundColorAttributeName value:UIColor.labelColor
+                 range:NSMakeRange(0, fixed.length)];
+    return fixed;
+}
+
+static CGRect LGNavigationGlassCaptureRect(UIView *root, UIView *view, CGRect rect, NSUInteger depth) {
+    UIView *glass = objc_getAssociatedObject(view, kLGSettingsBarButtonGlassKey) ?:
+        objc_getAssociatedObject(view, kLGSettingsBarButtonStackGlassKey);
+    if (glass.superview && !glass.hidden && [glass isDescendantOfView:root])
+        rect = CGRectUnion(rect, [glass convertRect:glass.bounds toView:root]);
+    if (depth < 3)
+        for (UIView *child in view.subviews)
+            rect = LGNavigationGlassCaptureRect(root, child, rect, depth + 1);
+    return rect;
+}
+
+static CGRect LGNavigationSnapshotPlacement(CGRect requested, CGRect capture) {
+    return CGRectMake(CGRectGetMinX(capture) - CGRectGetMinX(requested),
+        CGRectGetMinY(capture) - CGRectGetMinY(requested), capture.size.width, capture.size.height);
+}
+
 static CGRect LGSettingsBarButtonContentFrame(UIView *button) {
     CGRect content = CGRectNull;
     for (UIView *view in button.subviews) {
         NSString *cls = NSStringFromClass(view.class);
-        if ([cls isEqualToString:@"_UIModernBarButton"] || [view isKindOfClass:[UIButton class]]) {
+        BOOL directContent = [button isKindOfClass:UIButton.class] &&
+            ([view isKindOfClass:UILabel.class] || [view isKindOfClass:UIImageView.class]);
+        if ([cls isEqualToString:@"_UIModernBarButton"] || [view isKindOfClass:UIButton.class] || directContent) {
             if (view.hidden || CGRectGetWidth(view.bounds) < 4.0 ||
                 CGRectGetHeight(view.bounds) < 4.0) continue;
             CGRect stableFrame = CGRectMake(view.center.x - CGRectGetWidth(view.bounds) * 0.5,
@@ -1689,8 +1642,9 @@ static void LGCenterSettingsBarButtonContent(UIView *button,
                                              LGSettingsBarButtonPhysicsView *glass,
                                              CGRect content) {
     if (glass.isPressed) return;
-    glass.nativeContentOffset = CGPointMake(CGRectGetMidX(glass.frame) - CGRectGetMidX(content),
-                                            CGRectGetMidY(glass.frame) - CGRectGetMidY(content));
+    CGRect frame = glass.frame;
+    glass.nativeContentOffset = CGPointMake(CGRectGetMidX(frame) - CGRectGetMidX(content),
+                                            CGRectGetMidY(frame) - CGRectGetMidY(content));
     [glass lg_transformNativeContent:CGAffineTransformIdentity];
 }
 
@@ -1714,81 +1668,168 @@ static BOOL LGBarButtonAdaptorHasButton(UIView *view) {
     return NO;
 }
 
-static NSInteger LGCountSymbolButtonsInStack(UIView *stack) {
-    Class barButtonClass = NSClassFromString(@"_UIButtonBarButton");
-    Class adaptorClass = NSClassFromString(@"_UITAMICAdaptorView");
-    NSInteger count = 0;
-    for (UIView *sub in stack.subviews) {
-        if ((barButtonClass && [sub isKindOfClass:barButtonClass]) ||
-            (adaptorClass && [sub isKindOfClass:adaptorClass] &&
-             LGBarButtonAdaptorHasButton(sub))) {
-            if (LGBarButtonContainsText(sub)) return 0;
-            count++;
-        }
-    }
-    return count;
-}
+static void LGUpdateSettingsBarButtonGlass(UIView *button);
 
 static void LGUpdateSettingsBarButtonStackGlass(UIView *stack) {
-    LGSettingsBarButtonPhysicsView *glass =
-        objc_getAssociatedObject(stack, kLGSettingsBarButtonStackGlassKey);
-    if (glass && glass.isPressed) return;
-
-    NSInteger buttonCount = LGCountSymbolButtonsInStack(stack);
-    if (!gLGTextButtonsEnabled || !LGIsNavigationContentBarButton(stack) || buttonCount < 2) {
-        [glass removeFromSuperview];
-        objc_setAssociatedObject(stack, kLGSettingsBarButtonStackGlassKey, nil,
-                                 OBJC_ASSOCIATION_ASSIGN);
-        return;
+    Class barButtonClass = NSClassFromString(@"_UIButtonBarButton");
+    Class adaptorClass = NSClassFromString(@"_UITAMICAdaptorView");
+    NSMutableArray<UIView *> *buttons = [NSMutableArray array];
+    for (UIView *sub in [stack.subviews copy]) {
+        objc_setAssociatedObject(sub, kLGSettingsBarButtonStackGlassKey, nil, OBJC_ASSOCIATION_ASSIGN);
+        if ([sub isKindOfClass:UIButton.class] ||
+            (barButtonClass && [sub isKindOfClass:barButtonClass]) ||
+            (adaptorClass && [sub isKindOfClass:adaptorClass] && LGBarButtonAdaptorHasButton(sub)))
+            [buttons addObject:sub];
     }
-
-    // Color labels inside all child buttons
-    for (UIView *sub in stack.subviews)
-        LGColorSettingsBarButtonLabels(sub);
-
-    CGRect stackBounds = stack.bounds;
-    CGFloat height = 44.0;
-    CGRect frame = CGRectMake(-8.0,
-                              round((CGRectGetHeight(stackBounds) - height) * 0.5),
-                              CGRectGetWidth(stackBounds) + 16.0, height);
-    if (!glass) {
-        glass = [[LGSettingsBarButtonPhysicsView alloc]
-            initWithFrame:frame title:@"" blurRadius:2.0];
-        glass.nativeButton = stack;
-        glass.iconOnly = NO;
-        glass.userInteractionEnabled = NO;
-        glass.layer.zPosition = -1.0;
-        [stack insertSubview:glass atIndex:0];
-        objc_setAssociatedObject(stack, kLGSettingsBarButtonStackGlassKey, glass,
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    } else {
-        [glass updateLayoutWithFrame:frame];
+    [buttons sortUsingComparator:^NSComparisonResult(UIView *left, UIView *right) {
+        if (left.center.x < right.center.x) return NSOrderedAscending;
+        if (left.center.x > right.center.x) return NSOrderedDescending;
+        return NSOrderedSame;
+    }];
+    NSArray<LGSettingsBarButtonPhysicsView *> *oldGroups = objc_getAssociatedObject(stack, kLGSettingsBarButtonGroupsKey);
+    NSMutableArray<NSArray<UIView *> *> *runs = [NSMutableArray array];
+    NSMutableArray<UIView *> *symbols = [NSMutableArray array];
+    NSMutableArray<UIView *> *individuals = [NSMutableArray array];
+    void (^finishRun)(void) = ^{
+        if (symbols.count > 1) [runs addObject:[symbols copy]];
+        else if (symbols.count) [individuals addObject:symbols.firstObject];
+        [symbols removeAllObjects];
+    };
+    BOOL allowed = gLGTextButtonsEnabled && LGIsNavigationContentBarButton(stack);
+    for (UIView *button in buttons) {
+        if (!allowed || button.hidden || LGBarButtonContainsText(button)) {
+            finishRun();
+            [individuals addObject:button];
+        } else {
+            [symbols addObject:button];
+        }
     }
-    [stack sendSubviewToBack:glass];
+    finishRun();
+    NSMutableArray<LGSettingsBarButtonPhysicsView *> *groups = [NSMutableArray array];
+    for (NSArray<UIView *> *run in runs) {
+        NSSet *members = [NSSet setWithArray:run];
+        LGSettingsBarButtonPhysicsView *glass = nil;
+        for (LGSettingsBarButtonPhysicsView *candidate in oldGroups)
+            if ([[NSSet setWithArray:candidate.nativeMembers.allObjects] isEqualToSet:members]) {
+                glass = candidate;
+                break;
+            }
+        if (glass.isPressed) {
+            for (UIView *button in run)
+                objc_setAssociatedObject(button, kLGSettingsBarButtonStackGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [groups addObject:glass];
+            continue;
+        }
+        CGRect bounds = CGRectNull;
+        NSMutableArray<NSValue *> *memberFrames = [NSMutableArray array];
+        CGFloat contentWidth = 0.0;
+        for (UIView *button in run) {
+            CGRect content = LGSettingsBarButtonContentFrame(button);
+            if (adaptorClass && [button isKindOfClass:adaptorClass]) {
+                for (UIView *child in button.subviews) {
+                    if (![child isKindOfClass:UIButton.class]) continue;
+                    CGRect symbols = LGSettingsBarButtonContentFrame(child);
+                    if (!CGRectIsNull(symbols))
+                        content = CGRectOffset(symbols,
+                            child.center.x - CGRectGetWidth(child.bounds) * 0.5 - child.bounds.origin.x,
+                            child.center.y - CGRectGetHeight(child.bounds) * 0.5 - child.bounds.origin.y);
+                    break;
+                }
+            }
+            if (CGRectIsNull(content)) content = button.bounds;
+            CGRect memberFrame = CGRectOffset(content,
+                button.center.x - CGRectGetWidth(button.bounds) * 0.5 - button.bounds.origin.x,
+                button.center.y - CGRectGetHeight(button.bounds) * 0.5 - button.bounds.origin.y);
+            [memberFrames addObject:[NSValue valueWithCGRect:memberFrame]];
+            contentWidth += CGRectGetWidth(memberFrame);
+            bounds = CGRectIsNull(bounds) ? memberFrame : CGRectUnion(bounds, memberFrame);
+        }
+        contentWidth += (run.count - 1) * 12.0;
+        CGFloat cursor = CGRectGetMidX(bounds) - contentWidth * 0.5;
+        CGRect frame = CGRectMake(cursor - 12.0,
+            round((CGRectGetHeight(stack.bounds) - 44.0) * 0.5), contentWidth + 24.0, 44.0);
+        if (!glass) {
+            glass = [[LGSettingsBarButtonPhysicsView alloc] initWithFrame:frame title:@"" blurRadius:2.0];
+            glass.nativeButton = stack;
+            glass.iconOnly = NO;
+            glass.userInteractionEnabled = NO;
+            glass.layer.zPosition = -1.0;
+            [stack insertSubview:glass atIndex:0];
+        }
+        glass.nativeMembers = [NSHashTable weakObjectsHashTable];
+        glass.nativeMemberOffsets = [NSMapTable weakToStrongObjectsMapTable];
+        for (UIView *button in run) {
+            [glass.nativeMembers addObject:button];
+            CGRect memberFrame = memberFrames[[run indexOfObjectIdenticalTo:button]].CGRectValue;
+            [glass.nativeMemberOffsets setObject:@(cursor - CGRectGetMinX(memberFrame)) forKey:button];
+            cursor += CGRectGetWidth(memberFrame) + 12.0;
+            LGSettingsBarButtonPhysicsView *individual = objc_getAssociatedObject(button, kLGSettingsBarButtonGlassKey);
+            if (individual) {
+                individual.nativeContentOffset = CGPointZero;
+                [individual lg_transformNativeContent:CGAffineTransformIdentity];
+                [individual removeFromSuperview];
+                objc_setAssociatedObject(button, kLGSettingsBarButtonGlassKey, nil, OBJC_ASSOCIATION_ASSIGN);
+            }
+            objc_setAssociatedObject(button, kLGSettingsBarButtonStackGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            LGColorSettingsBarButtonLabels(button);
+        }
+        if (!glass.isPressed) {
+            [glass lg_transformNativeContent:CGAffineTransformIdentity];
+            if (!CGRectEqualToRect(glass.frame, frame)) [glass updateLayoutWithFrame:frame];
+        }
+        [groups addObject:glass];
+    }
+    for (LGSettingsBarButtonPhysicsView *glass in oldGroups)
+        if (![groups containsObject:glass]) {
+            glass.nativeMemberOffsets = nil;
+            [glass lg_transformNativeContent:CGAffineTransformIdentity];
+            [glass removeFromSuperview];
+        }
+    objc_setAssociatedObject(stack, kLGSettingsBarButtonGroupsKey, groups, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    for (UIView *button in individuals) LGUpdateSettingsBarButtonGlass(button);
+    for (LGSettingsBarButtonPhysicsView *glass in groups) {
+        if (glass.isPressed) continue;
+        CGRect frame = glass.frame;
+        for (UIView *neighbor in buttons) {
+            if ([glass.nativeMembers containsObject:neighbor]) continue;
+            UIView *neighborGlass = objc_getAssociatedObject(neighbor, kLGSettingsBarButtonGlassKey);
+            CGRect neighborFrame = neighborGlass
+                ? [neighborGlass convertRect:neighborGlass.bounds toView:stack] : neighbor.frame;
+            CGFloat left = CGRectGetMinX(frame), right = CGRectGetMaxX(frame);
+            if (neighbor.center.x < glass.center.x) left = MAX(left, CGRectGetMaxX(neighborFrame) + 4.0);
+            else right = MIN(right, CGRectGetMinX(neighborFrame) - 4.0);
+            frame.origin.x = left;
+            frame.size.width = MAX(1.0, right - left);
+        }
+        if (!CGRectEqualToRect(glass.frame, frame)) [glass updateLayoutWithFrame:frame];
+        [stack sendSubviewToBack:glass];
+    }
 }
 
 static void LGUpdateSettingsBarButtonGlass(UIView *button) {
     LGSettingsBarButtonPhysicsView *glass =
         objc_getAssociatedObject(button, kLGSettingsBarButtonGlassKey);
+    if (glass.isPressed) return;
+    for (UIView *content in glass.nativeBackContents)
+        content.layer.opacity = [[glass.nativeBackContents objectForKey:content] floatValue];
+    glass.nativeBackContents = nil;
     if (!LGBarButtonAdaptorHasButton(button)) {
         [glass removeFromSuperview];
         objc_setAssociatedObject(button, kLGSettingsBarButtonGlassKey, nil,
                                  OBJC_ASSOCIATION_ASSIGN);
         return;
     }
-    if (glass && glass.isPressed) return;
-    // If this button belongs to a multi-button stack, defer to the shared pill glass
-    if (LGIsButtonBarStackView(button.superview) &&
-        LGCountSymbolButtonsInStack(button.superview) >= 2) {
+    UIView *groupGlass = objc_getAssociatedObject(button, kLGSettingsBarButtonStackGlassKey);
+    if (gLGTextButtonsEnabled && groupGlass.superview && !LGBarButtonContainsText(button)) {
         [glass removeFromSuperview];
         objc_setAssociatedObject(button, kLGSettingsBarButtonGlassKey, nil,
                                  OBJC_ASSOCIATION_ASSIGN);
-        LGUpdateSettingsBarButtonStackGlass(button.superview);
         return;
     }
+    BOOL backButton = LGSettingsDescendantNamed(button, @"_UIBackButtonMaskView") != nil;
     BOOL settingsBackButton =
         [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.Preferences"] &&
-        LGSettingsDescendantNamed(button, @"_UIBackButtonMaskView");
+        backButton && !LGViewIsInLiquidAssPrefs(button);
     if (!gLGTextButtonsEnabled || !LGIsNavigationContentBarButton(button) ||
         settingsBackButton) {
         [glass removeFromSuperview];
@@ -1799,14 +1840,11 @@ static void LGUpdateSettingsBarButtonGlass(UIView *button) {
     LGColorSettingsBarButtonLabels(button);
     CGRect content = LGSettingsBarButtonContentFrame(button);
     if (CGRectIsNull(content)) content = button.bounds;
-    BOOL iconOnly = !LGBarButtonContainsText(button);
+    BOOL iconOnly = backButton || !LGBarButtonContainsText(button);
     if ([button respondsToSelector:NSSelectorFromString(@"setBackButtonMaskEnabled:")])
         ((void (*)(id, SEL, BOOL))objc_msgSend)(button,
             NSSelectorFromString(@"setBackButtonMaskEnabled:"), NO);
     CGRect frame = LGSettingsBarButtonGlassFrame(button, content, iconOnly);
-    BOOL animateLayout = glass && glass.window &&
-        !CGRectIsEmpty(button.bounds) && CGRectGetMinY(glass.frame) >= 0.0 &&
-        !CGRectEqualToRect(glass.frame, frame);
     if (!glass) {
         glass = [[LGSettingsBarButtonPhysicsView alloc]
             initWithFrame:frame
@@ -1820,19 +1858,42 @@ static void LGUpdateSettingsBarButtonGlass(UIView *button) {
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     glass.iconOnly = iconOnly;
+    if (backButton) {
+        if (!glass.glyphImageView) {
+            glass.glyphImageView = [[UIImageView alloc] initWithFrame:glass.bounds];
+            glass.glyphImageView.contentMode = UIViewContentModeCenter;
+            glass.glyphImageView.userInteractionEnabled = NO;
+            [glass addSubview:glass.glyphImageView];
+        }
+        glass.nativeBackContents = [NSMapTable weakToStrongObjectsMapTable];
+        NSMutableArray<UIView *> *views = [NSMutableArray arrayWithArray:button.subviews];
+        while (views.count) {
+            UIView *content = views.lastObject;
+            [views removeLastObject];
+            if ([content isKindOfClass:LGButtonView.class]) continue;
+            if ([NSStringFromClass(content.class) isEqualToString:@"_UIModernBarButton"]) {
+                [glass.nativeBackContents setObject:@(content.layer.opacity) forKey:content];
+                content.layer.opacity = 0.0;
+            } else {
+                [views addObjectsFromArray:content.subviews];
+            }
+        }
+        NSString *symbol = button.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft
+            ? @"chevron.right" : @"chevron.left";
+        glass.glyphImageView.image = [UIImage systemImageNamed:symbol withConfiguration:
+            [UIImageSymbolConfiguration configurationWithPointSize:21.0 weight:UIImageSymbolWeightRegular]];
+        glass.glyphImageView.hidden = NO;
+        glass.glyphImageView.tintColor = UIColor.labelColor;
+    } else {
+        glass.glyphImageView.image = nil;
+    }
+    LGColorSettingsBarButtonLabels(button);
     void (^updateLayout)(void) = ^{
         [glass updateLayoutWithFrame:frame];
         LGCenterSettingsBarButtonContent(button, glass, content);
         [glass layoutIfNeeded];
     };
-    if (animateLayout) {
-        NSTimeInterval duration = [UIView inheritedAnimationDuration];
-        [glass lg_animateLayoutToFrame:frame content:content
-                             duration:duration > 0.0 ? duration : 0.25];
-    } else {
-        [glass lg_stopLayoutAnimation];
-        updateLayout();
-    }
+    updateLayout();
     [button sendSubviewToBack:glass];
 }
 
@@ -1981,14 +2042,24 @@ static void LGProfiledLayoutSettingsSlider(UISlider *owner) {
 %end
 
 %hook _UINavigationBarContentView
+- (void)setClipsToBounds:(BOOL)clips {
+    %orig(LGNavigationContentNeedsUnclipping(self) ? NO : clips);
+}
 - (void)layoutSubviews {
     %orig;
+    if (LGNavigationContentNeedsUnclipping(self)) ((UIView *)self).clipsToBounds = NO;
     for (UIView *view = ((UIView *)self).superview; view; view = view.superview) {
         if ([view isKindOfClass:UINavigationBar.class]) {
             LGLayoutNavigationTitleAroundGlass((UINavigationBar *)view);
             break;
         }
     }
+}
+%end
+
+%hook CALayer
+- (void)setMasksToBounds:(BOOL)masks {
+    %orig(LGNavigationContentNeedsUnclipping(self.delegate) ? NO : masks);
 }
 %end
 
@@ -2044,9 +2115,9 @@ static UISwitch *LGSettingsOwnerForModernSwitchElement(UIView *element) {
 }
 
 static BOOL LGSettingsShouldSuppressModernSwitchElement(UIView *element) {
-    if (LGIsCarPlayControl(element)) return NO;
+    if (LGViewIsCarPlay(element)) return NO;
     UISwitch *owner = LGSettingsOwnerForModernSwitchElement(element);
-    if (!owner || !gLGSwitchControlsEnabled || LGIsCarPlayControl(owner)) return NO;
+    if (!owner || !gLGSwitchControlsEnabled || LGViewIsCarPlay(owner)) return NO;
     return [owner isKindOfClass:LGPrefsLiquidSwitch.class] ||
         objc_getAssociatedObject(owner, kLGSettingsSwitchOverlayKey) != nil;
 }
@@ -2063,24 +2134,24 @@ static void LGSettingsSuppressModernSwitchElementIfNeeded(UIView *element) {
 %hook UISwitchModernVisualElement
 - (void)didMoveToSuperview {
     %orig;
-    if (LGIsCarPlayControl((UIView *)self)) return;
+    if (LGViewIsCarPlay((UIView *)self)) return;
     if (gLGControlsDiagnosticsEnabled) gLGControlsModernSwitchMoves++;
     LGSettingsSuppressModernSwitchElementIfNeeded((UIView *)self);
 }
 - (void)didMoveToWindow {
     %orig;
-    if (LGIsCarPlayControl((UIView *)self)) return;
+    if (LGViewIsCarPlay((UIView *)self)) return;
     if (gLGControlsDiagnosticsEnabled) gLGControlsModernSwitchMoves++;
     LGSettingsSuppressModernSwitchElementIfNeeded((UIView *)self);
 }
 - (void)layoutSubviews {
     %orig;
-    if (LGIsCarPlayControl((UIView *)self)) return;
+    if (LGViewIsCarPlay((UIView *)self)) return;
     if (gLGControlsDiagnosticsEnabled) gLGControlsModernSwitchLayouts++;
     LGSettingsSuppressModernSwitchElementIfNeeded((UIView *)self);
 }
 - (void)setAlpha:(CGFloat)alpha {
-    if (LGIsCarPlayControl((UIView *)self)) {
+    if (LGViewIsCarPlay((UIView *)self)) {
         %orig(alpha);
         return;
     }
@@ -2093,19 +2164,19 @@ static void LGSettingsSuppressModernSwitchElementIfNeeded(UIView *element) {
 %hook UISwitch
 - (void)didMoveToWindow {
     %orig;
-    if (LGIsCarPlayControl((UIView *)self)) return;
+    if (LGViewIsCarPlay((UIView *)self)) return;
     if (gLGControlsDiagnosticsEnabled) gLGControlsSwitchMoves++;
     LGProfiledInstallSettingsSwitch((UISwitch *)self);
 }
 - (void)layoutSubviews {
     %orig;
-    if (LGIsCarPlayControl((UIView *)self)) return;
+    if (LGViewIsCarPlay((UIView *)self)) return;
     if (gLGControlsDiagnosticsEnabled) gLGControlsSwitchLayouts++;
     LGProfiledInstallSettingsSwitch((UISwitch *)self);
 }
 - (void)setOn:(BOOL)on animated:(BOOL)animated {
     %orig;
-    if (LGIsCarPlayControl((UIView *)self)) return;
+    if (LGViewIsCarPlay((UIView *)self)) return;
     LGPrefsLiquidSwitch *overlay =
         objc_getAssociatedObject(self, kLGSettingsSwitchOverlayKey);
     if (overlay && overlay.isOn != on) [overlay setOn:on animated:animated];
@@ -2115,9 +2186,9 @@ static void LGSettingsSuppressModernSwitchElementIfNeeded(UIView *element) {
 %hook _UISlideriOSVisualElement
 - (void)didMoveToWindow {
     %orig;
-    if (LGIsCarPlayControl((UIView *)self)) return;
+    if (LGViewIsCarPlay((UIView *)self)) return;
     UISlider *owner = LGSettingsSliderOwnerForVisualElement((UIView *)self);
-    if (!owner || [owner isKindOfClass:LGPrefsLiquidSlider.class] || LGIsCarPlayControl(owner)) return;
+    if (!owner || [owner isKindOfClass:LGPrefsLiquidSlider.class] || LGViewIsCarPlay(owner)) return;
     if (gLGControlsDiagnosticsEnabled) gLGControlsSliderVisualMoves++;
     objc_setAssociatedObject(owner, kLGSettingsSliderVisualHostKey, self,
                              OBJC_ASSOCIATION_ASSIGN);
@@ -2125,9 +2196,9 @@ static void LGSettingsSuppressModernSwitchElementIfNeeded(UIView *element) {
 }
 - (void)layoutSubviews {
     %orig;
-    if (LGIsCarPlayControl((UIView *)self)) return;
+    if (LGViewIsCarPlay((UIView *)self)) return;
     UISlider *owner = LGSettingsSliderOwnerForVisualElement((UIView *)self);
-    if (!owner || [owner isKindOfClass:LGPrefsLiquidSlider.class] || LGIsCarPlayControl(owner)) return;
+    if (!owner || [owner isKindOfClass:LGPrefsLiquidSlider.class] || LGViewIsCarPlay(owner)) return;
     if (gLGControlsDiagnosticsEnabled) gLGControlsSliderVisualLayouts++;
     objc_setAssociatedObject(owner, kLGSettingsSliderVisualHostKey, self,
                              OBJC_ASSOCIATION_ASSIGN);
@@ -2138,17 +2209,17 @@ static void LGSettingsSuppressModernSwitchElementIfNeeded(UIView *element) {
 %hook UISegmentedControl
 - (void)didMoveToWindow {
     %orig;
-    if (LGIsCarPlayControl((UIView *)self)) return;
+    if (LGViewIsCarPlay((UIView *)self)) return;
     LGInstallSettingsSegment((UISegmentedControl *)self);
 }
 - (void)layoutSubviews {
     %orig;
-    if (LGIsCarPlayControl((UIView *)self)) return;
+    if (LGViewIsCarPlay((UIView *)self)) return;
     LGInstallSettingsSegment((UISegmentedControl *)self);
 }
 - (void)setSelectedSegmentIndex:(NSInteger)index {
     %orig;
-    if (LGIsCarPlayControl((UIView *)self)) return;
+    if (LGViewIsCarPlay((UIView *)self)) return;
     LGInstallSettingsSegment((UISegmentedControl *)self);
 }
 %end
@@ -2156,7 +2227,7 @@ static void LGSettingsSuppressModernSwitchElementIfNeeded(UIView *element) {
 %hook UISlider
 - (void)didMoveToWindow {
     %orig;
-    if (LGIsCarPlayControl((UIView *)self)) return;
+    if (LGViewIsCarPlay((UIView *)self)) return;
     if (gLGControlsDiagnosticsEnabled) {
         if ([self isKindOfClass:LGPrefsLiquidSlider.class]) gLGControlsSliderOverlayMoves++;
         else gLGControlsSliderOwnerMoves++;
@@ -2166,7 +2237,7 @@ static void LGSettingsSuppressModernSwitchElementIfNeeded(UIView *element) {
 }
 - (void)layoutSubviews {
     %orig;
-    if (LGIsCarPlayControl((UIView *)self)) return;
+    if (LGViewIsCarPlay((UIView *)self)) return;
     if (gLGControlsDiagnosticsEnabled) {
         if ([self isKindOfClass:LGPrefsLiquidSlider.class]) gLGControlsSliderOverlayLayouts++;
         else gLGControlsSliderOwnerLayouts++;
@@ -2176,7 +2247,7 @@ static void LGSettingsSuppressModernSwitchElementIfNeeded(UIView *element) {
 }
 - (void)setValue:(float)value animated:(BOOL)animated {
     %orig;
-    if (LGIsCarPlayControl((UIView *)self)) return;
+    if (LGViewIsCarPlay((UIView *)self)) return;
     LGPrefsLiquidSlider *overlay =
         objc_getAssociatedObject(self, kLGSettingsSliderOverlayKey);
     if (overlay && fabsf(overlay.value - value) > FLT_EPSILON)
@@ -2184,7 +2255,7 @@ static void LGSettingsSuppressModernSwitchElementIfNeeded(UIView *element) {
 }
 - (void)setMinimumValue:(float)value {
     %orig;
-    if (LGIsCarPlayControl((UIView *)self)) return;
+    if (LGViewIsCarPlay((UIView *)self)) return;
     if (![self isKindOfClass:LGPrefsLiquidSlider.class]) {
         if (gLGControlsDiagnosticsEnabled) gLGControlsSliderSetters++;
         LGProfiledInstallSettingsSlider((UISlider *)self);
@@ -2192,7 +2263,7 @@ static void LGSettingsSuppressModernSwitchElementIfNeeded(UIView *element) {
 }
 - (void)setMaximumValue:(float)value {
     %orig;
-    if (LGIsCarPlayControl((UIView *)self)) return;
+    if (LGViewIsCarPlay((UIView *)self)) return;
     if (![self isKindOfClass:LGPrefsLiquidSlider.class]) {
         if (gLGControlsDiagnosticsEnabled) gLGControlsSliderSetters++;
         LGProfiledInstallSettingsSlider((UISlider *)self);
@@ -2200,7 +2271,7 @@ static void LGSettingsSuppressModernSwitchElementIfNeeded(UIView *element) {
 }
 - (void)setEnabled:(BOOL)enabled {
     %orig;
-    if (LGIsCarPlayControl((UIView *)self)) return;
+    if (LGViewIsCarPlay((UIView *)self)) return;
     if (![self isKindOfClass:LGPrefsLiquidSlider.class]) {
         if (gLGControlsDiagnosticsEnabled) gLGControlsSliderSetters++;
         LGProfiledInstallSettingsSlider((UISlider *)self);
@@ -2208,7 +2279,7 @@ static void LGSettingsSuppressModernSwitchElementIfNeeded(UIView *element) {
 }
 - (void)setMinimumTrackTintColor:(UIColor *)color {
     %orig;
-    if (LGIsCarPlayControl((UIView *)self)) return;
+    if (LGViewIsCarPlay((UIView *)self)) return;
     if (![self isKindOfClass:LGPrefsLiquidSlider.class]) {
         if (gLGControlsDiagnosticsEnabled) gLGControlsSliderSetters++;
         LGProfiledInstallSettingsSlider((UISlider *)self);
@@ -2216,7 +2287,7 @@ static void LGSettingsSuppressModernSwitchElementIfNeeded(UIView *element) {
 }
 - (void)setMaximumTrackTintColor:(UIColor *)color {
     %orig;
-    if (LGIsCarPlayControl((UIView *)self)) return;
+    if (LGViewIsCarPlay((UIView *)self)) return;
     if (![self isKindOfClass:LGPrefsLiquidSlider.class]) {
         if (gLGControlsDiagnosticsEnabled) gLGControlsSliderSetters++;
         LGProfiledInstallSettingsSlider((UISlider *)self);
@@ -2260,20 +2331,55 @@ static void LGSettingsSuppressModernSwitchElementIfNeeded(UIView *element) {
 %group LiquidAssGlobalTextButtons
 
 %hook _UIButtonBarStackView
+- (UIView *)resizableSnapshotViewFromRect:(CGRect)rect afterScreenUpdates:(BOOL)updates
+                          withCapInsets:(UIEdgeInsets)insets {
+    UIView *stack = (UIView *)self;
+    if (!gLGTextButtonsEnabled || !LGIsNavigationContentBarButton(stack) ||
+        !CGRectEqualToRect(rect, stack.bounds)) return %orig;
+    CGRect capture = LGNavigationGlassCaptureRect(stack, stack, rect, 0);
+    if (CGRectEqualToRect(capture, rect)) return %orig;
+    UIView *snapshot = %orig(capture, updates, insets);
+    if (!snapshot) return nil;
+    UIView *wrapper = [[UIView alloc] initWithFrame:CGRectMake(0, 0, rect.size.width, rect.size.height)];
+    wrapper.userInteractionEnabled = snapshot.userInteractionEnabled;
+    wrapper.clipsToBounds = NO;
+    snapshot.frame = LGNavigationSnapshotPlacement(rect, capture);
+    [wrapper addSubview:snapshot];
+    return wrapper;
+}
 - (void)didMoveToWindow {
     %orig;
     LGUpdateSettingsBarButtonStackGlass((UIView *)self);
 }
 - (void)layoutSubviews {
-    LGSettingsBarButtonPhysicsView *glass =
-        objc_getAssociatedObject(self, kLGSettingsBarButtonStackGlassKey);
-    if (glass && glass.isPressed) return;
+    NSArray *groups = objc_getAssociatedObject(self, kLGSettingsBarButtonGroupsKey);
+    for (LGSettingsBarButtonPhysicsView *glass in groups)
+        if (glass.isPressed) {
+            LGUpdateSettingsBarButtonStackGlass((UIView *)self);
+            return;
+        }
+    for (LGSettingsBarButtonPhysicsView *glass in groups) {
+        NSMapTable *offsets = glass.nativeMemberOffsets;
+        glass.nativeMemberOffsets = nil;
+        [glass lg_transformNativeContent:CGAffineTransformIdentity];
+        glass.nativeMemberOffsets = offsets;
+    }
     %orig;
     LGUpdateSettingsBarButtonStackGlass((UIView *)self);
 }
 %end
 
 %hook _UIButtonBarButton
+- (void)setHighlighted:(BOOL)highlighted {
+    %orig;
+    LGSettingsBarButtonPhysicsView *glass =
+        objc_getAssociatedObject(self, kLGSettingsBarButtonGlassKey);
+    if (!glass.nativeBackContents.count) return;
+    if (highlighted && !glass.isPressed)
+        [glass handleTouchDownAtPoint:CGPointMake(CGRectGetMidX(glass.bounds), CGRectGetMidY(glass.bounds))];
+    else if (!highlighted && glass.isPressed && ![(UIControl *)self isTracking])
+        [glass handleTouchEnded];
+}
 - (void)setBackButtonMaskEnabled:(BOOL)enabled {
     %orig(gLGTextButtonsEnabled &&
           objc_getAssociatedObject(self, kLGSettingsBarButtonGlassKey) ? NO : enabled);
@@ -2294,7 +2400,7 @@ static void LGSettingsSuppressModernSwitchElementIfNeeded(UIView *element) {
     if (tracking) {
         if (LGIsButtonBarStackView(((UIView *)self).superview)) {
             LGSettingsBarButtonPhysicsView *stackGlass = objc_getAssociatedObject(
-                ((UIView *)self).superview, kLGSettingsBarButtonStackGlassKey);
+                self, kLGSettingsBarButtonStackGlassKey);
             if (stackGlass) {
                 CGPoint point = [touch locationInView:((UIView *)self).superview];
                 [stackGlass handleTouchDownAtPoint:[((UIView *)self).superview convertPoint:point toView:stackGlass]];
@@ -2303,7 +2409,7 @@ static void LGSettingsSuppressModernSwitchElementIfNeeded(UIView *element) {
         }
         LGSettingsBarButtonPhysicsView *glass =
             objc_getAssociatedObject(self, kLGSettingsBarButtonGlassKey);
-        if (glass) {
+        if (glass && !glass.isPressed) {
             CGPoint point = [touch locationInView:(UIView *)self];
             [glass handleTouchDownAtPoint:[(UIView *)self convertPoint:point toView:glass]];
         }
@@ -2314,7 +2420,7 @@ static void LGSettingsSuppressModernSwitchElementIfNeeded(UIView *element) {
     BOOL tracking = %orig;
     if (LGIsButtonBarStackView(((UIView *)self).superview)) {
         LGSettingsBarButtonPhysicsView *stackGlass = objc_getAssociatedObject(
-            ((UIView *)self).superview, kLGSettingsBarButtonStackGlassKey);
+            self, kLGSettingsBarButtonStackGlassKey);
         if (stackGlass) {
             CGPoint point = [touch locationInView:((UIView *)self).superview];
             [stackGlass handleTouchMovedToPoint:[((UIView *)self).superview convertPoint:point toView:stackGlass]];
@@ -2333,7 +2439,7 @@ static void LGSettingsSuppressModernSwitchElementIfNeeded(UIView *element) {
     %orig;
     if (LGIsButtonBarStackView(((UIView *)self).superview)) {
         LGSettingsBarButtonPhysicsView *stackGlass = objc_getAssociatedObject(
-            ((UIView *)self).superview, kLGSettingsBarButtonStackGlassKey);
+            self, kLGSettingsBarButtonStackGlassKey);
         if (stackGlass) { [stackGlass handleTouchEnded]; return; }
     }
     [(LGSettingsBarButtonPhysicsView *)objc_getAssociatedObject(
@@ -2343,7 +2449,7 @@ static void LGSettingsSuppressModernSwitchElementIfNeeded(UIView *element) {
     %orig;
     if (LGIsButtonBarStackView(((UIView *)self).superview)) {
         LGSettingsBarButtonPhysicsView *stackGlass = objc_getAssociatedObject(
-            ((UIView *)self).superview, kLGSettingsBarButtonStackGlassKey);
+            self, kLGSettingsBarButtonStackGlassKey);
         if (stackGlass) { [stackGlass handleTouchEnded]; return; }
     }
     [(LGSettingsBarButtonPhysicsView *)objc_getAssociatedObject(
@@ -2363,101 +2469,81 @@ static void LGSettingsSuppressModernSwitchElementIfNeeded(UIView *element) {
     %orig;
     LGUpdateSettingsBarButtonGlass((UIView *)self);
 }
-// NOTE: _UITAMICAdaptorView is a UIView, not UIControl, so
-// beginTrackingWithTouch: etc. never fire on it. Touch tracking
-// is forwarded from the child UIButton hook below.
-%end
 
-// Hook the UIButton child inside _UITAMICAdaptorView to forward
-// drag/stretch touch events to the adaptor's liquid glass view.
+static LGSettingsBarButtonPhysicsView *LGNavigationButtonTouchGlass(UIButton *button) {
+    if (!gLGTextButtonsEnabled) return nil;
+    Class adaptorClass = NSClassFromString(@"_UITAMICAdaptorView");
+    UIView *host = LGIsButtonBarStackView(button.superview) ? button :
+        adaptorClass && [button.superview isKindOfClass:adaptorClass] ? button.superview : nil;
+    if (!host) return nil;
+    return objc_getAssociatedObject(host, kLGSettingsBarButtonStackGlassKey) ?:
+           objc_getAssociatedObject(host, kLGSettingsBarButtonGlassKey);
+}
+
 %hook UIButton
+- (void)layoutSubviews {
+    LGSettingsBarButtonPhysicsView *glass =
+        objc_getAssociatedObject(self, kLGSettingsBarButtonGlassKey);
+    if (glass.isPressed && LGIsButtonBarStackView(self.superview)) return;
+    BOOL centerContent = glass && !glass.isPressed && LGIsButtonBarStackView(self.superview);
+    if (centerContent) {
+        CGPoint offset = glass.nativeContentOffset;
+        glass.nativeContentOffset = CGPointZero;
+        [glass lg_transformNativeContent:CGAffineTransformIdentity];
+        glass.nativeContentOffset = offset;
+    }
+    %orig;
+    if (centerContent) {
+        CGRect content = LGSettingsBarButtonContentFrame(self);
+        if (!CGRectIsNull(content)) LGCenterSettingsBarButtonContent(self, glass, content);
+    }
+}
+- (void)didMoveToWindow {
+    %orig;
+    if (LGIsButtonBarStackView(self.superview)) LGUpdateSettingsBarButtonStackGlass(self.superview);
+}
+- (void)setTintColor:(UIColor *)color {
+    %orig(LGNavigationLabelHasGlass((UIView *)self) ? UIColor.labelColor : color);
+}
+- (void)setTitleColor:(UIColor *)color forState:(UIControlState)state {
+    BOOL recolor = (state == UIControlStateNormal || state == UIControlStateHighlighted) &&
+        LGNavigationLabelHasGlass((UIView *)self);
+    %orig(recolor ? UIColor.labelColor : color, state);
+}
+- (void)setAttributedTitle:(NSAttributedString *)title forState:(UIControlState)state {
+    %orig(LGNavigationLabelHasGlass((UIView *)self) ? LGNavigationLabelText(title) : title, state);
+}
 - (BOOL)beginTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
     BOOL tracking = %orig;
-    Class adaptorClass = NSClassFromString(@"_UITAMICAdaptorView");
-    if (tracking && adaptorClass && [self.superview isKindOfClass:adaptorClass]) {
-        UIView *adaptor = self.superview;
-        // Check for shared stack glass first
-        if (LGIsButtonBarStackView(adaptor.superview)) {
-            LGSettingsBarButtonPhysicsView *stackGlass = objc_getAssociatedObject(
-                adaptor.superview, kLGSettingsBarButtonStackGlassKey);
-            if (stackGlass) {
-                CGPoint point = [touch locationInView:adaptor.superview];
-                [stackGlass handleTouchDownAtPoint:[adaptor.superview convertPoint:point toView:stackGlass]];
-                return tracking;
-            }
-        }
-        // Fall through to individual adaptor glass
-        LGSettingsBarButtonPhysicsView *glass =
-            objc_getAssociatedObject(adaptor, kLGSettingsBarButtonGlassKey);
-        if (glass) {
-            CGPoint point = [touch locationInView:adaptor];
-            [glass handleTouchDownAtPoint:[adaptor convertPoint:point toView:glass]];
-        }
-    }
+    LGSettingsBarButtonPhysicsView *glass = LGNavigationButtonTouchGlass((UIButton *)self);
+    if (tracking && glass) [glass handleTouchDownAtPoint:[touch locationInView:glass]];
     return tracking;
 }
 - (BOOL)continueTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
     BOOL tracking = %orig;
-    Class adaptorClass = NSClassFromString(@"_UITAMICAdaptorView");
-    if (adaptorClass && [self.superview isKindOfClass:adaptorClass]) {
-        UIView *adaptor = self.superview;
-        // Check for shared stack glass first
-        if (LGIsButtonBarStackView(adaptor.superview)) {
-            LGSettingsBarButtonPhysicsView *stackGlass = objc_getAssociatedObject(
-                adaptor.superview, kLGSettingsBarButtonStackGlassKey);
-            if (stackGlass) {
-                CGPoint point = [touch locationInView:adaptor.superview];
-                [stackGlass handleTouchMovedToPoint:[adaptor.superview convertPoint:point toView:stackGlass]];
-                return tracking;
-            }
-        }
-        // Fall through to individual adaptor glass
-        LGSettingsBarButtonPhysicsView *glass =
-            objc_getAssociatedObject(adaptor, kLGSettingsBarButtonGlassKey);
-        if (glass) {
-            CGPoint point = [touch locationInView:adaptor];
-            [glass handleTouchMovedToPoint:[adaptor convertPoint:point toView:glass]];
-        }
-    }
+    LGSettingsBarButtonPhysicsView *glass = LGNavigationButtonTouchGlass((UIButton *)self);
+    if (glass) [glass handleTouchMovedToPoint:[touch locationInView:glass]];
     return tracking;
 }
 - (void)endTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
     %orig;
-    Class adaptorClass = NSClassFromString(@"_UITAMICAdaptorView");
-    if (adaptorClass && [self.superview isKindOfClass:adaptorClass]) {
-        UIView *adaptor = self.superview;
-        if (LGIsButtonBarStackView(adaptor.superview)) {
-            LGSettingsBarButtonPhysicsView *stackGlass = objc_getAssociatedObject(
-                adaptor.superview, kLGSettingsBarButtonStackGlassKey);
-            if (stackGlass) {
-                [stackGlass handleTouchEnded];
-                [adaptor.superview setNeedsLayout];
-                return;
-            }
-        }
-        [(LGSettingsBarButtonPhysicsView *)objc_getAssociatedObject(
-            adaptor, kLGSettingsBarButtonGlassKey) handleTouchEnded];
-        [adaptor setNeedsLayout];
-    }
+    LGSettingsBarButtonPhysicsView *glass = LGNavigationButtonTouchGlass((UIButton *)self);
+    [glass handleTouchEnded];
+    [glass.nativeButton.superview setNeedsLayout];
 }
 - (void)cancelTrackingWithEvent:(UIEvent *)event {
     %orig;
-    Class adaptorClass = NSClassFromString(@"_UITAMICAdaptorView");
-    if (adaptorClass && [self.superview isKindOfClass:adaptorClass]) {
-        UIView *adaptor = self.superview;
-        if (LGIsButtonBarStackView(adaptor.superview)) {
-            LGSettingsBarButtonPhysicsView *stackGlass = objc_getAssociatedObject(
-                adaptor.superview, kLGSettingsBarButtonStackGlassKey);
-            if (stackGlass) {
-                [stackGlass handleTouchEnded];
-                [adaptor.superview setNeedsLayout];
-                return;
-            }
-        }
-        [(LGSettingsBarButtonPhysicsView *)objc_getAssociatedObject(
-            adaptor, kLGSettingsBarButtonGlassKey) handleTouchEnded];
-        [adaptor setNeedsLayout];
-    }
+    LGSettingsBarButtonPhysicsView *glass = LGNavigationButtonTouchGlass((UIButton *)self);
+    [glass handleTouchEnded];
+    [glass.nativeButton.superview setNeedsLayout];
+}
+%end
+
+%hook UIImageView
+- (void)setTintColor:(UIColor *)color {
+    BOOL recolor = self.image.renderingMode != UIImageRenderingModeAlwaysOriginal &&
+        LGNavigationLabelHasGlass((UIView *)self);
+    %orig(recolor ? UIColor.labelColor : color);
 }
 %end
 
@@ -2467,37 +2553,34 @@ static void LGSettingsSuppressModernSwitchElementIfNeeded(UIView *element) {
     for (UIView *parent = ((UIView *)self).superview; parent; parent = parent.superview) {
         LGSettingsBarButtonPhysicsView *glass =
             objc_getAssociatedObject(parent, kLGSettingsBarButtonGlassKey);
+        if ([glass.nativeBackContents objectForKey:(UIView *)self]) {
+            ((UIView *)self).layer.opacity = 0.0;
+            break;
+        }
         if (glass && !glass.isPressed) {
             [glass lg_transformNativeContent:CGAffineTransformIdentity];
             break;
         }
     }
 }
-- (void)setAttributedTitle:(NSAttributedString *)title forState:(UIControlState)state {
-    UIView *view = (UIView *)self;
-    BOOL insideGlassButton = NO;
-    for (UIView *parent = view.superview; parent; parent = parent.superview)
-        if (objc_getAssociatedObject(parent, kLGSettingsBarButtonGlassKey)) {
-            insideGlassButton = YES;
-            break;
-        }
-    if (!insideGlassButton || !title.length) {
-        %orig;
-        return;
-    }
-    NSMutableAttributedString *fixed = [title mutableCopy];
-    [fixed addAttribute:NSForegroundColorAttributeName value:UIColor.labelColor
-                  range:NSMakeRange(0, fixed.length)];
-    %orig(fixed, state);
+%end
+
+%hook UIButtonLabel
+- (void)setAttributedText:(NSAttributedString *)text {
+    %orig(LGNavigationLabelHasGlass((UIView *)self) ? LGNavigationLabelText(text) : text);
 }
-- (void)setTintColor:(UIColor *)color {
-    UIView *view = (UIView *)self;
-    for (UIView *parent = view.superview; parent; parent = parent.superview)
-        if (objc_getAssociatedObject(parent, kLGSettingsBarButtonGlassKey)) {
-            %orig(UIColor.labelColor);
-            return;
-        }
+- (BOOL)_textColorFollowsTintColor {
+    return LGNavigationLabelHasGlass((UIView *)self) ? YES : %orig;
+}
+- (void)_updateTextColorWithFallbackColorIfNeeded {
     %orig;
+    static BOOL applyingColor = NO;
+    UILabel *label = (UILabel *)self;
+    if (applyingColor || !LGNavigationLabelHasGlass(label) ||
+        [label.textColor isEqual:UIColor.labelColor]) return;
+    applyingColor = YES;
+    @try { label.textColor = UIColor.labelColor; }
+    @finally { applyingColor = NO; }
 }
 %end
 
@@ -2513,7 +2596,8 @@ static void LGRefreshVisibleGlobalControlsInView(UIView *view) {
     if (stackClass && [view isKindOfClass:stackClass]) {
         LGUpdateSettingsBarButtonStackGlass(view);
     } else if ((barButtonClass && [view isKindOfClass:barButtonClass]) ||
-               (adaptorClass && [view isKindOfClass:adaptorClass])) {
+               (adaptorClass && [view isKindOfClass:adaptorClass]) ||
+               ([view isKindOfClass:UIButton.class] && LGIsButtonBarStackView(view.superview))) {
         LGUpdateSettingsBarButtonGlass(view);
     } else if ([view isKindOfClass:UISwitch.class] &&
         ![view isKindOfClass:LGPrefsLiquidSwitch.class]) {

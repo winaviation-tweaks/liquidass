@@ -1,5 +1,6 @@
 #import "LGPrefsLiquidSwitch.h"
 #import "../Shared/LGLiveBackdropView.h"
+#import "../Shared/LGSharedSupport.h"
 #import <QuartzCore/QuartzCore.h>
 
 static BOOL LGSwitchIsDarkMode(UITraitCollection *traitCollection) {
@@ -16,20 +17,6 @@ static UIColor *LGSwitchOffTrackColor(UITraitCollection *traitCollection) {
     return [UIColor colorWithWhite:0.20 alpha:0.10];
 }
 
-static BOOL LGSwitchColorLooksTooDarkForAccent(UIColor *color) {
-    if (!color) return YES;
-    CGFloat r = 0.0, g = 0.0, b = 0.0, a = 0.0;
-    if (![color getRed:&r green:&g blue:&b alpha:&a]) {
-        CGFloat white = 0.0;
-        if ([color getWhite:&white alpha:&a]) {
-            r = g = b = white;
-        } else {
-            return NO;
-        }
-    }
-    return a > 0.01 && r < 0.12 && g < 0.12 && b < 0.12;
-}
-
 static UIColor *LGSwitchEffectiveAccentColor(UISwitch *toggle) {
     NSArray<UIColor *> *candidates = @[
         toggle.onTintColor ?: UIColor.clearColor,
@@ -40,7 +27,7 @@ static UIColor *LGSwitchEffectiveAccentColor(UISwitch *toggle) {
     ];
     for (UIColor *candidate in candidates) {
         if (!candidate || candidate == UIColor.clearColor) continue;
-        if (LGSwitchColorLooksTooDarkForAccent(candidate)) continue;
+        if (LGColorLooksTooDarkForAccent(candidate)) continue;
         return candidate;
     }
     return UIColor.systemGreenColor;
@@ -596,10 +583,15 @@ static void LGSettingsSwitchScheduleAutoContract(LGPrefsLiquidSwitch *self_) {
 - (void)updateMaterialColors {
     UIColor *accent = LGSwitchEffectiveAccentColor(self);
     BOOL darkMode = LGSwitchIsDarkMode(self.traitCollection);
-    self.trackView.backgroundColor = LGSwitchOffTrackColor(self.traitCollection);
-    self.fillView.backgroundColor = [accent colorWithAlphaComponent:darkMode ? 0.78 : 0.92];
-
-    self.contractedThumbView.backgroundColor = UIColor.whiteColor;
+    if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion == 13) {
+        self.trackView.layer.backgroundColor = LGSwitchOffTrackColor(self.traitCollection).CGColor;
+        self.fillView.layer.backgroundColor = [accent colorWithAlphaComponent:darkMode ? 0.78 : 0.92].CGColor;
+        self.contractedThumbView.layer.backgroundColor = UIColor.whiteColor.CGColor;
+    } else {
+        self.trackView.backgroundColor = LGSwitchOffTrackColor(self.traitCollection);
+        self.fillView.backgroundColor = [accent colorWithAlphaComponent:darkMode ? 0.78 : 0.92];
+        self.contractedThumbView.backgroundColor = UIColor.whiteColor;
+    }
     self.contractedThumbView.layer.shadowColor = UIColor.blackColor.CGColor;
     self.contractedThumbView.layer.shadowOpacity = 0.12;
     self.contractedThumbView.layer.shadowRadius = 5.0;
@@ -633,6 +625,8 @@ static void LGSettingsSwitchScheduleAutoContract(LGPrefsLiquidSwitch *self_) {
                                    self.renderedThumbSize.width,
                                    self.renderedThumbSize.height);
 
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
     self.contractedThumbView.layer.cornerRadius = 12.0;
     self.glassThumbView.layer.cornerRadius = CGRectGetHeight(glassFrame) * 0.5;
     self.glassThumbView.hidden = NO;
@@ -642,14 +636,20 @@ static void LGSettingsSwitchScheduleAutoContract(LGPrefsLiquidSwitch *self_) {
     CGFloat visualExpansion = expansion * expansion * (3.0 - (2.0 * expansion));
     CGFloat contractedScale = 1.0 + (0.06 * visualExpansion);
     CGFloat glassScale = 0.92 + (0.08 * visualExpansion);
-    self.contractedThumbView.frame = contractedFrame;
-    self.glassThumbView.frame = glassFrame;
+    // frame udef while the thumb has a scale transform
+    self.contractedThumbView.bounds = (CGRect){CGPointZero, contractedFrame.size};
+    self.contractedThumbView.center = CGPointMake(CGRectGetMidX(contractedFrame), CGRectGetMidY(contractedFrame));
+    self.glassThumbView.bounds = (CGRect){CGPointZero, glassFrame.size};
+    self.glassThumbView.center = CGPointMake(CGRectGetMidX(glassFrame), CGRectGetMidY(glassFrame));
     self.glassThumbView.alpha = visualExpansion;
     self.contractedThumbView.alpha = 1.0 - visualExpansion;
     self.glassThumbView.transform = CGAffineTransformMakeScale(glassScale, glassScale);
     self.contractedThumbView.transform = CGAffineTransformMakeScale(contractedScale, contractedScale);
+    [self.glassThumbView setNeedsLayout];
+    [self.glassThumbView layoutIfNeeded];
     self.glassThumbView.hidden = visualExpansion < 0.01;
     self.contractedThumbView.hidden = visualExpansion > 0.99;
+    [CATransaction commit];
 }
 
 @end

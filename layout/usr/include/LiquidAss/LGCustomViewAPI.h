@@ -1,3 +1,5 @@
+// it kinda sucks so ill make it better later
+
 #pragma once
 
 #import <Foundation/Foundation.h>

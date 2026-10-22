@@ -2,7 +2,6 @@
 
 #import <UIKit/UIKit.h>
 
-UIColor *LGColorFromRGBAHex(NSString *hex);
 NSString *LGRGBAHexFromColor(UIColor *color);
 UILabel *LGMakeAboutMarkdownLabel(NSString *text, UIFont *font, UIColor *color);
 NSString *LGAboutChangelogMarkdownText(NSBundle *bundle, NSString *version);
@@ -31,6 +30,10 @@ extern void * const kLGControlledByEnabledKey;
 UIView *LGMakeNavCardGlyphView(NSString *symbolName, UIColor *tintColor);
 UIColor *LGSubpageCardBackgroundColor(void);
 UIView *LGMakeSectionDivider(void);
+UIView *LGMakeSectionHeader(NSString *title, NSString *subtitle);
+UIView *LGMakeGroupedCard(UIStackView *__strong *stackOut);
+UIView *LGMakeCardDividerRow(CGFloat leadingInset);
+UIView *LGMakeGroupedPanel(NSArray<UIView *> *rows);
 void LGApplyNavigationBarAppearance(UINavigationItem *navigationItem);
 void LGInstallScrollableStack(UIViewController *controller,
                               CGFloat topInset,
@@ -44,13 +47,12 @@ void LGApplyBarBeginSaving(UIView *applyBar);
 void LGApplyBarFinishSaving(UIView *applyBar);
 void LGApplyBarShowEditing(UIView *applyBar);
 BOOL LGApplyBarIsSaving(UIView *applyBar);
+void LGUpdateApplyBarVisibility(UIView *applyBar, BOOL visible, BOOL animated, UIView *layoutView);
 void LGPresentSliderValuePrompt(UIViewController *controller,
                                 UILabel *valueLabel,
                                 void (^commitBlock)(CGFloat value));
 void LGAnimateSliderToDefault(UISlider *slider, CGFloat targetValue, UILabel *valueLabel, NSInteger decimals);
-UIBarButtonItem *LGMakeCircularBackItem(id target, SEL action);
-void LGRefreshCircularBackItem(UIBarButtonItem *item);
-UIBarButtonItem *LGMakeCircularMenuItem(id target, SEL respringAction, SEL resetAction, NSString *resetTitle);
+UIBarButtonItem *LGMakeMenuItem(id target, SEL respringAction, SEL resetAction, NSString *resetTitle);
 void LGPresentResetConfirmation(UIViewController *controller);
 void LGPresentResetConfirmationWithBody(UIViewController *controller, NSString *body, SEL resetSelector);
 void LGPresentRespringConfirmation(UIViewController *controller);

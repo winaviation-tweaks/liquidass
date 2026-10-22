@@ -7,8 +7,6 @@
 #import "../Shared/LGSharedSupport.h"
 #import "../Shared/LGCoverSheetState.h"
 
-extern void LGScheduleClockRecoveryRefreshForPresentationChange(void);
-
 typedef NS_ENUM(NSInteger, LGCoverSheetMode) {
     LGCoverSheetModeIdle,
     LGCoverSheetModePresentingGlass,
@@ -832,11 +830,6 @@ static void LGCoverSheetSyncGlassGeometry(UIView *panel,
 
         sourceLayer = modelLayer;
     }
-    BOOL moved = !CGRectEqualToRect(glass.layer.bounds, sourceLayer.bounds) ||
-                 !CGPointEqualToPoint(glass.layer.position, sourceLayer.position) ||
-                 !CATransform3DEqualToTransform(glass.layer.transform,
-                                                sourceLayer.transform);
-
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     glass.layer.anchorPoint = sourceLayer.anchorPoint;
@@ -844,7 +837,6 @@ static void LGCoverSheetSyncGlassGeometry(UIView *panel,
     glass.layer.position = sourceLayer.position;
     glass.layer.transform = sourceLayer.transform;
     [CATransaction commit];
-    if (moved) LGScheduleClockRecoveryRefreshForPresentationChange();
     if (LGCoverSheetModeUsesGlass(sLGCoverSheetMode) &&
         [NSThread isMainThread]) {
         [CATransaction flush];
