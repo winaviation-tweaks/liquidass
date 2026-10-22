@@ -11,12 +11,6 @@
 "prefs.control.chromatic_dispersion" = "Dyspersja chromatyczna";
 "prefs.control.specular" = "Odbicie spekularne";
 "prefs.control.quality" = "Jakość";
-"prefs.control.variable_font" = "Zegar iOS 26";
-"prefs.control.variable_font_size" = "Rozmiar czcionki";
-"prefs.control.variable_font_weight" = "Grubość";
-"prefs.control.variable_font_width" = "Szerokość";
-"prefs.control.variable_font_height" = "Wysokość";
-"prefs.control.variable_font_softness" = "Miękkość";
 "prefs.control.motion_highlights" = "Podświetlenia ruchu";
 "prefs.control.motion_highlights_sensitivity" = "Czułość ruchu";
 
@@ -33,12 +27,6 @@
 "prefs.subtitle.quality" = "Pomniejszenie tekstury widoku szkła. Niższe wartości poprawiają wydajność, ale obniżają jakość wizualną.";
 "prefs.subtitle.motion_highlights" = "Obracaj krawędź szkła z kompasem urządzenia.";
 "prefs.subtitle.motion_highlights_sensitivity" = "Jak silnie kompas urządzenia kieruje podświetleniem.";
-"prefs.subtitle.variable_font" = "Używa adaptacyjnej czcionki zegara w stylu iOS 26. Wyłącz, aby zachować domyślną czcionkę zegara.";
-"prefs.subtitle.variable_font_size" = "Mnożnik rozmiaru punktowego czcionki zegara iOS 26.";
-"prefs.subtitle.variable_font_weight" = "Wartość osi grubości czcionki zegara iOS 26.";
-"prefs.subtitle.variable_font_width" = "Wartość osi szerokości czcionki zegara iOS 26.";
-"prefs.subtitle.variable_font_height" = "Wartość osi wysokości czcionki zegara iOS 26.";
-"prefs.subtitle.variable_font_softness" = "Wartość osi miękkości czcionki zegara iOS 26.";
 "prefs.subtitle.global_enabled" = "Główny przełącznik dla każdej powierzchni.";
 
 "prefs.section.dock.title" = "Dok";
@@ -242,3 +230,14 @@
 "prefs.custom_views.delete_rule.title" = "Delete Rule";
 "prefs.custom_views.delete_rule.subtitle" = "Remove this custom view rule.";
 "prefs.custom_views.delete_rule.confirm" = "Delete this custom view rule and all of its settings?";
+
+/* TODO: Translate synced English fallback strings. */
+"prefs.control.liquidity" = "Liquid Glass";
+"prefs.subtitle.liquidity" = "On iOS 27, the Liquid Glass slider is pretty much a blur multiplier so this is a blur multiplier or in simple words the Liquid Glass slider.";
+"prefs.misc.support.warning.title" = "Warning";
+"prefs.misc.support.warning.body" = "Don't join if you're too sensitive, this is an unfiltered server with barely any rules.";
+"prefs.surface.text_loupe.title" = "Text Loupe";
+"prefs.surface.text_loupe.subtitle" = "Glass for the text cursor magnifier";
+"prefs.app_list.search" = "Search";
+"prefs.app_list.unavailable" = "Could not load installed apps. Existing selections are still available.";
+"prefs.save.error.title" = "Could not save changes";

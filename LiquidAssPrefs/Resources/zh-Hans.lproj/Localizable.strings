@@ -11,12 +11,6 @@
 "prefs.control.chromatic_dispersion" = "色散";
 "prefs.control.specular" = "镜面高光";
 "prefs.control.quality" = "质量";
-"prefs.control.variable_font" = "iOS 26 时钟";
-"prefs.control.variable_font_size" = "字体大小";
-"prefs.control.variable_font_weight" = "字重";
-"prefs.control.variable_font_width" = "字宽";
-"prefs.control.variable_font_height" = "字高";
-"prefs.control.variable_font_softness" = "柔和度";
 "prefs.control.motion_highlights" = "运动高光";
 "prefs.control.motion_highlights_sensitivity" = "运动灵敏度";
 "prefs.notification.label_color.title" = "标签颜色";
@@ -37,12 +31,6 @@
 "prefs.subtitle.quality" = "玻璃视图的纹理缩减。数值越低性能越好，但会降低视觉质量。";
 "prefs.subtitle.motion_highlights" = "通过设备指南针旋转玻璃边缘。";
 "prefs.subtitle.motion_highlights_sensitivity" = "设备指南针对高光的操控强度。";
-"prefs.subtitle.variable_font" = "为玻璃时钟使用 iOS 26 风格的自适应字体。关闭则保留默认时钟字体。";
-"prefs.subtitle.variable_font_size" = "iOS 26 时钟字体的点数大小倍率。";
-"prefs.subtitle.variable_font_weight" = "iOS 26 时钟字体的“字重”轴数值。";
-"prefs.subtitle.variable_font_width" = "iOS 26 时钟字体的“字宽”轴数值。";
-"prefs.subtitle.variable_font_height" = "iOS 26 时钟字体的“字高”轴数值。";
-"prefs.subtitle.variable_font_softness" = "iOS 26 时钟字体的“柔和度”轴数值。";
 "prefs.subtitle.global_enabled" = "所有表面的总开关。";
 
 "prefs.section.dock.title" = "程序坞";
@@ -238,3 +226,14 @@
 "prefs.custom_views.delete_rule.title" = "Delete Rule";
 "prefs.custom_views.delete_rule.subtitle" = "Remove this custom view rule.";
 "prefs.custom_views.delete_rule.confirm" = "Delete this custom view rule and all of its settings?";
+
+/* TODO: Translate synced English fallback strings. */
+"prefs.control.liquidity" = "Liquid Glass";
+"prefs.subtitle.liquidity" = "On iOS 27, the Liquid Glass slider is pretty much a blur multiplier so this is a blur multiplier or in simple words the Liquid Glass slider.";
+"prefs.misc.support.warning.title" = "Warning";
+"prefs.misc.support.warning.body" = "Don't join if you're too sensitive, this is an unfiltered server with barely any rules.";
+"prefs.surface.text_loupe.title" = "Text Loupe";
+"prefs.surface.text_loupe.subtitle" = "Glass for the text cursor magnifier";
+"prefs.app_list.search" = "Search";
+"prefs.app_list.unavailable" = "Could not load installed apps. Existing selections are still available.";
+"prefs.save.error.title" = "Could not save changes";

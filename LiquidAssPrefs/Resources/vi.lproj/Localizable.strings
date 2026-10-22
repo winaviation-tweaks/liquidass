@@ -9,12 +9,6 @@
 "prefs.control.chromatic_dispersion" = "Tán sắc màu";
 "prefs.control.specular" = "Độ lóe sáng";
 "prefs.control.quality" = "Chất lượng";
-"prefs.control.variable_font" = "Đồng hồ iOS 26";
-"prefs.control.variable_font_size" = "Cỡ chữ";
-"prefs.control.variable_font_weight" = "Độ đậm";
-"prefs.control.variable_font_width" = "Độ rộng";
-"prefs.control.variable_font_height" = "Chiều cao";
-"prefs.control.variable_font_softness" = "Độ mềm";
 "prefs.control.motion_highlights" = "Highlight theo chuyển động";
 "prefs.control.motion_highlights_sensitivity" = "Độ nhạy chuyển động";
 
@@ -29,12 +23,6 @@
 "prefs.subtitle.quality" = "Mức giảm độ phân giải kết cấu cho kính. Giá trị thấp sẽ tăng hiệu năng nhưng giảm chất lượng hiển thị.";
 "prefs.subtitle.motion_highlights" = "Rotate the glass rim with device compass.";
 "prefs.subtitle.motion_highlights_sensitivity" = "How strongly device compass steers the highlight.";
-"prefs.subtitle.variable_font" = "Dùng phông đồng hồ thích ứng kiểu iOS 26 cho đồng hồ kính khi có sẵn.";
-"prefs.subtitle.variable_font_size" = "Hệ số nhân cỡ chữ cho phông đồng hồ iOS 26.";
-"prefs.subtitle.variable_font_weight" = "Giá trị trục độ đậm của phông đồng hồ iOS 26.";
-"prefs.subtitle.variable_font_width" = "Giá trị trục độ rộng của phông đồng hồ iOS 26.";
-"prefs.subtitle.variable_font_height" = "Giá trị trục chiều cao của phông đồng hồ iOS 26.";
-"prefs.subtitle.variable_font_softness" = "Giá trị trục độ mềm của phông đồng hồ iOS 26.";
 "prefs.subtitle.global_enabled" = "Công tắc chính cho mọi bề mặt.";
 
 "prefs.section.dock.title" = "Dock";
@@ -246,3 +234,14 @@
 "prefs.custom_views.delete_rule.title" = "Delete Rule";
 "prefs.custom_views.delete_rule.subtitle" = "Remove this custom view rule.";
 "prefs.custom_views.delete_rule.confirm" = "Delete this custom view rule and all of its settings?";
+
+/* TODO: Translate synced English fallback strings. */
+"prefs.control.liquidity" = "Liquid Glass";
+"prefs.subtitle.liquidity" = "On iOS 27, the Liquid Glass slider is pretty much a blur multiplier so this is a blur multiplier or in simple words the Liquid Glass slider.";
+"prefs.misc.support.warning.title" = "Warning";
+"prefs.misc.support.warning.body" = "Don't join if you're too sensitive, this is an unfiltered server with barely any rules.";
+"prefs.surface.text_loupe.title" = "Text Loupe";
+"prefs.surface.text_loupe.subtitle" = "Glass for the text cursor magnifier";
+"prefs.app_list.search" = "Search";
+"prefs.app_list.unavailable" = "Could not load installed apps. Existing selections are still available.";
+"prefs.save.error.title" = "Could not save changes";

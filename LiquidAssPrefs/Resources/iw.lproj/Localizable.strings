@@ -11,12 +11,6 @@
 "prefs.control.chromatic_dispersion" = "נפיצה כרומטית";
 "prefs.control.specular" = "ברק מראה (Specular)";
 "prefs.control.quality" = "איכות";
-"prefs.control.variable_font" = "שעון iOS 26";
-"prefs.control.variable_font_size" = "גודל גופן";
-"prefs.control.variable_font_weight" = "משקל";
-"prefs.control.variable_font_width" = "רוחב";
-"prefs.control.variable_font_height" = "גובה";
-"prefs.control.variable_font_softness" = "רכות";
 "prefs.control.motion_highlights" = "הדגשות תנועה";
 "prefs.control.motion_highlights_sensitivity" = "רגישות לתנועה";
 "prefs.notification.label_color.title" = "צבע תווית";
@@ -37,12 +31,6 @@
 "prefs.subtitle.quality" = "הקטנת רזולוציית המרקם עבור תצוגת הזכוכית. ערכים נמוכים משפרים ביצועים אך מפחיתים את האיכות החזותית.";
 "prefs.subtitle.motion_highlights" = "סיבוב שפת הזכוכית בהתאם למצפן המכשיר.";
 "prefs.subtitle.motion_highlights_sensitivity" = "מידת ההשפעה של מצפן המכשיר על ניווט ההדגשה.";
-"prefs.subtitle.variable_font" = "משתמש בגופן שעון דינמי בסגנון iOS 26. כבה כדי לשמור על גופן ברירת המחדל.";
-"prefs.subtitle.variable_font_size" = "מכפיל גודל הנקודה עבור גופן שעון iOS 26.";
-"prefs.subtitle.variable_font_weight" = "ערך ציר המשקל (עובי) עבור גופן שעון iOS 26.";
-"prefs.subtitle.variable_font_width" = "ערך ציר הרוחב עבור גופן שעון iOS 26.";
-"prefs.subtitle.variable_font_height" = "ערך ציר הגובה עבור גופן שעון iOS 26.";
-"prefs.subtitle.variable_font_softness" = "ערך ציר הרכות עבור גופן שעון iOS 26.";
 "prefs.subtitle.global_enabled" = "מתג ראשי עבור כל המשטחים.";
 
 "prefs.section.dock.title" = "Dock";
@@ -236,3 +224,14 @@
 "prefs.custom_views.delete_rule.title" = "Delete Rule";
 "prefs.custom_views.delete_rule.subtitle" = "Remove this custom view rule.";
 "prefs.custom_views.delete_rule.confirm" = "Delete this custom view rule and all of its settings?";
+
+/* TODO: Translate synced English fallback strings. */
+"prefs.control.liquidity" = "Liquid Glass";
+"prefs.subtitle.liquidity" = "On iOS 27, the Liquid Glass slider is pretty much a blur multiplier so this is a blur multiplier or in simple words the Liquid Glass slider.";
+"prefs.misc.support.warning.title" = "Warning";
+"prefs.misc.support.warning.body" = "Don't join if you're too sensitive, this is an unfiltered server with barely any rules.";
+"prefs.surface.text_loupe.title" = "Text Loupe";
+"prefs.surface.text_loupe.subtitle" = "Glass for the text cursor magnifier";
+"prefs.app_list.search" = "Search";
+"prefs.app_list.unavailable" = "Could not load installed apps. Existing selections are still available.";
+"prefs.save.error.title" = "Could not save changes";

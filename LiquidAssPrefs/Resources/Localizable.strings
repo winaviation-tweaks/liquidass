@@ -21,12 +21,6 @@
 "prefs.control.quality" = "Quality";
 "prefs.control.scale_budget" = "Scale Budget";
 "prefs.control.force_custom_scale" = "Force Custom Scale";
-"prefs.control.variable_font" = "iOS 26 Clock";
-"prefs.control.variable_font_size" = "Font Size";
-"prefs.control.variable_font_weight" = "Weight";
-"prefs.control.variable_font_width" = "Width";
-"prefs.control.variable_font_height" = "Height";
-"prefs.control.variable_font_softness" = "Softness";
 "prefs.control.motion_highlights" = "Motion Highlights";
 "prefs.control.motion_highlights_sensitivity" = "Motion Sensitivity";
 "prefs.notification.label_color.title" = "Label Color";
@@ -49,12 +43,6 @@
 "prefs.subtitle.force_custom_scale" = "Override adaptive scaling for this surface.";
 "prefs.subtitle.motion_highlights" = "Rotate the glass rim with device compass.";
 "prefs.subtitle.motion_highlights_sensitivity" = "How strongly device compass steers the highlight.";
-"prefs.subtitle.variable_font" = "Uses the iOS 26-style adaptive clock font. Turn off to keep the stock clock font.";
-"prefs.subtitle.variable_font_size" = "Point size multiplier for the iOS 26 clock font.";
-"prefs.subtitle.variable_font_weight" = "Weight axis value for the iOS 26 clock font.";
-"prefs.subtitle.variable_font_width" = "Width axis value for the iOS 26 clock font.";
-"prefs.subtitle.variable_font_height" = "Height axis value for the iOS 26 clock font.";
-"prefs.subtitle.variable_font_softness" = "Softness axis value for the iOS 26 clock font.";
 "prefs.subtitle.global_enabled" = "Master switch for every surface.";
 
 "prefs.section.dock.title" = "Dock";

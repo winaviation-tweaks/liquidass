@@ -11,12 +11,6 @@
 "prefs.control.chromatic_dispersion" = "Kromatik Sapma";
 "prefs.control.specular" = "Yansıma Vurgusu";
 "prefs.control.quality" = "Kalite";
-"prefs.control.variable_font" = "iOS 26 Saat Yazı Tipi";
-"prefs.control.variable_font_size" = "Yazı Tipi Boyutu";
-"prefs.control.variable_font_weight" = "Ağırlık (Kalınlık)";
-"prefs.control.variable_font_width" = "Genişlik";
-"prefs.control.variable_font_height" = "Yükseklik";
-"prefs.control.variable_font_softness" = "Yumuşaklık";
 "prefs.control.motion_highlights" = "Hareket Vurguları";
 "prefs.control.motion_highlights_sensitivity" = "Hareket Hassasiyeti";
 "prefs.notification.label_color.title" = "Etiket Rengi";
@@ -37,12 +31,6 @@
 "prefs.subtitle.quality" = "Cam görünümü için doku ölçeklendirmesi. Düşük değerler performansı artırır ancak görsel kaliteyi düşürür.";
 "prefs.subtitle.motion_highlights" = "Cam kenarını cihaz pusulasına göre döndürün.";
 "prefs.subtitle.motion_highlights_sensitivity" = "Cihaz pusulasının vurguyu ne kadar güçlü yönlendireceği.";
-"prefs.subtitle.variable_font" = "iOS 26 stili dinamik saat yazı tipini kullanır. Varsayılan saat yazı tipini korumak için kapatın.";
-"prefs.subtitle.variable_font_size" = "iOS 26 saat yazı tipi için punto çarpanı.";
-"prefs.subtitle.variable_font_weight" = "iOS 26 saat yazı tipi için ağırlık ekseni değeri.";
-"prefs.subtitle.variable_font_width" = "iOS 26 saat yazı tipi için genişlik ekseni değeri.";
-"prefs.subtitle.variable_font_height" = "iOS 26 saat yazı tipi için yükseklik ekseni değeri.";
-"prefs.subtitle.variable_font_softness" = "iOS 26 saat yazı tipi için yumuşaklık ekseni değeri.";
 "prefs.subtitle.global_enabled" = "Tüm yüzeyler için ana anahtar.";
 
 "prefs.section.dock.title" = "Dock";
@@ -238,3 +226,14 @@
 "prefs.custom_views.delete_rule.title" = "Delete Rule";
 "prefs.custom_views.delete_rule.subtitle" = "Remove this custom view rule.";
 "prefs.custom_views.delete_rule.confirm" = "Delete this custom view rule and all of its settings?";
+
+/* TODO: Translate synced English fallback strings. */
+"prefs.control.liquidity" = "Liquid Glass";
+"prefs.subtitle.liquidity" = "On iOS 27, the Liquid Glass slider is pretty much a blur multiplier so this is a blur multiplier or in simple words the Liquid Glass slider.";
+"prefs.misc.support.warning.title" = "Warning";
+"prefs.misc.support.warning.body" = "Don't join if you're too sensitive, this is an unfiltered server with barely any rules.";
+"prefs.surface.text_loupe.title" = "Text Loupe";
+"prefs.surface.text_loupe.subtitle" = "Glass for the text cursor magnifier";
+"prefs.app_list.search" = "Search";
+"prefs.app_list.unavailable" = "Could not load installed apps. Existing selections are still available.";
+"prefs.save.error.title" = "Could not save changes";
