@@ -42,9 +42,6 @@ jobs:
         scheme: ${{ fromJson(needs.setup.outputs.matrix) }}
       fail-fast: false
 
-    env:
-      DEVICE_TARGET: "iphone:clang:16.5:14.0"
-
     steps:
       - name: checkout
         uses: actions/checkout@v4
@@ -84,24 +81,13 @@ jobs:
 
       - name: build (${{ matrix.scheme }})
         run: |
-          SCHEME_FLAG=""
-          if [ "${{ matrix.scheme }}" = "rootless" ]; then
-            SCHEME_FLAG="THEOS_PACKAGE_SCHEME=rootless"
-          elif [ "${{ matrix.scheme }}" = "roothide" ]; then
-            SCHEME_FLAG="THEOS_PACKAGE_SCHEME=roothide"
-          fi
-          make clean
-          make package \
-            ARCHS="arm64 arm64e" \
-            TARGET="$DEVICE_TARGET" \
-            FINALPACKAGE=1 \
-            $SCHEME_FLAG
+          ./release.sh modern "${{ matrix.scheme }}" a3 c1
 
       - name: upload package (${{ matrix.scheme }})
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.scheme }}-package
-          path: packages/*.deb
+          path: packages/modern/*.deb
 
   release:
     needs: build

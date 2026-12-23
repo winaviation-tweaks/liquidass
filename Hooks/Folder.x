@@ -1,7 +1,6 @@
 #import <UIKit/UIKit.h>
 #import <math.h>
-#import "../Shared/LGLiveBackdropView.h"
-#import "../Shared/LGGlassKit.h"
+#import "../Shared/LGSharedUI.h"
 #import <objc/runtime.h>
 
 extern BOOL LGDebugLoggingEnabled(void);
@@ -25,7 +24,6 @@ static BOOL isOpenFolderMaterial(UIView *mat) {
 }
 
 static NSHashTable<UIView *> *sFolderIconGlasses;
-static NSHashTable<UIView *> *sFolderIconMaterials;
 static NSHashTable<UIView *> *sOpenFolderMaterials;
 static __weak UIView *sActiveFolderIconGlass;
 static CGPoint sActiveFolderIconCenter;
@@ -40,19 +38,6 @@ static UIView *folderIconGlass(UIView *view) {
         if (glass) return glass;
     }
     return nil;
-}
-
-CGFloat LGFolderIconCornerRadiusFallback(void) {
-    // app icon glass borrows this when its image view exposes no radius
-    for (UIView *glass in sFolderIconGlasses.allObjects) {
-        CGFloat radius = glass.layer.cornerRadius;
-        if (isfinite(radius) && radius > 0.0) return radius;
-    }
-    for (UIView *material in sFolderIconMaterials.allObjects) {
-        CGFloat radius = material.layer.cornerRadius;
-        if (isfinite(radius) && radius > 0.0) return radius;
-    }
-    return 0.0;
 }
 
 static BOOL anyOpenFolderActive(void) {
@@ -101,8 +86,6 @@ static void fadeInFolderIconGlasses(void) {
 }
 
 static void injectFolderIcon(UIView *mat) {
-    if (!sFolderIconMaterials) sFolderIconMaterials = [NSHashTable weakObjectsHashTable];
-    [sFolderIconMaterials addObject:mat];
 
     UIView *g = LGInstallRegisteredGlassInMaterial(mat, kGlassKey, @"FolderIcon",
                                                     UIEdgeInsetsZero, -1.0, nil);
@@ -139,7 +122,6 @@ static void injectOpenFolder(UIView *mat) {
     %orig;
     UIView *self_ = (UIView *)self;
     if (!self_.window) {
-        [sFolderIconMaterials removeObject:self_];
 
         if ([sOpenFolderMaterials containsObject:self_]) {
             [sOpenFolderMaterials removeObject:self_];

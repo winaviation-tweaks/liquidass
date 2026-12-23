@@ -1,52 +1,176 @@
-#import "LGPSurfaceController.h"
-#import "../Shared/LGLegacyCompat.h"
-#import "LGPrefsDataSupport.h"
-#import "LGPrefsSurfaceCatalog.h"
-#import "LGPrefsUIHelpers.h"
-#import "LGPrefsLiquidSlider.h"
-#import "LGPrefsLiquidSwitch.h"
-#import "../Shared/LGLiveBackdropView.h"
-#import "../Shared/LGSharedSupport.h"
+#import "LGPrefs.h"
+#import "../Shared/LGSharedUI.h"
+#import "../Shared/LGSharedDefs.h"
 #import <QuartzCore/QuartzCore.h>
 #import <math.h>
 #import <objc/runtime.h>
 #import <notify.h>
-
 #ifndef LG_PACKAGE_VERSION
 #define LG_PACKAGE_VERSION @""
 #endif
-
-static void *kLGPanelItemKey = &kLGPanelItemKey;
-static void *kLGControlledByEnabledDefaultsKey =
-    &kLGControlledByEnabledDefaultsKey;
-static void *kLGScrollTopGlassViewKey = &kLGScrollTopGlassViewKey;
-static const CGFloat kLGGoToTopCornerRadiusRatio = 0.5;
-
+static void *kLGPanelItemKey = &kLGPanelItemKey;                 // row or panel -> its item
+static void *kLGPanelControllersKey = &kLGPanelControllersKey;   // panel -> {enable key: default}
+static void *kLGDefaultValueKey = &kLGDefaultValueKey;
+static void *kLGValueLabelKey = &kLGValueLabelKey;
+static void *kLGSliderKey = &kLGSliderKey;
+static void *kLGInfoButtonKey = &kLGInfoButtonKey;
+static NSString *const kLGCustomRulePrefix = @"CustomViewRule:";
 static NSString *LGCustomViewRuleName(NSString *ruleID) {
     NSString *name = LGReadPreferenceObject([NSString stringWithFormat:@"CustomViews.Rule.%@.Name", ruleID], @"");
     return name.length ? name : @"Rule";
 }
-
-static CGFloat LGGoToTopCornerRadiusForView(UIView *view) {
-    return MIN(CGRectGetWidth(view.bounds), CGRectGetHeight(view.bounds)) * kLGGoToTopCornerRadiusRatio;
+static void LGAnimate(BOOL animated, NSTimeInterval duration, void (^changes)(void)) {
+    if (!animated) return changes();
+    [UIView animateWithDuration:duration delay:0.0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:changes completion:nil];
 }
-
-@interface LGGoToTopContainerView : UIView
+static UIImageView *LGMakeChevron(void) {
+    UIImageView *chevron = LGMakeSymbol(@"chevron.right", nil, UIColor.tertiaryLabelColor);
+    LGSize(chevron, 12.0, 20.0);
+    return chevron;
+}
+static void LGSetMenuButtonTitle(UIButton *button, NSString *title, UIColor *color) {
+    UIImage *image = [UIImage systemImageNamed:@"chevron.down"];
+    if (@available(iOS 15.0, *)) {
+        UIButtonConfiguration *config = [UIButtonConfiguration plainButtonConfiguration];
+        config.title = title;
+        config.image = image;
+        config.imagePlacement = NSDirectionalRectEdgeTrailing;
+        config.imagePadding = 6.0;
+        config.baseForegroundColor = color;
+        config.background.backgroundColor = UIColor.clearColor;
+        config.contentInsets = NSDirectionalEdgeInsetsMake(4.0, 8.0, 4.0, 8.0);
+        button.configuration = config;
+    } else {
+        [button setTitle:title forState:UIControlStateNormal];
+        [button setImage:image forState:UIControlStateNormal];
+        button.semanticContentAttribute = UISemanticContentAttributeForceRightToLeft;
+    }
+}
+@interface LGPreferenceResetRow : UIView <UIGestureRecognizerDelegate>
+@property (nonatomic, strong) UIView *contentView;
+@property (nonatomic, copy) void (^willSwipe)(LGPreferenceResetRow *row);
+@property (nonatomic, copy) void (^reset)(LGPreferenceResetRow *row);
+- (void)closeAnimated:(BOOL)animated;
+- (void)resetTapped;
 @end
 
-@implementation LGGoToTopContainerView
-
-- (void)layoutSubviews {
-    [super layoutSubviews];
-    CGFloat radius = LGGoToTopCornerRadiusForView(self);
-    self.layer.cornerRadius = radius;
-    self.layer.cornerCurve = kCACornerCurveContinuous;
-    self.layer.masksToBounds = YES;
-
-    LGLiveBackdropView *glass = objc_getAssociatedObject(self, kLGScrollTopGlassViewKey);
-    if (glass) glass.layer.cornerRadius = radius;
+@implementation LGPreferenceResetRow {
+    UIButton *_resetButton;
+    UITapGestureRecognizer *_closeTap;
+    CGFloat _actionWidth;
+    CGFloat _swipeStart;
+    CGFloat _reveal;
 }
 
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+    self.clipsToBounds = YES;
+    self.translatesAutoresizingMaskIntoConstraints = NO;
+
+    _resetButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [_resetButton setTitle:LGLocalized(@"prefs.button.reset") forState:UIControlStateNormal];
+    [_resetButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    _resetButton.backgroundColor = UIColor.systemRedColor;
+    _resetButton.titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+    _resetButton.translatesAutoresizingMaskIntoConstraints = NO;
+    _actionWidth = MAX(80.0, _resetButton.intrinsicContentSize.width + 24.0);
+    [_resetButton addTarget:self action:@selector(resetTapped) forControlEvents:UIControlEventTouchUpInside];
+    [self addSubview:_resetButton];
+    [NSLayoutConstraint activateConstraints:@[
+        [_resetButton.topAnchor constraintEqualToAnchor:self.topAnchor],
+        [_resetButton.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
+        [_resetButton.leftAnchor constraintEqualToAnchor:self.rightAnchor],
+        [_resetButton.widthAnchor constraintEqualToConstant:_actionWidth],
+    ]];
+
+    UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleSwipe:)];
+    pan.maximumNumberOfTouches = 1;
+    pan.delegate = self;
+    [self addGestureRecognizer:pan];
+    _closeTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(closeOnTap)];
+    _closeTap.delegate = self;
+    [self addGestureRecognizer:_closeTap];
+    [self closeAnimated:NO];
+    return self;
+}
+
+- (void)setContentView:(UIView *)contentView {
+    [_contentView removeFromSuperview];
+    _contentView = contentView;
+    contentView.transform = _resetButton.transform;
+    contentView.userInteractionEnabled = !_closeTap.enabled;
+    LGPin(contentView, self, 0.0, 0.0, 0.0);
+    [self bringSubviewToFront:_resetButton];
+}
+
+- (void)setReveal:(CGFloat)reveal {
+    _reveal = MIN(MAX(reveal, 0.0), _actionWidth);
+    CGAffineTransform offset = CGAffineTransformMakeTranslation(-_reveal, 0.0);
+    _contentView.transform = offset;
+    _resetButton.transform = offset;
+}
+
+- (void)setOpen:(BOOL)open animated:(BOOL)animated {
+    _contentView.userInteractionEnabled = !open;
+    _resetButton.userInteractionEnabled = open;
+    _resetButton.accessibilityElementsHidden = !open;
+    _closeTap.enabled = open;
+    void (^update)(void) = ^{ [self setReveal:open ? self->_actionWidth : 0.0]; };
+    LGAnimate(animated, 0.20, update);
+}
+
+- (void)closeAnimated:(BOOL)animated {
+    [self setOpen:NO animated:animated];
+}
+
+- (void)closeOnTap {
+    [self closeAnimated:YES];
+}
+
+- (void)resetTapped {
+    if (self.reset) self.reset(self);
+    [self closeAnimated:YES];
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)recognizer shouldReceiveTouch:(UITouch *)touch {
+    for (UIView *view = touch.view; view && view != self; view = view.superview) {
+        if (view == _resetButton) return NO;
+        if ([view isKindOfClass:UISlider.class] || [view isKindOfClass:UISwitch.class] ||
+            [view isKindOfClass:UISegmentedControl.class]) return NO;
+    }
+    return YES;
+}
+
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)recognizer {
+    if (![recognizer isKindOfClass:UIPanGestureRecognizer.class]) return YES;
+    CGPoint velocity = [(UIPanGestureRecognizer *)recognizer velocityInView:self];
+    return fabs(velocity.x) > fabs(velocity.y) && (velocity.x < 0.0 || _reveal > 0.0);
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)recognizer shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)other {
+    if (![recognizer isKindOfClass:UIPanGestureRecognizer.class] || ![other.view isKindOfClass:UIScrollView.class]) return NO;
+    return other == ((UIScrollView *)other.view).panGestureRecognizer;
+}
+
+- (void)handleSwipe:(UIPanGestureRecognizer *)pan {
+    if (pan.state == UIGestureRecognizerStateBegan) {
+        CALayer *layer = _contentView.layer.presentationLayer;
+        _swipeStart = layer ? -layer.affineTransform.tx : _reveal;
+        [_contentView.layer removeAnimationForKey:@"transform"];
+        [_resetButton.layer removeAnimationForKey:@"transform"];
+        [self setReveal:_swipeStart];
+        if (self.willSwipe) self.willSwipe(self);
+    } else if (pan.state == UIGestureRecognizerStateChanged) {
+        [self setReveal:_swipeStart - [pan translationInView:self].x];
+    } else if (pan.state == UIGestureRecognizerStateEnded) {
+        CGFloat velocity = [pan velocityInView:self].x;
+        BOOL open = _reveal > 0.0 && (velocity < -250.0 || (velocity <= 250.0 && _reveal >= _actionWidth * 0.5));
+        [self setOpen:open animated:YES];
+    } else if (pan.state == UIGestureRecognizerStateCancelled || pan.state == UIGestureRecognizerStateFailed) {
+        [self closeAnimated:YES];
+    }
+}
 @end
 
 @implementation LGPSurfaceController {
@@ -57,131 +181,87 @@ static CGFloat LGGoToTopCornerRadiusForView(UIView *view) {
     NSArray<NSDictionary *> *_items;
     UIScrollView *_scrollView;
     UIStackView *_contentStack;
-    UIScrollView *_jumpScrollView;
-    UIStackView *_jumpStack;
     NSMutableDictionary<NSString *, UIView *> *_sectionViews;
     NSMutableArray<UIView *> *_orderedSectionViews;
-    UIView *_applyBar;
+    LGApplyBar *_applyBar;
     UIView *_scrollTopButton;
+    LGLiveBackdropView *_scrollTopGlass;
     NSLayoutConstraint *_scrollTopBottomConstraint;
     BOOL _scrollTopButtonVisible;
     CGSize _lastBackdropLayoutSize;
     CFTimeInterval _lastFloatingGlassScrollRefreshTime;
     UILabel *_heroTitleLabel;
+    __weak LGPreferenceResetRow *_swipedPreferenceRow;
 }
-
 - (void)updateVisibleValueControlledItemsAnimated:(BOOL)animated {
     for (UIView *panel in _contentStack.arrangedSubviews) {
+        NSDictionary *sectionItem = objc_getAssociatedObject(panel, kLGPanelItemKey);
+        if (sectionItem) {
+            panel.hidden = !LGPrefsItemIsVisible(sectionItem);
+            continue;
+        }
         UIStackView *stack = nil;
-        for (UIView *subview in panel.subviews) {
-            if ([subview isKindOfClass:[UIStackView class]]) {
-                stack = (UIStackView *)subview;
-                break;
-            }
-        }
-        if (!stack) continue;
+        for (UIView *subview in panel.subviews)
+            if ([subview isKindOfClass:UIStackView.class]) { stack = (UIStackView *)subview; break; }
 
-        NSArray<UIView *> *arrangedSubviews = stack.arrangedSubviews;
-        BOOL hasPanelItems = NO;
-        for (UIView *subview in arrangedSubviews) {
-            if (objc_getAssociatedObject(subview, kLGPanelItemKey) != nil) {
-                hasPanelItems = YES;
-                break;
+        // separator only between two visible rows
+        BOOL hasRows = NO, anyVisible = NO, previousVisible = NO;
+        UIView *separator = nil;
+        for (UIView *row in stack.arrangedSubviews) {
+            NSDictionary *item = objc_getAssociatedObject(row, kLGPanelItemKey);
+            if (!item) {
+                separator = row;
+                continue;
             }
-        }
-        if (!hasPanelItems) continue;
-
-        for (UIView *subview in arrangedSubviews) {
-            NSDictionary *item = objc_getAssociatedObject(subview, kLGPanelItemKey);
-            if (!item) continue;
             BOOL visible = LGPrefsItemIsVisible(item);
-            void (^changes)(void) = ^{
-                subview.hidden = !visible;
-                subview.alpha = visible ? 1.0 : 0.0;
-            };
-            if (animated) {
-                [UIView animateWithDuration:0.16
-                                      delay:0.0
-                                    options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
-                                 animations:changes
-                                 completion:nil];
-            } else {
-                changes();
-            }
+            LGAnimate(animated, 0.16, ^{
+                row.hidden = !visible;
+                row.alpha = visible ? 1.0 : 0.0;
+            });
+            separator.hidden = !(previousVisible && visible);
+            previousVisible = visible;
+            hasRows = YES;
+            anyVisible |= visible;
         }
-
-        NSArray<UIView *> *visibleBodies = [arrangedSubviews filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(UIView *evaluatedObject, NSDictionary *bindings) {
-            (void)bindings;
-            return objc_getAssociatedObject(evaluatedObject, kLGPanelItemKey) != nil && !evaluatedObject.hidden;
-        }]];
-
-        for (NSUInteger i = 0; i < arrangedSubviews.count; i++) {
-            UIView *subview = arrangedSubviews[i];
-            if (objc_getAssociatedObject(subview, kLGPanelItemKey) != nil) continue;
-            BOOL previousVisible = NO;
-            BOOL nextVisible = NO;
-            for (NSInteger left = (NSInteger)i - 1; left >= 0; left--) {
-                UIView *candidate = arrangedSubviews[(NSUInteger)left];
-                if (objc_getAssociatedObject(candidate, kLGPanelItemKey) != nil) {
-                    previousVisible = !candidate.hidden;
-                    break;
-                }
-            }
-            for (NSUInteger right = i + 1; right < arrangedSubviews.count; right++) {
-                UIView *candidate = arrangedSubviews[right];
-                if (objc_getAssociatedObject(candidate, kLGPanelItemKey) != nil) {
-                    nextVisible = !candidate.hidden;
-                    break;
-                }
-            }
-            BOOL visible = previousVisible && nextVisible && visibleBodies.count > 1;
-            subview.hidden = !visible;
-        }
+        if (hasRows) panel.hidden = !anyVisible;
     }
 }
-
-- (void)reloadLocalizedContent {
-    if ([_screenIdentifier hasPrefix:@"CustomViewRule:"]) {
-        NSString *ruleID = [_screenIdentifier substringFromIndex:@"CustomViewRule:".length];
-        _screenTitle = [LGCustomViewRuleName(ruleID) copy];
+- (NSString *)customRuleID {
+    return [_screenIdentifier hasPrefix:kLGCustomRulePrefix] ? [_screenIdentifier substringFromIndex:kLGCustomRulePrefix.length] : nil;
+}
+- (void)reloadContent {
+    NSString *ruleID = [self customRuleID];
+    if (ruleID) {
+        _screenTitle = LGCustomViewRuleName(ruleID);
         _screenSubtitle = nil;
-        _accentColor = UIColor.systemPurpleColor;
-        _items = [LGCustomViewRuleItems(ruleID) copy];
+        _items = LGCustomViewRuleItems(ruleID);
     } else if (LGPrefsSurfaceIsKnown(_screenIdentifier)) {
-        _screenTitle = [LGPrefsSurfaceTitle(_screenIdentifier) copy];
-        _screenSubtitle = [LGPrefsSurfaceSubtitle(_screenIdentifier) copy];
-        _accentColor = LGPrefsSurfaceTintColor(_screenIdentifier);
-        _items = [LGPrefsSurfaceItems(_screenIdentifier) copy];
+        _screenTitle = LGPrefsSurfaceTitle(_screenIdentifier);
+        _screenSubtitle = LGPrefsSurfaceSubtitle(_screenIdentifier);
+        _items = LGPrefsSurfaceItems(_screenIdentifier);
     }
     self.title = _screenTitle;
+    [self reloadVisibleSettings];
 }
-
-- (instancetype)initWithTitle:(NSString *)title
-                     subtitle:(NSString *)subtitle
-                    tintColor:(UIColor *)tintColor
-                   identifier:(NSString *)identifier
-                        items:(NSArray<NSDictionary *> *)items {
+- (instancetype)initWithTitle:(NSString *)title subtitle:(NSString *)subtitle identifier:(NSString *)identifier items:(NSArray<NSDictionary *> *)items {
     self = [super init];
     if (!self) return nil;
     _screenTitle = [title copy];
     _screenSubtitle = [subtitle copy];
     _screenIdentifier = [identifier copy];
-    _accentColor = tintColor ?: [UIColor systemBlueColor];
+    _accentColor = UIColor.systemBlueColor;
     _items = [items copy];
     self.title = title;
     return self;
 }
-
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
-    self.navigationItem.rightBarButtonItem = LGMakeMenuItem(self, @selector(handleRespringPressed),
-                                                                      @selector(handleResetPressed),
-                                                                      LGLocalized(@"prefs.button.reset"));
-    [self applyNavigationBarStyle];
+    self.navigationItem.rightBarButtonItems = LGMakeMenuItems(self);
+    LGApplyNavigationBarAppearance(self.navigationItem);
     LGInstallScrollableStack(self, 23.25, 12.0, &_scrollView, &_contentStack);
     _scrollView.delegate = self;
-    LGInstallBottomApplyBar(self, &_applyBar);
+    _applyBar = [LGApplyBar installInController:self];
     _scrollTopButton = [self makeScrollTopButton];
     [self.view addSubview:_scrollTopButton];
     UILayoutGuide *guide = self.view.safeAreaLayoutGuide;
@@ -190,28 +270,19 @@ static CGFloat LGGoToTopCornerRadiusForView(UIView *view) {
         [_scrollTopButton.trailingAnchor constraintEqualToAnchor:guide.trailingAnchor constant:-16.0],
         _scrollTopBottomConstraint,
     ]];
-
     [self reloadVisibleSettings];
     LGObservePrefsNotifications(self);
     [self updateApplyBarAnimated:NO];
-    _scrollTopButtonVisible = NO;
     [self updateScrollTopButtonAnimated:NO];
-    [[NSNotificationCenter defaultCenter] addObserver:self
-                                             selector:@selector(handleLanguageChanged:)
-                                                 name:kLGPrefsLanguageChangedNotification
-                                               object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(handleLanguageChanged:) name:kLGPrefsLanguageChangedNotification object:nil];
 }
-
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    [self applyNavigationBarStyle];
-    if ([_screenIdentifier isEqualToString:LGPrefsSurfaceCustomViews] ||
-        [_screenIdentifier hasPrefix:@"CustomViewRule:"]) {
-        [self reloadLocalizedContent];
-        [self reloadVisibleSettings];
+    LGApplyNavigationBarAppearance(self.navigationItem);
+    if ([_screenIdentifier isEqualToString:LGPrefsSurfaceCustomViews] || [self customRuleID]) {
+        [self reloadContent];
     }
 }
-
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
     UINavigationController *navigation = self.navigationController;
@@ -221,78 +292,34 @@ static CGFloat LGGoToTopCornerRadiusForView(UIView *view) {
         edgePop.enabled = YES;
     }
     [self refreshScrollTopButtonBackdrop];
-    LGScheduleApplyBarGlassRefresh(_applyBar);
+    [_applyBar scheduleGlassRefresh];
 }
-
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
+    [_swipedPreferenceRow closeAnimated:NO];
 }
-
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     CGSize layoutSize = self.view.bounds.size;
     if (CGSizeEqualToSize(layoutSize, _lastBackdropLayoutSize)) return;
     _lastBackdropLayoutSize = layoutSize;
-    LGRefreshApplyBarGlass(_applyBar);
+    [_applyBar refreshGlass];
     [self refreshScrollTopButtonBackdrop];
 }
-
-- (void)applyNavigationBarStyle {
-    LGApplyNavigationBarAppearance(self.navigationItem);
-}
-
 - (void)handleResetPressed {
-    LGPresentResetConfirmationWithBody(self, [self resetConfirmationBodyText], @selector(performAnimatedSurfacePreferenceReset));
-}
-
-#ifndef PROC_ALL_PIDS
-#define PROC_ALL_PIDS 1
-#endif
-
-#ifndef PROC_PIDPATHINFO_MAXSIZE
-#define PROC_PIDPATHINFO_MAXSIZE 4096
-#endif
-
-extern int proc_listpids(uint32_t type, uint32_t typeinfo, void *buffer, int buffersize);
-extern int proc_name(int pid, void *buffer, uint32_t buffersize);
-
-static void LGRestartAssistiveTouchDaemon(void) {
-
-    CFNotificationCenterPostNotification(
-        CFNotificationCenterGetDarwinNotifyCenter(),
-        CFSTR("dylv.liquidassprefs/RestartAssistiveTouch"),
-        NULL, NULL, YES);
-
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)), dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-        int pidBufferSize = proc_listpids(PROC_ALL_PIDS, 0, NULL, 0);
-        if (pidBufferSize > 0) {
-            NSMutableData *pidData = [NSMutableData dataWithLength:(NSUInteger)pidBufferSize];
-            int bytesReturned = proc_listpids(PROC_ALL_PIDS, 0,
-                                              pidData.mutableBytes, (int)pidData.length);
-            if (bytesReturned > 0) {
-                pid_t *pids = (pid_t *)pidData.bytes;
-                int pidCount = bytesReturned / (int)sizeof(pid_t);
-                for (int i = 0; i < pidCount; i++) {
-                    pid_t pid = pids[i];
-                    if (pid <= 0 || pid == getpid()) continue;
-
-                    char processName[PROC_PIDPATHINFO_MAXSIZE];
-                    memset(processName, 0, sizeof(processName));
-                    if (proc_name(pid, processName, sizeof(processName)) <= 0) continue;
-
-                    if (strcmp(processName, "assistivetouchd") == 0) {
-                        kill(pid, SIGTERM);
-                        break;
-                    }
-                }
-            }
-        }
+    NSString *scope = _screenTitle.length ? _screenTitle.lowercaseString : LGLocalized(@"prefs.button.reset");
+    LGPresentResetConfirmation(self, [NSString stringWithFormat:LGLocalized(@"prefs.reset_confirm.surface_body_format"), scope], ^{
+        [self performAnimatedSurfacePreferenceReset];
     });
 }
-
+static void LGRestartAssistiveTouchDaemon(void) {
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFSTR("dylv.liquidassprefs/RestartAssistiveTouch"), NULL, NULL, YES);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)), dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0),
+                   ^{ LGTerminateProcesses(@[ @"assistivetouchd" ]); });
+}
 - (void)handleApplyPressed {
     LGLog(@"[prefs-apply-ui] surface Yes tapped id=%@", _screenIdentifier);
-    LGApplyBarBeginSaving(_applyBar);
+    [_applyBar setSaving:YES animated:YES];
     if ([_screenIdentifier isEqualToString:LGPrefsSurfaceAssistiveTouch]) {
         LGRemovePreference(@"AssistiveTouch.LightTintColor");
         LGRemovePreference(@"AssistiveTouch.DarkTintColor");
@@ -303,285 +330,173 @@ static void LGRestartAssistiveTouchDaemon(void) {
     __weak typeof(self) weakSelf = self;
     LGForceSynchronizePreferencesWithCompletion(^(NSError *error) {
         __strong typeof(weakSelf) strongSelf = weakSelf;
-        if (!strongSelf || !LGApplyBarIsSaving(strongSelf->_applyBar)) return;
-        LGApplyBarFinishSaving(strongSelf->_applyBar);
+        if (!strongSelf || !strongSelf->_applyBar.saving) return;
+        [strongSelf->_applyBar setSaving:NO animated:NO];
         [strongSelf updateApplyBarAnimated:YES];
-        if (error) LGPresentInfoSheet(strongSelf, LGLocalized(@"prefs.save.error.title"), error.localizedDescription);
+        if (error)
+            LGPresentInfoSheet(strongSelf, LGLocalized(@"prefs.save.error.title"), error.localizedDescription);
         else if ([strongSelf->_screenIdentifier isEqualToString:LGPrefsSurfaceAssistiveTouch])
             LGRestartAssistiveTouchDaemon();
     });
 }
-
-- (BOOL)commitLivePreference:(NSString *)key value:(id)value {
+- (void)commitLivePreference:(NSString *)key value:(id)value {
     NSError *error = nil;
-    BOOL saved = LGPerformPreferencesTransaction(^BOOL(NSError **failure) {
-        return LGCommitPreferencesLocked(@{key: value}, nil, failure);
-    }, &error);
+    BOOL saved = LGPerformPreferencesTransaction(^BOOL(NSError **failure) { return LGCommitPreferencesLocked(@{key : value}, nil, failure); }, &error);
     if (!saved) {
         [self updateApplyBarAnimated:YES];
         LGPresentInfoSheet(self, LGLocalized(@"prefs.save.error.title"), error.localizedDescription);
+        return;
     }
-    return saved;
+    notify_post(LGPrefsChangedNotificationCString);
 }
-
-- (void)performAnimatedPreferenceReset {
-    [self animateVisibleControlsToDefaults];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.67 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        LGResetAllPreferences();
-    });
-}
-
-- (void)addPreferenceKeysFromItems:(NSArray<NSDictionary *> *)items
-                      toOrderedSet:(NSMutableOrderedSet<NSString *> *)keys {
+- (void)addPreferenceKeysFromItems:(NSArray<NSDictionary *> *)items toOrderedSet:(NSMutableOrderedSet<NSString *> *)keys {
     for (NSDictionary *item in items) {
         NSString *key = item[@"key"];
         if (key.length) [keys addObject:key];
-        NSArray *itemKeys = item[@"keys"];
-        if ([itemKeys isKindOfClass:NSArray.class]) {
-            for (id itemKey in itemKeys) {
-                if ([itemKey isKindOfClass:NSString.class] && [itemKey length]) {
-                    [keys addObject:itemKey];
-                }
-            }
-        }
-
+        [keys addObjectsFromArray:item[@"keys"] ?: @[]];
         NSString *surfaceIdentifier = item[@"surface_identifier"];
-        if (surfaceIdentifier.length) {
-            [self addPreferenceKeysFromItems:LGPrefsSurfaceItems(surfaceIdentifier)
-                                toOrderedSet:keys];
-        }
+        if (surfaceIdentifier.length) { [self addPreferenceKeysFromItems:LGPrefsSurfaceItems(surfaceIdentifier) toOrderedSet:keys]; }
     }
 }
-
 - (NSArray<NSString *> *)currentPreferenceKeys {
-    if ([_screenIdentifier isEqualToString:LGPrefsSurfaceCustomViews])
-        return LGAllCustomViewPreferenceKeys();
+    if ([_screenIdentifier isEqualToString:LGPrefsSurfaceCustomViews]) return LGAllCustomViewPreferenceKeys();
     NSMutableOrderedSet<NSString *> *keys = [NSMutableOrderedSet orderedSet];
     [self addPreferenceKeysFromItems:_items toOrderedSet:keys];
     return keys.array;
 }
-
-- (NSString *)resetConfirmationBodyText {
-    NSString *scope = _screenTitle.length ? _screenTitle.lowercaseString : LGLocalized(@"prefs.button.reset");
-    return [NSString stringWithFormat:LGLocalized(@"prefs.reset_confirm.surface_body_format"), scope];
-}
-
 - (void)performAnimatedSurfacePreferenceReset {
     if ([_screenIdentifier isEqualToString:@"PrefsSettings"]) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            LGSetCurrentPrefsLanguageCode(@"en");
-        });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ LGSetCurrentPrefsLanguageCode(@"en"); });
         return;
     }
     [self animateVisibleControlsToDefaults];
     NSArray<NSString *> *keys = [self currentPreferenceKeys];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.67 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        LGResetPreferencesForKeys(keys);
-    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.67 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ LGResetPreferencesForKeys(keys); });
 }
-
 - (void)handleRespringPressed {
     LGLog(@"[prefs-respring] menu activated");
     LGPresentRespringConfirmation(self);
 }
-
 - (void)handleDiscardPressed {
     LGDiscardPendingPreferences();
 }
-
 - (void)exportPreferences {
     LGPresentPreferencesExport(self);
 }
-
-- (void)exportLogs {
-    LGPresentDiagnosticsExport(self);
+- (void)exportLogs:(UIButton *)sender {
+    LGPresentDiagnosticsExport(self, sender, nil);
 }
-
+- (void)pushCustomViewRule:(NSString *)ruleID {
+    if (!ruleID.length) return;
+    LGPSurfaceController *controller = [[LGPSurfaceController alloc] initWithTitle:LGCustomViewRuleName(ruleID) subtitle:nil identifier:[kLGCustomRulePrefix stringByAppendingString:ruleID] items:LGCustomViewRuleItems(ruleID)];
+    [self.navigationController pushViewController:controller animated:YES];
+}
 - (void)openCustomViewRule:(UIButton *)sender {
-    NSDictionary *item = objc_getAssociatedObject(sender, kLGPanelItemKey);
-    NSString *ruleID = item[@"rule_id"];
-    if (!ruleID.length) return;
-    LGPSurfaceController *controller = [[LGPSurfaceController alloc]
-        initWithTitle:LGCustomViewRuleName(ruleID)
-             subtitle:nil
-            tintColor:UIColor.systemPurpleColor
-           identifier:[@"CustomViewRule:" stringByAppendingString:ruleID]
-                items:LGCustomViewRuleItems(ruleID)];
-    [self.navigationController pushViewController:controller animated:YES];
+    [self pushCustomViewRule:objc_getAssociatedObject(sender, kLGPanelItemKey)[@"rule_id"]];
 }
-
 - (void)addCustomViewRule:(UIButton *)sender {
-    (void)sender;
     NSString *ruleID = LGCreateCustomViewRule();
-    [self reloadLocalizedContent];
-    [self reloadVisibleSettings];
-    if (!ruleID.length) return;
-    LGPSurfaceController *controller = [[LGPSurfaceController alloc]
-        initWithTitle:LGCustomViewRuleName(ruleID)
-             subtitle:nil
-            tintColor:UIColor.systemPurpleColor
-           identifier:[@"CustomViewRule:" stringByAppendingString:ruleID]
-                items:LGCustomViewRuleItems(ruleID)];
-    [self.navigationController pushViewController:controller animated:YES];
+    [self reloadContent];
+    [self pushCustomViewRule:ruleID];
 }
-
 - (void)deleteCustomViewRule {
-    if (![_screenIdentifier hasPrefix:@"CustomViewRule:"]) return;
-    NSString *ruleID = [_screenIdentifier substringFromIndex:@"CustomViewRule:".length];
+    NSString *ruleID = [self customRuleID];
+    if (!ruleID) return;
     __weak typeof(self) weakSelf = self;
-    LGPresentConfirmationSheet(self,
-                               LGLocalized(@"prefs.custom_views.delete_rule.title"),
-                               LGLocalized(@"prefs.custom_views.delete_rule.confirm"),
-                               LGLocalized(@"prefs.button.cancel"),
-                               LGLocalized(@"prefs.custom_views.delete_rule.title"),
-                               YES, ^{
+    LGPresentConfirmation(self, LGLocalized(@"prefs.custom_views.delete_rule.title"), LGLocalized(@"prefs.custom_views.delete_rule.confirm"), LGLocalized(@"prefs.button.cancel"), LGLocalized(@"prefs.custom_views.delete_rule.title"), YES, ^{
         LGDeleteCustomViewRule(ruleID);
         [weakSelf.navigationController popViewControllerAnimated:YES];
     });
 }
-
 - (void)importPreferences {
-    UIDocumentPickerViewController *picker =
-        LGMakeJSONOpenPicker();
+    UIDocumentPickerViewController *picker = LGMakeJSONOpenPicker();
     picker.delegate = self;
     picker.allowsMultipleSelection = NO;
     [self presentViewController:picker animated:YES completion:nil];
 }
-
 - (void)editThirdPartyAppRWB {
     LGPresentThirdPartyRWBEditor(self);
 }
-
 - (void)editGlobalControlsExclusions {
     LGPresentGlobalControlsAppList(self);
 }
-
 - (void)editTabBarExclusions {
     LGPresentTabBarAppList(self);
 }
-
 - (void)editNavigationBarExclusions {
     LGPresentNavigationBarAppList(self);
 }
-
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
-    (void)controller;
     NSURL *url = urls.firstObject;
     if (!LGImportPreferencesFromURL(self, url)) return;
-
-    [self reloadLocalizedContent];
-    [self reloadVisibleSettings];
+    [self reloadContent];
     [self updateApplyBarAnimated:NO];
-    LGPresentInfoSheet(self,
-                       LGLocalized(@"prefs.misc.import_prefs.title"),
-                       LGLocalized(@"prefs.import_prefs.success"));
+    LGPresentInfoSheet(self, LGLocalized(@"prefs.misc.import_prefs.title"), LGLocalized(@"prefs.import_prefs.success"));
 }
-
-- (void)dealloc { [[NSNotificationCenter defaultCenter] removeObserver:self]; }
-
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
 - (void)handlePrefsUIRefresh:(NSNotification *)notification {
-    (void)notification;
     if (!self.isViewLoaded) return;
     [self animateVisibleControlsToDefaults];
 }
-
 - (void)handlePendingPreferencesChanged:(NSNotification *)notification {
-    (void)notification;
     [self updateApplyBarAnimated:YES];
 }
-
 - (void)handlePendingPreferencesDiscarded:(NSNotification *)notification {
-    (void)notification;
     if (!self.isViewLoaded) return;
-    [self reloadLocalizedContent];
-    [self reloadVisibleSettings];
+    [self reloadContent];
 }
-
 - (void)handleLanguageChanged:(NSNotification *)notification {
-    (void)notification;
     if (!self.isViewLoaded) return;
-    [self reloadLocalizedContent];
-    [self reloadVisibleSettings];
+    [self reloadContent];
     [self updateApplyBarAnimated:NO];
 }
-
 - (void)updateApplyBarAnimated:(BOOL)animated {
     BOOL visible = LGHasPendingPreferences();
     _scrollTopBottomConstraint.constant = visible ? -105.0 : -12.0;
-    LGUpdateApplyBarVisibility(_applyBar, visible, animated, self.view);
+    [_applyBar setVisible:visible animated:animated];
 }
-
 - (UIView *)makeScrollTopButton {
-    UIView *container = [[LGGoToTopContainerView alloc] initWithFrame:CGRectZero];
+    UIView *container = [UIView new];
     container.translatesAutoresizingMaskIntoConstraints = NO;
     container.hidden = YES;
     container.alpha = 0.0;
     container.transform = CGAffineTransformMakeTranslation(0.0, 10.0);
-
-    LGLiveBackdropView *glassView = [[LGLiveBackdropView alloc]
-        initWithFrame:CGRectZero groupName:nil
-        filterType:LGFilterTypeForHostPrefix(@"PrefsButton")];
-    glassView.translatesAutoresizingMaskIntoConstraints = NO;
-    glassView.userInteractionEnabled = NO;
-    glassView.layer.cornerRadius = LGGoToTopCornerRadiusForView(container);
-    glassView.hidden = YES;
-    [container addSubview:glassView];
-    objc_setAssociatedObject(container, kLGScrollTopGlassViewKey, glassView, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-
-    UIImageSymbolConfiguration *config =
-        [UIImageSymbolConfiguration configurationWithPointSize:14.0 weight:UIImageSymbolWeightSemibold];
+    container.layer.cornerRadius = 22.0;
+    container.layer.cornerCurve = kCACornerCurveContinuous;
+    container.layer.masksToBounds = YES;
+    LGSize(container, 124.0, 44.0);
+    _scrollTopGlass = [[LGLiveBackdropView alloc] initWithFrame:CGRectZero groupName:nil filterType:LGFilterTypeForHostPrefix(@"PrefsButton")];
+    _scrollTopGlass.userInteractionEnabled = NO;
+    _scrollTopGlass.layer.cornerRadius = 22.0;
+    LGPin(_scrollTopGlass, container, 0.0, 0.0, 0.0);
+    UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:14.0 weight:UIImageSymbolWeightSemibold];
     UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
-    button.translatesAutoresizingMaskIntoConstraints = NO;
     [button setTitle:LGLocalized(@"prefs.button.go_to_top") forState:UIControlStateNormal];
     [button setTitleColor:[UIColor labelColor] forState:UIControlStateNormal];
     button.titleLabel.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightSemibold];
     [button setImage:[UIImage systemImageNamed:@"chevron.up" withConfiguration:config] forState:UIControlStateNormal];
     button.tintColor = [UIColor labelColor];
     button.semanticContentAttribute = UISemanticContentAttributeForceRightToLeft;
-    #pragma clang diagnostic push
-    #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
     button.contentEdgeInsets = UIEdgeInsetsMake(0.0, 12.0, 0.0, 12.0);
     button.imageEdgeInsets = UIEdgeInsetsMake(0.0, 6.0, 0.0, -6.0);
-    #pragma clang diagnostic pop
+#pragma clang diagnostic pop
     [button addTarget:self action:@selector(handleScrollTopPressed) forControlEvents:UIControlEventTouchUpInside];
-    [container addSubview:button];
-
-    [NSLayoutConstraint activateConstraints:@[
-        [container.widthAnchor constraintEqualToConstant:124.0],
-        [container.heightAnchor constraintEqualToConstant:44.0],
-        [glassView.topAnchor constraintEqualToAnchor:container.topAnchor],
-        [glassView.leadingAnchor constraintEqualToAnchor:container.leadingAnchor],
-        [glassView.trailingAnchor constraintEqualToAnchor:container.trailingAnchor],
-        [glassView.bottomAnchor constraintEqualToAnchor:container.bottomAnchor],
-        [button.topAnchor constraintEqualToAnchor:container.topAnchor],
-        [button.leadingAnchor constraintEqualToAnchor:container.leadingAnchor],
-        [button.trailingAnchor constraintEqualToAnchor:container.trailingAnchor],
-        [button.bottomAnchor constraintEqualToAnchor:container.bottomAnchor],
-    ]];
+    LGPin(button, container, 0.0, 0.0, 0.0);
     return container;
 }
-
 - (void)refreshScrollTopButtonBackdrop {
-    if (!_scrollTopButton || _scrollTopButton.hidden || !_scrollTopButton.window || CGRectIsEmpty(_scrollTopButton.bounds)) return;
-    LGLiveBackdropView *glassView = objc_getAssociatedObject(_scrollTopButton, kLGScrollTopGlassViewKey);
-    if (!glassView) return;
-    glassView.hidden = NO;
-    CGFloat cornerRadius = LGGoToTopCornerRadiusForView(_scrollTopButton);
-    _scrollTopButton.layer.cornerRadius = cornerRadius;
-    glassView.layer.cornerRadius = cornerRadius;
-    [glassView applyFilters];
+    if (!_scrollTopButton.hidden && _scrollTopButton.window && !CGRectIsEmpty(_scrollTopButton.bounds)) [_scrollTopGlass applyFilters];
 }
-
 - (CGFloat)scrollTopRevealThreshold {
-    UIView *targetSection = _orderedSectionViews.count > 1 ? _orderedSectionViews[1] : _orderedSectionViews.firstObject;
-    if (targetSection) {
-        CGRect targetRect = [_contentStack convertRect:targetSection.frame toView:_scrollView];
-        CGFloat topInset = _scrollView.adjustedContentInset.top;
-        return MAX(120.0, CGRectGetMinY(targetRect) - topInset - 24.0);
-    }
-    return 220.0;
+    UIView *target = _orderedSectionViews.count > 1 ? _orderedSectionViews[1] : _orderedSectionViews.firstObject;
+    if (!target) return 220.0;
+    CGRect rect = [_contentStack convertRect:target.frame toView:_scrollView];
+    return MAX(120.0, CGRectGetMinY(rect) - _scrollView.adjustedContentInset.top - 24.0);
 }
-
 - (void)updateScrollTopButtonAnimated:(BOOL)animated {
     if (!_scrollTopButton || !_scrollView) return;
     BOOL shouldShow = _scrollView.contentOffset.y >= [self scrollTopRevealThreshold];
@@ -598,22 +513,12 @@ static void LGRestartAssistiveTouchDaemon(void) {
         };
         if (animated) {
             _scrollTopButton.transform = CGAffineTransformMakeTranslation(0.0, 8.0);
-            [UIView animateWithDuration:0.22
-                                  delay:0.0
-                                options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut
-                             animations:showBlock
-                             completion:^(__unused BOOL finished) {
-                [self refreshScrollTopButtonBackdrop];
-            }];
+            [UIView animateWithDuration:0.22 delay:0.0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut animations:showBlock completion:^(__unused BOOL finished) { [self refreshScrollTopButtonBackdrop]; }];
         } else {
             showBlock();
         }
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [self refreshScrollTopButtonBackdrop];
-        });
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            [self refreshScrollTopButtonBackdrop];
-        });
+        dispatch_async(dispatch_get_main_queue(), ^{ [self refreshScrollTopButtonBackdrop]; });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [self refreshScrollTopButtonBackdrop]; });
     } else {
         void (^hideBlock)(void) = ^{
             _scrollTopButton.alpha = 0.0;
@@ -621,28 +526,20 @@ static void LGRestartAssistiveTouchDaemon(void) {
             [self.view layoutIfNeeded];
         };
         void (^completion)(BOOL) = ^(BOOL finished) {
-            if (!_scrollTopButtonVisible) {
-                _scrollTopButton.hidden = YES;
-            }
+            if (!_scrollTopButtonVisible) _scrollTopButton.hidden = YES;
         };
         if (animated) {
-            [UIView animateWithDuration:0.20
-                                  delay:0.0
-                                options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseInOut
-                             animations:hideBlock
-                             completion:completion];
+            [UIView animateWithDuration:0.20 delay:0.0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseInOut animations:hideBlock completion:completion];
         } else {
             hideBlock();
             completion(YES);
         }
     }
 }
-
 - (void)handleScrollTopPressed {
     CGFloat topInset = _scrollView.adjustedContentInset.top;
     [_scrollView setContentOffset:CGPointMake(0.0, -topInset) animated:YES];
 }
-
 - (void)reloadVisibleSettings {
     _sectionViews = [NSMutableDictionary dictionary];
     _orderedSectionViews = [NSMutableArray array];
@@ -653,361 +550,171 @@ static void LGRestartAssistiveTouchDaemon(void) {
     [_contentStack addArrangedSubview:[self heroCard]];
     [_contentStack addArrangedSubview:LGMakeSectionDivider()];
     UIView *jumpView = [self jumpToViewIfNeeded];
-    if (jumpView) {
-        [_contentStack addArrangedSubview:jumpView];
-    }
-    NSUInteger index = 0;
-    while (index < _items.count) {
-        NSDictionary *item = _items[index];
-        NSString *type = item[@"type"];
-        if ([type isEqualToString:@"about_content"]) {
-            [_contentStack addArrangedSubview:[self aboutContentView]];
-            index += 1;
-            continue;
-        }
-        if ([type isEqualToString:@"section"]) {
-            NSString *sectionTitle = item[@"title"] ?: @"";
-            NSString *sectionSubtitle = item[@"subtitle"] ?: @"";
-            if (!sectionTitle.length && !sectionSubtitle.length) {
-                UIView *spacer = [[UIView alloc] initWithFrame:CGRectZero];
-                spacer.backgroundColor = UIColor.clearColor;
-                spacer.translatesAutoresizingMaskIntoConstraints = NO;
-                NSNumber *height = item[@"height"];
-                [spacer.heightAnchor constraintEqualToConstant:height ? height.doubleValue : 18.0].active = YES;
-                UIView *previousView = _contentStack.arrangedSubviews.lastObject;
-                if (previousView && height && [_contentStack respondsToSelector:@selector(setCustomSpacing:afterView:)]) {
-                    [_contentStack setCustomSpacing:0.0 afterView:previousView];
-                }
-                [_contentStack addArrangedSubview:spacer];
-                NSNumber *afterSpacing = item[@"after_spacing"];
-                if (afterSpacing && [_contentStack respondsToSelector:@selector(setCustomSpacing:afterView:)]) {
-                    [_contentStack setCustomSpacing:afterSpacing.doubleValue afterView:spacer];
-                }
-                index += 1;
-                continue;
-            }
-            [_contentStack addArrangedSubview:[self sectionViewForItem:item]];
-            NSMutableArray<NSDictionary *> *groupItems = [NSMutableArray array];
-            index += 1;
-            while (index < _items.count
-                   && ![_items[index][@"type"] isEqualToString:@"section"]
-                   && ![_items[index][@"type"] isEqualToString:@"about_content"]) {
-                [groupItems addObject:_items[index]];
-                index += 1;
-            }
-            if (groupItems.count) {
-                [self appendSurfaceGroupItems:groupItems];
-            }
-            continue;
-        }
+    if (jumpView) [_contentStack addArrangedSubview:jumpView];
 
-        NSMutableArray<NSDictionary *> *groupItems = [NSMutableArray array];
-        while (index < _items.count
-               && ![_items[index][@"type"] isEqualToString:@"section"]
-               && ![_items[index][@"type"] isEqualToString:@"about_content"]) {
-            [groupItems addObject:_items[index]];
-            index += 1;
+    // rows between two headers = one group
+    NSMutableArray<NSDictionary *> *group = [NSMutableArray array];
+    void (^flushGroup)(void) = ^{
+        if (group.count) [self appendSurfaceGroupItems:[group copy]];
+        [group removeAllObjects];
+    };
+    for (NSDictionary *item in _items) {
+        BOOL about = [item[@"type"] isEqualToString:@"about_content"];
+        if (!about && ![item[@"type"] isEqualToString:@"section"]) {
+            [group addObject:item];
+            continue;
         }
-        if (groupItems.count) {
-            [self appendSurfaceGroupItems:groupItems];
+        flushGroup();
+        if (about) {
+            [_contentStack addArrangedSubview:LGMakeAboutContentView(self, [NSBundle bundleForClass:self.class], [self currentPackageVersion])];
+        } else if ([item[@"title"] length] || [item[@"subtitle"] length]) {
+            [_contentStack addArrangedSubview:[self sectionViewForItem:item]];
+        } else {
+            NSNumber *height = item[@"height"], *afterSpacing = item[@"after_spacing"];
+            UIView *spacer = [UIView new];
+            [spacer.heightAnchor constraintEqualToConstant:height ? height.doubleValue : 18.0].active = YES;
+            if (height) [_contentStack setCustomSpacing:0.0 afterView:_contentStack.arrangedSubviews.lastObject];
+            [_contentStack addArrangedSubview:spacer];
+            if (afterSpacing) [_contentStack setCustomSpacing:afterSpacing.doubleValue afterView:spacer];
         }
     }
+    flushGroup();
     [self updateVisibleValueControlledItemsAnimated:NO];
     [self updateScrollTopButtonAnimated:NO];
 }
-
 - (void)updatePanelsControlledByEnabledKey:(NSString *)enabledKey enabled:(BOOL)enabled animated:(BOOL)animated {
-    if (!enabledKey.length) return;
-
     for (UIView *panel in _contentStack.arrangedSubviews) {
-        id dependency = objc_getAssociatedObject(panel, kLGControlledByEnabledKey);
-        NSArray<NSString *> *controllerKeys = [dependency isKindOfClass:NSArray.class]
-            ? dependency : (dependency ? @[dependency] : @[]);
-        if (![controllerKeys containsObject:enabledKey]) continue;
-        NSDictionary *defaults = objc_getAssociatedObject(
-            panel, kLGControlledByEnabledDefaultsKey);
-        BOOL panelEnabled = YES;
-        for (NSString *controllerKey in controllerKeys) {
-            id fallback = defaults[controllerKey] ?: @YES;
-            BOOL controllerEnabled = [controllerKey isEqualToString:enabledKey]
-                ? enabled
-                : [LGReadPreference(controllerKey, fallback) boolValue];
-            if (!controllerEnabled) {
-                panelEnabled = NO;
-                break;
-            }
-        }
+        NSDictionary<NSString *, id> *controllers = objc_getAssociatedObject(panel, kLGPanelControllersKey);
+        if (!enabledKey || !controllers[enabledKey]) continue;
+        BOOL panelEnabled = enabled;
+        for (NSString *key in controllers)
+            if (![key isEqualToString:enabledKey]) panelEnabled = panelEnabled && [LGReadPreference(key, controllers[key]) boolValue];
         panel.userInteractionEnabled = panelEnabled;
-        void (^changes)(void) = ^{
-            panel.alpha = panelEnabled ? 1.0 : 0.42;
-        };
-        if (animated) {
-            [UIView animateWithDuration:0.18
-                                  delay:0.0
-                                options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
-                             animations:changes
-                             completion:nil];
-        } else {
-            changes();
-        }
+        LGAnimate(animated, 0.18, ^{ panel.alpha = panelEnabled ? 1.0 : 0.42; });
     }
 }
-
 - (void)animateVisibleControlsToDefaults {
-    for (UIView *card in _contentStack.arrangedSubviews) {
-        for (UIView *subview in [self lg_allSubviewsOfView:card]) {
-            if ([subview isKindOfClass:[UISwitch class]]) {
-                UISwitch *toggle = (UISwitch *)subview;
-                NSNumber *defaultValue = objc_getAssociatedObject(toggle, kLGDefaultValueKey);
-                NSString *preferenceKey = objc_getAssociatedObject(toggle, kLGPreferenceKeyKey);
-                if ([preferenceKey isEqualToString:@"Global.Enabled"]) {
-                    continue;
-                }
-                if (defaultValue) {
-                    BOOL enabled = [defaultValue boolValue];
-                    [toggle setOn:enabled animated:YES];
-                    if ([objc_getAssociatedObject(toggle, kLGControlledByEnabledKey) boolValue]) {
-                        [self updatePanelsControlledByEnabledKey:preferenceKey enabled:enabled animated:YES];
-                    }
-                }
-            } else if ([subview isKindOfClass:[UISlider class]]) {
-                UISlider *slider = (UISlider *)subview;
-                NSNumber *defaultValue = objc_getAssociatedObject(slider, kLGDefaultValueKey);
-                UILabel *valueLabel = objc_getAssociatedObject(slider, kLGValueLabelKey);
-                NSNumber *decimalsNumber = objc_getAssociatedObject(slider, kLGDecimalsKey);
-                if (defaultValue) {
-                    float targetValue = [defaultValue floatValue];
-                    NSInteger decimals = decimalsNumber ? [decimalsNumber integerValue] : 0;
-                    LGAnimateSliderToDefault(slider, targetValue, valueLabel, decimals);
-                }
-            } else if ([subview isKindOfClass:[UILabel class]]) {
-                UILabel *label = (UILabel *)subview;
-                NSString *preferenceKey = objc_getAssociatedObject(label, kLGPreferenceKeyKey);
-                NSString *defaultValue = objc_getAssociatedObject(label, kLGDefaultValueKey);
-                if (preferenceKey.length && [defaultValue isKindOfClass:[NSString class]]) {
-                    label.text = defaultValue;
-                }
-            }
+    LGFindDescendant(_contentStack, ^BOOL(UIView *view) {
+        id fallback = objc_getAssociatedObject(view, kLGDefaultValueKey);
+        if (!fallback) return NO;
+        if ([view isKindOfClass:UISwitch.class]) {
+            NSDictionary *item = objc_getAssociatedObject(view, kLGPanelItemKey);
+            if ([item[@"key"] isEqualToString:@"Global.Enabled"]) return NO;
+            [(UISwitch *)view setOn:[fallback boolValue] animated:YES];
+            if ([item[@"controls_following_panel"] boolValue]) [self updatePanelsControlledByEnabledKey:item[@"key"] enabled:[fallback boolValue] animated:YES];
+        } else if ([view isKindOfClass:UISlider.class]) {
+            LGAnimateSliderToDefault((UISlider *)view, [fallback floatValue], objc_getAssociatedObject(view, kLGValueLabelKey),
+                                     [objc_getAssociatedObject(view, kLGPanelItemKey)[@"decimals"] integerValue]);
+        } else if ([view isKindOfClass:UILabel.class]) {
+            ((UILabel *)view).text = fallback;
         }
-    }
+        return NO;
+    });
 }
-
-- (NSArray<UIView *> *)lg_allSubviewsOfView:(UIView *)view {
-    NSMutableArray<UIView *> *result = [NSMutableArray array];
-    for (UIView *subview in view.subviews) {
-        [result addObject:subview];
-        [result addObjectsFromArray:[self lg_allSubviewsOfView:subview]];
-    }
-    return result;
-}
-
 - (UIView *)heroCard {
-    UIView *card = [[UIView alloc] initWithFrame:CGRectZero];
-    card.backgroundColor = UIColor.clearColor;
-
-    UILabel *titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    titleLabel.text = _screenTitle;
-    titleLabel.font = [UIFont systemFontOfSize:30.0 weight:UIFontWeightBold];
-    titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    _heroTitleLabel = titleLabel;
-
-    UILabel *subtitleLabel = nil;
-    if (_screenSubtitle.length) {
-        subtitleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-        subtitleLabel.text = _screenSubtitle;
-        subtitleLabel.numberOfLines = 0;
-        subtitleLabel.textColor = [UIColor secondaryLabelColor];
-        subtitleLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightMedium];
-        subtitleLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    }
-
-    UIView *accentBar = [[UIView alloc] initWithFrame:CGRectZero];
+    UIView *card = [UIView new];
+    _heroTitleLabel = LGMakeLabel(_screenTitle, 30.0, UIFontWeightBold, UIColor.labelColor, 1);
+    UIStackView *stack = LGMakeStack(UILayoutConstraintAxisVertical, 8.0, @[ _heroTitleLabel ]);
+    if (_screenSubtitle.length) [stack addArrangedSubview:LGMakeLabel(_screenSubtitle, 15.0, UIFontWeightMedium, UIColor.secondaryLabelColor, 0)];
+    LGPin(stack, card, 36.0, 18.0, 18.0);
+    UIView *accentBar = [UIView new];
     accentBar.translatesAutoresizingMaskIntoConstraints = NO;
     accentBar.backgroundColor = [_accentColor colorWithAlphaComponent:0.9];
     accentBar.layer.cornerRadius = 2.0;
-
+    LGSize(accentBar, 36.0, 4.0);
     [card addSubview:accentBar];
-    [card addSubview:titleLabel];
-    if (subtitleLabel) [card addSubview:subtitleLabel];
-
-    NSMutableArray<NSLayoutConstraint *> *constraints = [NSMutableArray arrayWithArray:@[
-        [accentBar.topAnchor constraintEqualToAnchor:card.topAnchor constant:18.0],
-        [accentBar.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:18.0],
-        [accentBar.widthAnchor constraintEqualToConstant:36.0],
-        [accentBar.heightAnchor constraintEqualToConstant:4.0],
-        [titleLabel.topAnchor constraintEqualToAnchor:accentBar.bottomAnchor constant:14.0],
-        [titleLabel.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:18.0],
-        [titleLabel.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-18.0],
-    ]];
-    if (subtitleLabel) {
-        [constraints addObjectsFromArray:@[
-            [subtitleLabel.topAnchor constraintEqualToAnchor:titleLabel.bottomAnchor constant:8.0],
-            [subtitleLabel.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:18.0],
-            [subtitleLabel.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-18.0],
-            [subtitleLabel.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-18.0],
-        ]];
-    } else {
-        [constraints addObject:[titleLabel.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-18.0]];
-    }
-    [NSLayoutConstraint activateConstraints:constraints];
+    [accentBar.topAnchor constraintEqualToAnchor:card.topAnchor constant:18.0].active = YES;
+    [accentBar.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:18.0].active = YES;
     return card;
 }
-
 - (NSString *)currentPackageVersion {
-    NSString *compiledVersion = LG_PACKAGE_VERSION;
-    if (compiledVersion.length) {
-        return compiledVersion;
-    }
-    NSBundle *bundle = [NSBundle bundleForClass:[self class]];
-    NSString *shortVersion = [bundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
-    if (shortVersion.length) {
-        return shortVersion;
-    }
-    NSString *bundleVersion = [bundle objectForInfoDictionaryKey:@"CFBundleVersion"];
-    return bundleVersion.length ? bundleVersion : @"";
+    if (LG_PACKAGE_VERSION.length) return LG_PACKAGE_VERSION;
+    NSBundle *bundle = [NSBundle bundleForClass:self.class];
+    return [bundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: [bundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"";
 }
-
-- (UIView *)aboutContentView {
-    return LGMakeAboutContentView(self, [NSBundle bundleForClass:self.class], [self currentPackageVersion]);
-}
-
-- (NSArray<NSDictionary *> *)sectionItems {
-    NSMutableArray<NSDictionary *> *sections = [NSMutableArray array];
-    for (NSDictionary *item in _items) {
-        if ([item[@"type"] isEqualToString:@"section"] && [item[@"title"] length]) {
-            [sections addObject:item];
-        }
-    }
-    return [sections copy];
-}
-
 - (UIView *)jumpToViewIfNeeded {
-    NSArray<NSDictionary *> *sections = [self sectionItems];
+    NSArray<NSDictionary *> *sections = [_items filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSDictionary *item, __unused NSDictionary *bindings) {
+        return [item[@"type"] isEqualToString:@"section"] && [item[@"title"] length];
+    }]];
     if (sections.count < 2) return nil;
-
-    UIView *container = [[UIView alloc] initWithFrame:CGRectZero];
-    container.backgroundColor = UIColor.clearColor;
-
-    UILabel *titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    titleLabel.text = LGLocalized(@"prefs.jump_to.title");
-    titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
-    titleLabel.textColor = [UIColor secondaryLabelColor];
-
-    _jumpScrollView = [[UIScrollView alloc] initWithFrame:CGRectZero];
-    _jumpScrollView.translatesAutoresizingMaskIntoConstraints = NO;
-    _jumpScrollView.showsHorizontalScrollIndicator = NO;
-    _jumpScrollView.alwaysBounceHorizontal = YES;
-    _jumpScrollView.backgroundColor = UIColor.clearColor;
-
-    _jumpStack = [[UIStackView alloc] initWithFrame:CGRectZero];
-    _jumpStack.translatesAutoresizingMaskIntoConstraints = NO;
-    _jumpStack.axis = UILayoutConstraintAxisHorizontal;
-    _jumpStack.spacing = 10.0;
-    [_jumpScrollView addSubview:_jumpStack];
-
+    UIView *container = [UIView new];
+    UILabel *titleLabel = LGMakeLabel(LGLocalized(@"prefs.jump_to.title"), 13.0, UIFontWeightSemibold, UIColor.secondaryLabelColor, 1);
+    UIScrollView *scrollView = [UIScrollView new];
+    scrollView.translatesAutoresizingMaskIntoConstraints = NO;
+    scrollView.showsHorizontalScrollIndicator = NO;
+    scrollView.alwaysBounceHorizontal = YES;
+    UIStackView *stack = LGMakeStack(UILayoutConstraintAxisHorizontal, 10.0, @[]);
+    [scrollView addSubview:stack];
     [container addSubview:titleLabel];
-    [container addSubview:_jumpScrollView];
-
+    [container addSubview:scrollView];
     [NSLayoutConstraint activateConstraints:@[
         [titleLabel.topAnchor constraintEqualToAnchor:container.topAnchor],
         [titleLabel.leadingAnchor constraintEqualToAnchor:container.leadingAnchor constant:2.0],
         [titleLabel.trailingAnchor constraintEqualToAnchor:container.trailingAnchor constant:-2.0],
-        [_jumpScrollView.topAnchor constraintEqualToAnchor:titleLabel.bottomAnchor constant:10.0],
-        [_jumpScrollView.leadingAnchor constraintEqualToAnchor:container.leadingAnchor],
-        [_jumpScrollView.trailingAnchor constraintEqualToAnchor:container.trailingAnchor],
-        [_jumpScrollView.bottomAnchor constraintEqualToAnchor:container.bottomAnchor],
-        [_jumpScrollView.heightAnchor constraintEqualToConstant:38.0],
-        [_jumpStack.topAnchor constraintEqualToAnchor:_jumpScrollView.contentLayoutGuide.topAnchor],
-        [_jumpStack.leadingAnchor constraintEqualToAnchor:_jumpScrollView.contentLayoutGuide.leadingAnchor],
-        [_jumpStack.trailingAnchor constraintEqualToAnchor:_jumpScrollView.contentLayoutGuide.trailingAnchor],
-        [_jumpStack.bottomAnchor constraintEqualToAnchor:_jumpScrollView.contentLayoutGuide.bottomAnchor],
-        [_jumpStack.heightAnchor constraintEqualToAnchor:_jumpScrollView.frameLayoutGuide.heightAnchor],
+        [scrollView.topAnchor constraintEqualToAnchor:titleLabel.bottomAnchor constant:10.0],
+        [scrollView.leadingAnchor constraintEqualToAnchor:container.leadingAnchor],
+        [scrollView.trailingAnchor constraintEqualToAnchor:container.trailingAnchor],
+        [scrollView.bottomAnchor constraintEqualToAnchor:container.bottomAnchor],
+        [scrollView.heightAnchor constraintEqualToConstant:38.0],
+        [stack.topAnchor constraintEqualToAnchor:scrollView.contentLayoutGuide.topAnchor],
+        [stack.leadingAnchor constraintEqualToAnchor:scrollView.contentLayoutGuide.leadingAnchor],
+        [stack.trailingAnchor constraintEqualToAnchor:scrollView.contentLayoutGuide.trailingAnchor],
+        [stack.bottomAnchor constraintEqualToAnchor:scrollView.contentLayoutGuide.bottomAnchor],
+        [stack.heightAnchor constraintEqualToAnchor:scrollView.frameLayoutGuide.heightAnchor],
     ]];
-
+    __weak typeof(self) weakSelf = self;
     for (NSDictionary *section in sections) {
         NSString *title = section[@"title"];
         UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
-        button.translatesAutoresizingMaskIntoConstraints = NO;
         [button setTitle:title forState:UIControlStateNormal];
         [button setTitleColor:_accentColor forState:UIControlStateNormal];
         button.titleLabel.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightSemibold];
-        button.backgroundColor = [_accentColor colorWithAlphaComponent:(self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark ? 0.16 : 0.10)];
+        button.backgroundColor = [_accentColor colorWithAlphaComponent:LGTraitsAreDark(self.traitCollection) ? 0.16 : 0.10];
         button.layer.cornerRadius = 19.0;
         button.layer.cornerCurve = kCACornerCurveContinuous;
-        #pragma clang diagnostic push
-        #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
         button.contentEdgeInsets = UIEdgeInsetsMake(0.0, 14.0, 0.0, 14.0);
-        #pragma clang diagnostic pop
+#pragma clang diagnostic pop
         [button.heightAnchor constraintEqualToConstant:38.0].active = YES;
-        [button addTarget:self action:@selector(handleJumpChipPressed:) forControlEvents:UIControlEventTouchUpInside];
-        objc_setAssociatedObject(button, @selector(handleJumpChipPressed:), title, OBJC_ASSOCIATION_COPY_NONATOMIC);
-        [_jumpStack addArrangedSubview:button];
+        LGAddControlHandler(button, UIControlEventTouchUpInside, ^(__unused UIControl *sender) { [weakSelf jumpToSectionNamed:title]; });
+        [stack addArrangedSubview:button];
     }
-
     return container;
 }
-
-- (void)handleJumpChipPressed:(UIButton *)sender {
-    NSString *title = objc_getAssociatedObject(sender, _cmd);
-    if (title.length) {
-        [self jumpToSectionNamed:title];
-    }
-}
-
 - (void)handleSliderValueLabelTapped:(UITapGestureRecognizer *)gesture {
-    UILabel *valueLabel = (UILabel *)gesture.view;
-    LGPresentSliderValuePrompt(self.controlPresenter ?: self, valueLabel, nil);
+    UILabel *label = (UILabel *)gesture.view;
+    LGPresentSliderValuePrompt(self.controlPresenter ?: self, label, objc_getAssociatedObject(label, kLGSliderKey), objc_getAssociatedObject(label, kLGPanelItemKey));
 }
-
-- (void)handleSliderInfoPressed:(UIButton *)sender {
-    NSString *controlTitle = objc_getAssociatedObject(sender, kLGControlTitleKey);
-    NSString *subtitle = objc_getAssociatedObject(sender, kLGControlSubtitleKey);
-    LGPresentInfoSheet(self.controlPresenter ?: self, (controlTitle.length ? controlTitle : LGLocalized(@"prefs.info.title")), subtitle);
-}
-
 - (void)jumpToSectionNamed:(NSString *)title {
-    UIView *sectionView = _sectionViews[title];
-    if (!sectionView || !_scrollView) return;
-    CGRect targetRect = [_contentStack convertRect:sectionView.frame toView:_scrollView];
-    CGFloat topInset = _scrollView.adjustedContentInset.top;
-    CGFloat targetY = MAX(-topInset, CGRectGetMinY(targetRect) - 12.0);
-    [_scrollView setContentOffset:CGPointMake(0.0, targetY) animated:YES];
+    UIView *section = _sectionViews[title];
+    if (!section) return;
+    CGFloat y = CGRectGetMinY([_contentStack convertRect:section.frame toView:_scrollView]) - 12.0;
+    [_scrollView setContentOffset:CGPointMake(0.0, MAX(-_scrollView.adjustedContentInset.top, y)) animated:YES];
 }
-
 - (void)scrollViewDidScroll:(UIScrollView *)scrollView {
-    if (scrollView == _scrollView) {
-        [self updateScrollTopButtonAnimated:YES];
-        CFTimeInterval now = CACurrentMediaTime();
-        if (now - _lastFloatingGlassScrollRefreshTime >= (1.0 / 30.0)) {
-            _lastFloatingGlassScrollRefreshTime = now;
-            LGRefreshApplyBarGlass(_applyBar);
-            [self refreshScrollTopButtonBackdrop];
-        }
-    }
+    [self updateScrollTopButtonAnimated:YES];
+    CFTimeInterval now = CACurrentMediaTime();
+    if (now - _lastFloatingGlassScrollRefreshTime < 1.0 / 30.0) return;
+    _lastFloatingGlassScrollRefreshTime = now;
+    [_applyBar refreshGlass];
+    [self refreshScrollTopButtonBackdrop];
 }
-
+- (void)scrollViewWillBeginDragging:(UIScrollView *)scrollView {
+    [_swipedPreferenceRow closeAnimated:YES];
+}
 - (void)scrollViewDidEndDragging:(UIScrollView *)scrollView willDecelerate:(BOOL)decelerate {
-    if (scrollView != _scrollView) return;
-    if (!decelerate) {
-        [self refreshScrollTopButtonBackdrop];
-    }
+    if (!decelerate) [self refreshScrollTopButtonBackdrop];
 }
-
 - (void)scrollViewDidEndDecelerating:(UIScrollView *)scrollView {
-    if (scrollView == _scrollView) {
-        [self refreshScrollTopButtonBackdrop];
-    }
+    [self refreshScrollTopButtonBackdrop];
 }
-
 - (void)scrollViewDidEndScrollingAnimation:(UIScrollView *)scrollView {
-    if (scrollView == _scrollView) {
-        [self refreshScrollTopButtonBackdrop];
-    }
+    [self refreshScrollTopButtonBackdrop];
 }
-
 - (UIView *)sectionViewForItem:(NSDictionary *)item {
     UIView *sectionView = LGMakeSectionHeader(item[@"title"], item[@"subtitle"]);
+    if ([item[@"visible_key"] length]) objc_setAssociatedObject(sectionView, kLGPanelItemKey, item, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     NSString *title = item[@"title"];
     if (title.length) {
         _sectionViews[title] = sectionView;
@@ -1015,772 +722,282 @@ static void LGRestartAssistiveTouchDaemon(void) {
     }
     return sectionView;
 }
-
-- (UILabel *)controlTitleLabelForItem:(NSDictionary *)item {
-    UILabel *titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    titleLabel.text = item[@"title"];
-    titleLabel.font = [UIFont systemFontOfSize:17.0 weight:UIFontWeightSemibold];
-    return titleLabel;
-}
-
-- (UILabel *)controlSubtitleLabelWithText:(NSString *)text {
-    UILabel *subtitleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    subtitleLabel.text = text;
-    subtitleLabel.numberOfLines = 0;
-    subtitleLabel.textColor = [UIColor secondaryLabelColor];
-    subtitleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightRegular];
-    return subtitleLabel;
-}
-
-- (UIView *)controlHeaderRowWithTitleLabel:(UILabel *)titleLabel
-                            accessoryViews:(NSArray<UIView *> *)accessoryViews
-                                   spacing:(CGFloat)spacing {
-    UIView *headerRow = [[UIView alloc] initWithFrame:CGRectZero];
-    headerRow.translatesAutoresizingMaskIntoConstraints = NO;
-    [headerRow addSubview:titleLabel];
-    titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    [titleLabel.leadingAnchor constraintEqualToAnchor:headerRow.leadingAnchor].active = YES;
-    [titleLabel.topAnchor constraintEqualToAnchor:headerRow.topAnchor].active = YES;
-    [titleLabel.bottomAnchor constraintEqualToAnchor:headerRow.bottomAnchor].active = YES;
-
-    UIView *rightmostView = nil;
-    for (UIView *accessoryView in accessoryViews) {
-        [headerRow addSubview:accessoryView];
-        accessoryView.translatesAutoresizingMaskIntoConstraints = NO;
-        [accessoryView.centerYAnchor constraintEqualToAnchor:titleLabel.centerYAnchor].active = YES;
-        if (!rightmostView) {
-            [accessoryView.trailingAnchor constraintEqualToAnchor:headerRow.trailingAnchor].active = YES;
-        } else {
-            [accessoryView.trailingAnchor constraintEqualToAnchor:rightmostView.leadingAnchor constant:-spacing].active = YES;
-        }
-        rightmostView = accessoryView;
-    }
-
-    if (rightmostView) {
-        [titleLabel.trailingAnchor constraintLessThanOrEqualToAnchor:rightmostView.leadingAnchor constant:-spacing].active = YES;
-        [rightmostView.leadingAnchor constraintGreaterThanOrEqualToAnchor:titleLabel.trailingAnchor constant:spacing].active = YES;
-    } else {
-        [titleLabel.trailingAnchor constraintEqualToAnchor:headerRow.trailingAnchor].active = YES;
-    }
-
-    return headerRow;
-}
-
 - (UISwitch *)configuredToggleForItem:(NSDictionary *)item {
+    NSString *key = item[@"key"];
     UISwitch *toggle = [[LGPrefsSwitchClass() alloc] initWithFrame:CGRectZero];
     toggle.onTintColor = UIColor.systemGreenColor;
-    toggle.on = [LGReadPreference(item[@"key"], item[@"default"]) boolValue];
+    toggle.on = [LGReadPreference(key, item[@"default"]) boolValue];
     objc_setAssociatedObject(toggle, kLGDefaultValueKey, item[@"default"], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(toggle, kLGPreferenceKeyKey, item[@"key"], OBJC_ASSOCIATION_COPY_NONATOMIC);
-    LGAddControlHandler(toggle, UIControlEventValueChanged, ^(__kindof UIControl * _Nonnull action) {
-        UISwitch *sender = (UISwitch *)action;
-        if ([item[@"key"] isEqualToString:@"AppIcons.Enabled"] && sender.isOn) {
-            __weak UISwitch *weakSender = sender;
-            UIAlertController *alert = [UIAlertController
-                alertControllerWithTitle:LGLocalized(@"prefs.app_icons_warning.title")
-                                 message:LGLocalized(@"prefs.app_icons_warning.body")
-                          preferredStyle:UIAlertControllerStyleAlert];
-            [alert addAction:[UIAlertAction
-                actionWithTitle:LGLocalized(@"prefs.button.cancel")
-                          style:UIAlertActionStyleCancel
-                        handler:^(__unused UIAlertAction *alertAction) {
-                            [weakSender setOn:NO animated:YES];
-                        }]];
-            [alert addAction:[UIAlertAction
-                actionWithTitle:LGLocalized(@"prefs.app_icons_warning.confirm")
-                          style:UIAlertActionStyleDefault
-                        handler:^(__unused UIAlertAction *alertAction) {
-                            UISwitch *confirmedSender = weakSender;
-                            if (!confirmedSender) return;
-                            [confirmedSender setOn:YES animated:YES];
-                            LGWritePreferenceAndMaybeRequireRespring(item[@"key"], @YES);
-                            [self updateApplyBarAnimated:YES];
-                            if ([item[@"controls_following_panel"] boolValue]) {
-                                [self updatePanelsControlledByEnabledKey:item[@"key"]
-                                                                 enabled:YES
-                                                                animated:YES];
-                            }
-                        }]];
-            [self presentViewController:alert animated:YES completion:nil];
-            return;
-        }
-        if ([item[@"key"] isEqualToString:@"SettingsControls.Enabled"]) {
-            LGWritePreference(item[@"key"], @(sender.isOn));
+    objc_setAssociatedObject(toggle, kLGPanelItemKey, item, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    void (^write)(BOOL) = ^(BOOL on) {
+        LGWritePreferenceObject(key, @(on));
+        if ([key isEqualToString:@"SettingsControls.Enabled"]) {
             LGPresentReopenSettingsConfirmation(self);
-        } else if ([item[@"key"] hasPrefix:@"Preferences."]) {
-            LGWritePreference(item[@"key"], @(sender.isOn));
+        } else if ([key hasPrefix:@"Preferences."]) {
             [self updateScrollTopButtonAnimated:YES];
             [self refreshScrollTopButtonBackdrop];
-            LGRefreshApplyBarGlass(_applyBar);
-        } else if ([item[@"key"] hasPrefix:@"Specular.Motion."] || [item[@"key"] hasSuffix:@".SpecularEnabled"]) {
-            LGWritePreference(item[@"key"], @(sender.isOn));
-            if ([self commitLivePreference:item[@"key"] value:@(sender.isOn)])
-                notify_post(LGPrefsChangedNotificationCString);
+            [_applyBar refreshGlass];
+        } else if ([key hasPrefix:@"Specular.Motion."] || [key hasSuffix:@".SpecularEnabled"]) {
+            [self commitLivePreference:key value:@(on)];
         } else {
-            LGWritePreferenceAndMaybeRequireRespring(item[@"key"], @(sender.isOn));
             [self updateApplyBarAnimated:YES];
         }
-        if ([item[@"controls_following_panel"] boolValue]) {
-            [self updatePanelsControlledByEnabledKey:item[@"key"] enabled:sender.isOn animated:YES];
-        }
+        if ([item[@"controls_following_panel"] boolValue]) [self updatePanelsControlledByEnabledKey:key enabled:on animated:YES];
+    };
+    LGAddControlHandler(toggle, UIControlEventValueChanged, ^(UISwitch *sender) {
+        if (![key isEqualToString:@"AppIcons.Enabled"] || !sender.isOn) return write(sender.isOn);
+        __weak UISwitch *weakSender = sender;
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:LGLocalized(@"prefs.app_icons_warning.title") message:LGLocalized(@"prefs.app_icons_warning.body") preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:LGLocalized(@"prefs.button.cancel") style:UIAlertActionStyleCancel handler:^(__unused UIAlertAction *action) { [weakSender setOn:NO animated:YES]; }]];
+        [alert addAction:[UIAlertAction actionWithTitle:LGLocalized(@"prefs.app_icons_warning.confirm") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+            if (!weakSender) return;
+            [weakSender setOn:YES animated:YES];
+            write(YES);
+        }]];
+        [self presentViewController:alert animated:YES completion:nil];
     });
-    objc_setAssociatedObject(toggle, kLGControlledByEnabledKey, item[@"controls_following_panel"], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return toggle;
 }
-
-- (UIButton *)sliderInfoButtonForItem:(NSDictionary *)item
-                             subtitle:(NSString *)subtitle
-                             minValue:(CGFloat)minValue
-                             maxValue:(CGFloat)maxValue
-                             decimals:(NSInteger)decimals {
-    UIButton *infoButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    UIImageSymbolConfiguration *infoConfig =
-        [UIImageSymbolConfiguration configurationWithPointSize:14.0 weight:UIImageSymbolWeightSemibold];
-    [infoButton setImage:[UIImage systemImageNamed:@"info.circle" withConfiguration:infoConfig] forState:UIControlStateNormal];
-    [infoButton setTintColor:[UIColor tertiaryLabelColor]];
-    objc_setAssociatedObject(infoButton, kLGControlTitleKey, item[@"title"], OBJC_ASSOCIATION_COPY_NONATOMIC);
-    objc_setAssociatedObject(infoButton, kLGControlSubtitleKey, subtitle, OBJC_ASSOCIATION_COPY_NONATOMIC);
-    objc_setAssociatedObject(infoButton, kLGMinValueKey, @(minValue), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(infoButton, kLGMaxValueKey, @(maxValue), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(infoButton, kLGDecimalsKey, @(decimals), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    [infoButton addTarget:self action:@selector(handleSliderInfoPressed:) forControlEvents:UIControlEventTouchUpInside];
-    [infoButton.widthAnchor constraintEqualToConstant:18.0].active = YES;
-    [infoButton.heightAnchor constraintEqualToConstant:18.0].active = YES;
-    return infoButton;
-}
-
-- (UILabel *)sliderValueLabelForStoredValue:(NSNumber *)stored
-                                   decimals:(NSInteger)decimals
-                                       item:(NSDictionary *)item
-                                   subtitle:(NSString *)subtitle
-                                   minValue:(CGFloat)minValue
-                                   maxValue:(CGFloat)maxValue
-                                     slider:(UISlider *)slider {
-    UILabel *valueLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    valueLabel.text = LGFormatSliderValue([stored doubleValue], decimals);
-    valueLabel.font = [UIFont monospacedDigitSystemFontOfSize:15.0 weight:UIFontWeightSemibold];
-    valueLabel.textColor = _accentColor;
-    valueLabel.userInteractionEnabled = YES;
-    objc_setAssociatedObject(slider, kLGDefaultValueKey, item[@"default"], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(slider, kLGValueLabelKey, valueLabel, OBJC_ASSOCIATION_ASSIGN);
-    objc_setAssociatedObject(slider, kLGDecimalsKey, @(decimals), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(valueLabel, kLGSliderKey, slider, OBJC_ASSOCIATION_ASSIGN);
-    objc_setAssociatedObject(valueLabel, kLGPreferenceKeyKey, item[@"key"], OBJC_ASSOCIATION_COPY_NONATOMIC);
-    objc_setAssociatedObject(valueLabel, kLGMinValueKey, @(minValue), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(valueLabel, kLGMaxValueKey, @(maxValue), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(valueLabel, kLGDecimalsKey, @(decimals), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(valueLabel, kLGControlTitleKey, item[@"title"], OBJC_ASSOCIATION_COPY_NONATOMIC);
-    objc_setAssociatedObject(valueLabel, kLGControlSubtitleKey, subtitle, OBJC_ASSOCIATION_COPY_NONATOMIC);
-    [valueLabel addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleSliderValueLabelTapped:)]];
-    return valueLabel;
-}
-
-- (NSString *)menuSelectionTitleForItem:(NSDictionary *)item {
+- (void)configureMenuButton:(UIButton *)button item:(NSDictionary *)item {
     NSString *key = item[@"key"];
-    NSString *currentValue = nil;
-    if ([key isEqualToString:kLGPrefsLanguageKey]) {
-        currentValue = LGCurrentPrefsLanguageCode();
-    } else {
-        id storedValue = LGReadPreferenceObject(key, item[@"default"]);
-        if ([storedValue isKindOfClass:[NSString class]]) {
-            currentValue = storedValue;
-        } else if ([storedValue respondsToSelector:@selector(stringValue)]) {
-            currentValue = [storedValue stringValue];
-        } else {
-            currentValue = [[storedValue description] copy];
-        }
-    }
-    for (NSDictionary *choice in item[@"choices"]) {
-        if ([choice[@"value"] isEqual:currentValue]) {
-            return choice[@"title"];
-        }
-    }
-    for (NSDictionary *choice in item[@"choices"]) {
-        if ([choice[@"value"] isEqual:item[@"default"]]) {
-            return choice[@"title"];
-        }
-    }
-    return @"";
-}
-
-- (UIMenu *)menuForItem:(NSDictionary *)item
-           currentValue:(NSString *)currentValue
-             menuButton:(UIButton *)menuButton
-            titleUpdate:(void (^)(NSString *newTitle))applyMenuSelectionTitle {
+    BOOL isLanguage = [key isEqualToString:kLGPrefsLanguageKey];
+    NSString *current = isLanguage ? LGCurrentPrefsLanguageCode() : [LGReadPreferenceObject(key, item[@"default"]) description];
     __weak typeof(self) weakSelf = self;
-    __weak UIButton *weakMenuButton = menuButton;
-    __block NSString *selectedValue = [currentValue copy];
+    __weak UIButton *weakButton = button;
+    NSString *selectedTitle = nil, *defaultTitle = nil;
     NSMutableArray<UIMenuElement *> *actions = [NSMutableArray array];
     for (NSDictionary *choice in item[@"choices"]) {
-        NSString *value = choice[@"value"];
-        NSString *title = choice[@"title"];
+        NSString *value = choice[@"value"], *title = choice[@"title"];
+        if (!selectedTitle && [value isEqual:current]) selectedTitle = title;
+        if (!defaultTitle && [value isEqual:item[@"default"]]) defaultTitle = title;
         if (!value.length || !title.length) continue;
-        UIAction *action = [UIAction actionWithTitle:title
-                                               image:nil
-                                          identifier:nil
-                                             handler:^(__kindof UIAction * _Nonnull actionObj) {
-            (void)actionObj;
-            if ([item[@"key"] isEqualToString:kLGPrefsLanguageKey]) {
-                LGSetCurrentPrefsLanguageCode(value);
-                selectedValue = [LGCurrentPrefsLanguageCode() copy];
-            } else {
-                LGWritePreferenceObject(item[@"key"], value);
-                selectedValue = [value copy];
-            }
-            applyMenuSelectionTitle(title);
-            __strong typeof(weakSelf) strongSelf = weakSelf;
-            UIButton *strongMenuButton = weakMenuButton;
-            if (strongSelf && strongMenuButton) {
-                LGSetButtonPrimaryMenu(strongMenuButton, [strongSelf menuForItem:item
-                                                   currentValue:selectedValue
-                                                     menuButton:strongMenuButton
-                                                    titleUpdate:applyMenuSelectionTitle]);
-                if ([item[@"reload_on_change"] boolValue]) {
-                    [strongSelf updateVisibleValueControlledItemsAnimated:YES];
-                }
-                [strongSelf updateApplyBarAnimated:YES];
-            }
+        UIAction *action = [UIAction actionWithTitle:title image:nil identifier:nil handler:^(__unused UIAction *sender) {
+            if (isLanguage) LGSetCurrentPrefsLanguageCode(value);
+            else LGWritePreferenceObject(key, value);
+            typeof(self) strongSelf = weakSelf;
+            if (!strongSelf || !weakButton) return;
+            [strongSelf configureMenuButton:weakButton item:item];
+            if ([item[@"reload_on_change"] boolValue]) [strongSelf updateVisibleValueControlledItemsAnimated:YES];
+            [strongSelf updateApplyBarAnimated:YES];
         }];
-        if ([action respondsToSelector:@selector(setState:)]) {
-            action.state = [value isEqualToString:selectedValue] ? UIMenuElementStateOn : UIMenuElementStateOff;
-        }
+        action.state = [value isEqualToString:current] ? UIMenuElementStateOn : UIMenuElementStateOff;
         [actions addObject:action];
     }
-    return [UIMenu menuWithTitle:@"" children:actions];
+    LGSetMenuButtonTitle(button, selectedTitle ?: defaultTitle ?: @"", _accentColor);
+    LGSetButtonPrimaryMenu(button, [UIMenu menuWithTitle:@"" children:actions]);
 }
-
-- (UIView *)menuControlBodyForItem:(NSDictionary *)item titleLabel:(UILabel *)titleLabel {
-    UIView *body = [[UIView alloc] initWithFrame:CGRectZero];
-    UIStackView *stack = [[UIStackView alloc] initWithFrame:CGRectZero];
-    stack.axis = UILayoutConstraintAxisVertical;
-    stack.spacing = 9.0;
-    stack.translatesAutoresizingMaskIntoConstraints = NO;
-    [body addSubview:stack];
-
-    UIButton *menuButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    menuButton.translatesAutoresizingMaskIntoConstraints = NO;
-    menuButton.tintColor = _accentColor;
-    menuButton.titleLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold];
-    #pragma clang diagnostic push
-    #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    menuButton.contentEdgeInsets = UIEdgeInsetsMake(4.0, 8.0, 4.0, 8.0);
-    menuButton.imageEdgeInsets = UIEdgeInsetsMake(0.0, 6.0, 0.0, -6.0);
-    #pragma clang diagnostic pop
-    menuButton.backgroundColor = UIColor.clearColor;
-    menuButton.layer.cornerRadius = 0.0;
-
-    NSString *selectedTitle = [self menuSelectionTitleForItem:item];
-    __block NSString *currentValue = [item[@"key"] isEqualToString:kLGPrefsLanguageKey]
-        ? LGCurrentPrefsLanguageCode()
-        : [[LGReadPreferenceObject(item[@"key"], item[@"default"]) description] copy];
-    if (@available(iOS 15.0, *)) {
-        UIButtonConfiguration *config = [UIButtonConfiguration plainButtonConfiguration];
-        config.title = selectedTitle;
-        config.image = [UIImage systemImageNamed:@"chevron.down"];
-        config.imagePlacement = NSDirectionalRectEdgeTrailing;
-        config.imagePadding = 6.0;
-        config.baseForegroundColor = _accentColor;
-        config.background.backgroundColor = UIColor.clearColor;
-        config.contentInsets = NSDirectionalEdgeInsetsMake(4.0, 8.0, 4.0, 8.0);
-        menuButton.configuration = config;
-    } else {
-        [menuButton setTitle:selectedTitle forState:UIControlStateNormal];
-        [menuButton setImage:[UIImage systemImageNamed:@"chevron.down"] forState:UIControlStateNormal];
-        menuButton.semanticContentAttribute = UISemanticContentAttributeForceRightToLeft;
-    }
-
-    __weak typeof(self) weakSelf = self;
-    __weak UIButton *weakMenuButton = menuButton;
-    void (^applyMenuSelectionTitle)(NSString *) = ^(NSString *newTitle) {
-        if (!newTitle.length) return;
-        __strong typeof(weakSelf) strongSelf = weakSelf;
-        UIButton *strongMenuButton = weakMenuButton;
-        if (!strongSelf || !strongMenuButton) return;
-        if (@available(iOS 15.0, *)) {
-            UIButtonConfiguration *updatedConfig = strongMenuButton.configuration ?: [UIButtonConfiguration plainButtonConfiguration];
-            updatedConfig.title = newTitle;
-            updatedConfig.image = [UIImage systemImageNamed:@"chevron.down"];
-            updatedConfig.imagePlacement = NSDirectionalRectEdgeTrailing;
-            updatedConfig.imagePadding = 6.0;
-            updatedConfig.baseForegroundColor = strongSelf->_accentColor;
-            updatedConfig.background.backgroundColor = UIColor.clearColor;
-            updatedConfig.contentInsets = NSDirectionalEdgeInsetsMake(4.0, 8.0, 4.0, 8.0);
-            strongMenuButton.configuration = updatedConfig;
-        } else {
-            [strongMenuButton setTitle:newTitle forState:UIControlStateNormal];
-        }
-    };
-
-    LGSetButtonPrimaryMenu(menuButton, [self menuForItem:item
-                           currentValue:currentValue
-                             menuButton:menuButton
-                            titleUpdate:applyMenuSelectionTitle]);
-
-    UIView *headerRow = [self controlHeaderRowWithTitleLabel:titleLabel
-                                              accessoryViews:@[menuButton]
-                                                     spacing:12.0];
-    [stack addArrangedSubview:headerRow];
-    NSString *subtitle = item[@"subtitle"];
-    if (subtitle.length) {
-        [stack addArrangedSubview:[self controlSubtitleLabelWithText:subtitle]];
-    }
-    [NSLayoutConstraint activateConstraints:@[
-        [stack.topAnchor constraintEqualToAnchor:body.topAnchor constant:13.0],
-        [stack.leadingAnchor constraintEqualToAnchor:body.leadingAnchor constant:14.0],
-        [stack.trailingAnchor constraintEqualToAnchor:body.trailingAnchor constant:-14.0],
-        [stack.bottomAnchor constraintEqualToAnchor:body.bottomAnchor constant:-13.0],
-    ]];
-    return body;
+- (UIView *)menuControlBodyForItem:(NSDictionary *)item {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    button.tintColor = _accentColor;
+    button.titleLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold];
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    button.contentEdgeInsets = UIEdgeInsetsMake(4.0, 8.0, 4.0, 8.0);
+    button.imageEdgeInsets = UIEdgeInsetsMake(0.0, 6.0, 0.0, -6.0);
+#pragma clang diagnostic pop
+    [self configureMenuButton:button item:item];
+    UIView *header = LGMakeControlHeader(item[@"title"], @[ button ], 12.0);
+    return LGMakeControlBody([item[@"subtitle"] length] ? @[ header, LGMakeControlSubtitle(item[@"subtitle"]) ] : @[ header ]);
 }
-
 - (NSString *)segmentedSelectionValueForItem:(NSDictionary *)item {
     id stored = LGReadPreferenceObject(item[@"key"], nil);
     if ([stored isKindOfClass:NSString.class]) return stored;
-
     NSString *legacyKey = item[@"legacy_key"];
     id legacy = legacyKey.length ? LGReadPreferenceObject(legacyKey, nil) : nil;
     if ([legacy isKindOfClass:NSNumber.class] && ![legacy boolValue]) return @"none";
     return item[@"default"] ?: @"";
 }
-
-- (UIView *)segmentedControlBodyForItem:(NSDictionary *)item titleLabel:(UILabel *)titleLabel {
-    UIView *body = [[UIView alloc] initWithFrame:CGRectZero];
-    UIStackView *stack = [[UIStackView alloc] initWithFrame:CGRectZero];
-    stack.axis = UILayoutConstraintAxisVertical;
-    stack.spacing = 9.0;
-    stack.translatesAutoresizingMaskIntoConstraints = NO;
-    [body addSubview:stack];
-
-    NSArray<NSDictionary *> *choices = item[@"choices"] ?: @[];
-    NSMutableArray<NSString *> *titles = [NSMutableArray arrayWithCapacity:choices.count];
-    for (NSDictionary *choice in choices) [titles addObject:choice[@"title"] ?: @""];
-    UISegmentedControl *segmented = [[UISegmentedControl alloc] initWithItems:titles];
+- (UIView *)segmentedControlBodyForItem:(NSDictionary *)item {
+    NSArray<NSDictionary *> *choices = item[@"choices"];
+    UISegmentedControl *segmented = [[UISegmentedControl alloc] initWithItems:[choices valueForKey:@"title"] ?: @[]];
     segmented.accessibilityIdentifier = item[@"key"];
-
-    NSString *currentValue = [self segmentedSelectionValueForItem:item];
-    for (NSUInteger index = 0; index < choices.count; index++) {
-        if ([choices[index][@"value"] isEqual:currentValue]) {
-            segmented.selectedSegmentIndex = (NSInteger)index;
-            break;
-        }
-    }
-
-    LGAddControlHandler(segmented, UIControlEventValueChanged, ^(__kindof UIControl *action) {
-        UISegmentedControl *sender = (UISegmentedControl *)action;
+    NSUInteger selected = [[choices valueForKey:@"value"] indexOfObject:[self segmentedSelectionValueForItem:item]];
+    if (choices && selected != NSNotFound) segmented.selectedSegmentIndex = (NSInteger)selected;
+    LGAddControlHandler(segmented, UIControlEventValueChanged, ^(UISegmentedControl *sender) {
         NSInteger index = sender.selectedSegmentIndex;
-        if (index < 0 || index >= (NSInteger)choices.count) return;
-        NSString *value = choices[(NSUInteger)index][@"value"];
-        if (!value.length) return;
-        LGWritePreferenceObject(item[@"key"], value);
-        if (![self commitLivePreference:item[@"key"] value:value]) return;
-        if ([item[@"key"] isEqualToString:@"Renderer.SpecularType"]) {
-            notify_post("dylv.liquidglass/SpecularTypeChanged");
-            if ([self->_screenIdentifier isEqualToString:LGPrefsSurfaceMoreOptions]) {
-                [self reloadLocalizedContent];
-                [self reloadVisibleSettings];
-            }
-        } else
-            notify_post(LGPrefsChangedNotificationCString);
+        if (index < 0 || ![choices[(NSUInteger)index][@"value"] length]) return;
+        LGWritePreferenceObject(item[@"key"], choices[(NSUInteger)index][@"value"]);
+        if ([item[@"reload_on_change"] boolValue]) [self updateVisibleValueControlledItemsAnimated:YES];
+        [self updateApplyBarAnimated:YES];
     });
-
-    [stack addArrangedSubview:titleLabel];
-    [stack addArrangedSubview:segmented];
-    NSString *subtitle = item[@"subtitle"];
-    if (subtitle.length) {
-        [stack addArrangedSubview:[self controlSubtitleLabelWithText:subtitle]];
-    }
-    [NSLayoutConstraint activateConstraints:@[
-        [stack.topAnchor constraintEqualToAnchor:body.topAnchor constant:13.0],
-        [stack.leadingAnchor constraintEqualToAnchor:body.leadingAnchor constant:14.0],
-        [stack.trailingAnchor constraintEqualToAnchor:body.trailingAnchor constant:-14.0],
-        [stack.bottomAnchor constraintEqualToAnchor:body.bottomAnchor constant:-13.0],
-    ]];
-    return body;
+    NSMutableArray *views = [@[ LGMakeLabel(item[@"title"], 17.0, UIFontWeightSemibold, UIColor.labelColor, 1), segmented ] mutableCopy];
+    if ([item[@"subtitle"] length]) [views addObject:LGMakeControlSubtitle(item[@"subtitle"])];
+    return LGMakeControlBody(views);
 }
-
-- (UIView *)switchControlBodyForItem:(NSDictionary *)item titleLabel:(UILabel *)titleLabel {
-    UIView *body = [[UIView alloc] initWithFrame:CGRectZero];
-    UIStackView *stack = [[UIStackView alloc] initWithFrame:CGRectZero];
-    stack.axis = UILayoutConstraintAxisVertical;
-    stack.spacing = 9.0;
-    stack.translatesAutoresizingMaskIntoConstraints = NO;
-    [body addSubview:stack];
-
-    UIView *headerRow = [self controlHeaderRowWithTitleLabel:titleLabel
-                                              accessoryViews:@[[self configuredToggleForItem:item]]
-                                                     spacing:12.0];
-    [stack addArrangedSubview:headerRow];
-    [stack addArrangedSubview:[self controlSubtitleLabelWithText:item[@"subtitle"]]];
-    [NSLayoutConstraint activateConstraints:@[
-        [stack.topAnchor constraintEqualToAnchor:body.topAnchor constant:13.0],
-        [stack.leadingAnchor constraintEqualToAnchor:body.leadingAnchor constant:14.0],
-        [stack.trailingAnchor constraintEqualToAnchor:body.trailingAnchor constant:-14.0],
-        [stack.bottomAnchor constraintEqualToAnchor:body.bottomAnchor constant:-13.0],
-    ]];
-    return body;
+- (UIView *)switchControlBodyForItem:(NSDictionary *)item {
+    return LGMakeControlBody(@[
+        LGMakeControlHeader(item[@"title"], @[ [self configuredToggleForItem:item] ], 12.0),
+        LGMakeControlSubtitle(item[@"subtitle"]),
+    ]);
 }
-
-- (UIView *)sliderControlBodyForItem:(NSDictionary *)item titleLabel:(UILabel *)titleLabel {
-    UIView *body = [[UIView alloc] initWithFrame:CGRectZero];
-    UIStackView *stack = [[UIStackView alloc] initWithFrame:CGRectZero];
-    stack.axis = UILayoutConstraintAxisVertical;
-    stack.spacing = 9.0;
-    stack.translatesAutoresizingMaskIntoConstraints = NO;
-    [body addSubview:stack];
-
-    NSNumber *stored = LGReadPreference(item[@"key"], item[@"default"]);
-    CGFloat minValue = [item[@"min"] doubleValue];
-    CGFloat maxValue = [item[@"max"] doubleValue];
+// toggle_key adds a switch for the slider
+- (UIView *)sliderControlBodyForItem:(NSDictionary *)item {
+    NSString *key = item[@"key"];
     NSInteger decimals = [item[@"decimals"] integerValue];
-    NSString *subtitle = item[@"subtitle"];
-
     UISlider *slider = [[LGPrefsSliderClass() alloc] initWithFrame:CGRectZero];
-    slider.minimumValue = minValue;
-    slider.maximumValue = maxValue;
-    slider.value = [stored doubleValue];
+    slider.minimumValue = [item[@"min"] doubleValue];
+    slider.maximumValue = [item[@"max"] doubleValue];
+    slider.value = [LGReadPreference(key, item[@"default"]) doubleValue];
     slider.minimumTrackTintColor = _accentColor;
 
-    UILabel *valueLabel = [self sliderValueLabelForStoredValue:stored
-                                                      decimals:decimals
-                                                          item:item
-                                                      subtitle:subtitle
-                                                      minValue:minValue
-                                                      maxValue:maxValue
-                                                        slider:slider];
-    UIButton *infoButton = [self sliderInfoButtonForItem:item
-                                                subtitle:subtitle
-                                                minValue:minValue
-                                                maxValue:maxValue
-                                                decimals:decimals];
-    UIView *headerRow = [self controlHeaderRowWithTitleLabel:titleLabel
-                                              accessoryViews:@[valueLabel, infoButton]
-                                                     spacing:8.0];
+    UILabel *valueLabel = LGMakeLabel(LGFormatSliderValue([LGReadPreference(key, item[@"default"]) doubleValue], decimals), 15.0, UIFontWeightSemibold, _accentColor, 1);
+    valueLabel.font = [UIFont monospacedDigitSystemFontOfSize:15.0 weight:UIFontWeightSemibold];
+    valueLabel.userInteractionEnabled = YES;
+    [valueLabel addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleSliderValueLabelTapped:)]];
+    objc_setAssociatedObject(slider, kLGDefaultValueKey, item[@"default"], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(slider, kLGPanelItemKey, item, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(slider, kLGValueLabelKey, valueLabel, OBJC_ASSOCIATION_ASSIGN);
+    objc_setAssociatedObject(valueLabel, kLGSliderKey, slider, OBJC_ASSOCIATION_ASSIGN);
+    objc_setAssociatedObject(valueLabel, kLGPanelItemKey, item, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
-    NSString *preferenceKey = item[@"key"];
-    LGAddControlHandler(slider, UIControlEventValueChanged, ^(__kindof UIControl * _Nonnull action) {
-        UISlider *sender = (UISlider *)action;
+    UIButton *infoButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIImageSymbolConfiguration *infoConfig = [UIImageSymbolConfiguration configurationWithPointSize:14.0 weight:UIImageSymbolWeightSemibold];
+    [infoButton setImage:[UIImage systemImageNamed:@"info.circle" withConfiguration:infoConfig] forState:UIControlStateNormal];
+    infoButton.tintColor = UIColor.tertiaryLabelColor;
+    objc_setAssociatedObject(infoButton, kLGInfoButtonKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    LGSize(infoButton, 18.0, 18.0);
+    __weak typeof(self) weakSelf = self;
+    LGAddControlHandler(infoButton, UIControlEventTouchUpInside, ^(__unused UIControl *sender) {
+        LGPresentInfoSheet(weakSelf.controlPresenter ?: weakSelf, item[@"title"], item[@"subtitle"]);
+    });
+
+    LGAddControlHandler(slider, UIControlEventValueChanged, ^(UISlider *sender) { valueLabel.text = LGFormatSliderValue(sender.value, decimals); });
+    LGAddControlHandler(slider, UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel, ^(UISlider *sender) {
         valueLabel.text = LGFormatSliderValue(sender.value, decimals);
-    });
-    UIControlEvents commitEvents = UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel;
-    LGAddControlHandler(slider, commitEvents, ^(__kindof UIControl * _Nonnull action) {
-        UISlider *sender = (UISlider *)action;
-        CGFloat value = sender.value;
-        valueLabel.text = LGFormatSliderValue(value, decimals);
-        LGWritePreference(preferenceKey, @(value));
-        if ([preferenceKey hasPrefix:@"Specular.Motion."] || [preferenceKey hasSuffix:@".SpecularOpacity"]) {
-            if ([self commitLivePreference:preferenceKey value:@(value)])
-                notify_post(LGPrefsChangedNotificationCString);
-        }
+        LGWritePreferenceObject(key, @((CGFloat)sender.value));
+        if ([key hasPrefix:@"Specular.Motion."] || [key hasSuffix:@".SpecularOpacity"]) [self commitLivePreference:key value:@((CGFloat)sender.value)];
     });
 
-    [stack addArrangedSubview:headerRow];
-    [stack addArrangedSubview:slider];
-    [NSLayoutConstraint activateConstraints:@[
-        [stack.topAnchor constraintEqualToAnchor:body.topAnchor constant:13.0],
-        [stack.leadingAnchor constraintEqualToAnchor:body.leadingAnchor constant:14.0],
-        [stack.trailingAnchor constraintEqualToAnchor:body.trailingAnchor constant:-14.0],
-        [stack.bottomAnchor constraintEqualToAnchor:body.bottomAnchor constant:-13.0],
-    ]];
-    return body;
+    NSMutableArray<UIView *> *accessories = [@[ valueLabel, infoButton ] mutableCopy];
+    if (item[@"toggle_key"]) {
+        NSMutableDictionary *toggleItem = [item mutableCopy];
+        toggleItem[@"key"] = item[@"toggle_key"];
+        toggleItem[@"default"] = item[@"toggle_default"];
+        UISwitch *toggle = [self configuredToggleForItem:toggleItem];
+        void (^applyEnabled)(BOOL) = ^(BOOL enabled) {
+            slider.enabled = valueLabel.userInteractionEnabled = enabled;
+            slider.alpha = valueLabel.alpha = enabled ? 1.0 : 0.35;
+        };
+        applyEnabled(toggle.isOn);
+        LGAddControlHandler(toggle, UIControlEventValueChanged, ^(UISwitch *sender) { applyEnabled(sender.isOn); });
+        [accessories insertObject:toggle atIndex:0];
+    }
+    return LGMakeControlBody(@[ LGMakeControlHeader(item[@"title"], accessories, 8.0), slider ]);
 }
-
-- (UIView *)scaleOverrideControlBodyForItem:(NSDictionary *)item titleLabel:(UILabel *)titleLabel {
-    UIView *body = [[UIView alloc] initWithFrame:CGRectZero];
-    UIStackView *stack = [[UIStackView alloc] initWithFrame:CGRectZero];
-    stack.axis = UILayoutConstraintAxisVertical;
-    stack.spacing = 9.0;
-    stack.translatesAutoresizingMaskIntoConstraints = NO;
-    [body addSubview:stack];
-
-    NSNumber *stored = LGReadPreference(item[@"key"], item[@"default"]);
-    CGFloat minValue = [item[@"min"] doubleValue];
-    CGFloat maxValue = [item[@"max"] doubleValue];
-    NSInteger decimals = [item[@"decimals"] integerValue];
-    NSString *subtitle = item[@"subtitle"];
-
-    UISlider *slider = [[LGPrefsSliderClass() alloc] initWithFrame:CGRectZero];
-    slider.minimumValue = minValue;
-    slider.maximumValue = maxValue;
-    slider.value = stored.doubleValue;
-    slider.minimumTrackTintColor = _accentColor;
-
-    UILabel *valueLabel = [self sliderValueLabelForStoredValue:stored
-                                                      decimals:decimals
-                                                          item:item
-                                                      subtitle:subtitle
-                                                      minValue:minValue
-                                                      maxValue:maxValue
-                                                        slider:slider];
-    UIButton *infoButton = [self sliderInfoButtonForItem:item
-                                                subtitle:subtitle
-                                                minValue:minValue
-                                                maxValue:maxValue
-                                                decimals:decimals];
-    NSMutableDictionary *toggleItem = [item mutableCopy];
-    toggleItem[@"key"] = item[@"toggle_key"];
-    toggleItem[@"default"] = item[@"toggle_default"];
-    UISwitch *toggle = [self configuredToggleForItem:toggleItem];
-
-    void (^applyEnabled)(BOOL) = ^(BOOL enabled) {
-        slider.enabled = enabled;
-        slider.alpha = enabled ? 1.0 : 0.35;
-        valueLabel.alpha = enabled ? 1.0 : 0.35;
-        valueLabel.userInteractionEnabled = enabled;
-    };
-    applyEnabled(toggle.isOn);
-    LGAddControlHandler(toggle, UIControlEventValueChanged, ^(__kindof UIControl *action) {
-        applyEnabled(((UISwitch *)action).isOn);
-    });
-
-    LGAddControlHandler(slider, UIControlEventValueChanged, ^(__kindof UIControl *action) {
-        valueLabel.text = LGFormatSliderValue(((UISlider *)action).value, decimals);
-    });
-    LGAddControlHandler(slider, UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel, ^(__kindof UIControl *action) {
-        CGFloat value = ((UISlider *)action).value;
-        valueLabel.text = LGFormatSliderValue(value, decimals);
-        LGWritePreference(item[@"key"], @(value));
-    });
-
-    [stack addArrangedSubview:[self controlHeaderRowWithTitleLabel:titleLabel
-                                                    accessoryViews:@[toggle, valueLabel, infoButton]
-                                                           spacing:8.0]];
-    [stack addArrangedSubview:slider];
-    [NSLayoutConstraint activateConstraints:@[
-        [stack.topAnchor constraintEqualToAnchor:body.topAnchor constant:13.0],
-        [stack.leadingAnchor constraintEqualToAnchor:body.leadingAnchor constant:14.0],
-        [stack.trailingAnchor constraintEqualToAnchor:body.trailingAnchor constant:-14.0],
-        [stack.bottomAnchor constraintEqualToAnchor:body.bottomAnchor constant:-13.0],
-    ]];
-    return body;
-}
-
-- (UIView *)colorControlBodyForItem:(NSDictionary *)item titleLabel:(UILabel *)titleLabel {
-    UIView *body = [[UIView alloc] initWithFrame:CGRectZero];
-    UIStackView *stack = [[UIStackView alloc] initWithFrame:CGRectZero];
-    stack.axis = UILayoutConstraintAxisVertical;
-    stack.spacing = 9.0;
-    stack.translatesAutoresizingMaskIntoConstraints = NO;
-    [body addSubview:stack];
-
+- (UIView *)colorControlBodyForItem:(NSDictionary *)item {
     NSString *key = item[@"key"];
     NSString *fallback = item[@"default"] ?: @"#FFFFFF00";
     id stored = LGReadPreferenceObject(key, fallback);
-    UIView *well = LGMakeColorWell(
-        LGColorFromRGBAHex([stored isKindOfClass:NSString.class] ? stored : fallback) ?: UIColor.clearColor,
-        ^(UIColor *color) {
-            LGWritePreferenceObject(key, LGRGBAHexFromColor(color));
-        });
-    [well.widthAnchor constraintEqualToConstant:32.0].active = YES;
-    [well.heightAnchor constraintEqualToConstant:32.0].active = YES;
-
-    [stack addArrangedSubview:[self controlHeaderRowWithTitleLabel:titleLabel accessoryViews:@[well] spacing:12.0]];
-    [stack addArrangedSubview:[self controlSubtitleLabelWithText:item[@"subtitle"]]];
-    [NSLayoutConstraint activateConstraints:@[
-        [stack.topAnchor constraintEqualToAnchor:body.topAnchor constant:13.0],
-        [stack.leadingAnchor constraintEqualToAnchor:body.leadingAnchor constant:14.0],
-        [stack.trailingAnchor constraintEqualToAnchor:body.trailingAnchor constant:-14.0],
-        [stack.bottomAnchor constraintEqualToAnchor:body.bottomAnchor constant:-13.0],
-    ]];
-    return body;
+    UIView *well = LGMakeColorWell(LGColorFromRGBAHex([stored isKindOfClass:NSString.class] ? stored : fallback) ?: UIColor.clearColor, ^(UIColor *color) { LGWritePreferenceObject(key, LGRGBAHexFromColor(color)); });
+    LGSize(well, 32.0, 32.0);
+    return LGMakeControlBody(@[ LGMakeControlHeader(item[@"title"], @[ well ], 12.0), LGMakeControlSubtitle(item[@"subtitle"]) ]);
 }
-
-- (UIView *)stringControlBodyForItem:(NSDictionary *)item titleLabel:(UILabel *)titleLabel {
-    UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
-    button.translatesAutoresizingMaskIntoConstraints = NO;
-    button.contentHorizontalAlignment = UIControlContentHorizontalAlignmentFill;
-    button.contentVerticalAlignment = UIControlContentVerticalAlignmentFill;
-    #pragma clang diagnostic push
-    #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    button.contentEdgeInsets = UIEdgeInsetsZero;
-    #pragma clang diagnostic pop
-
-    UIView *body = [[UIView alloc] initWithFrame:CGRectZero];
-    body.userInteractionEnabled = NO;
-    UIStackView *stack = [[UIStackView alloc] initWithFrame:CGRectZero];
-    stack.axis = UILayoutConstraintAxisVertical;
-    stack.spacing = 9.0;
-    stack.translatesAutoresizingMaskIntoConstraints = NO;
-    [body addSubview:stack];
-
-    NSString *preferenceKey = item[@"key"];
-    NSString *fallback = item[@"default"];
-    id storedObject = LGReadPreferenceObject(preferenceKey, fallback);
-    NSString *stored = [storedObject isKindOfClass:[NSString class]] ? storedObject : fallback;
-
-    UILabel *valueLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    valueLabel.text = stored.length ? stored : fallback;
+- (UIView *)stringControlBodyForItem:(NSDictionary *)item {
+    NSString *key = item[@"key"], *fallback = item[@"default"];
+    id stored = LGReadPreferenceObject(key, fallback);
+    UILabel *valueLabel = LGMakeLabel([stored isKindOfClass:NSString.class] && [stored length] ? stored : fallback, 15.0, UIFontWeightSemibold, _accentColor, 1);
     valueLabel.font = [UIFont monospacedSystemFontOfSize:15.0 weight:UIFontWeightSemibold];
-    valueLabel.textColor = _accentColor;
     valueLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
-    [valueLabel setContentCompressionResistancePriority:UILayoutPriorityDefaultLow
-                                                forAxis:UILayoutConstraintAxisHorizontal];
-    objc_setAssociatedObject(valueLabel, kLGPreferenceKeyKey, preferenceKey, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    [valueLabel setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+    [valueLabel.widthAnchor constraintLessThanOrEqualToConstant:150.0].active = YES;
     objc_setAssociatedObject(valueLabel, kLGDefaultValueKey, fallback, OBJC_ASSOCIATION_COPY_NONATOMIC);
 
-    UIImageView *chevron = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.right"]];
-    chevron.tintColor = [UIColor tertiaryLabelColor];
-    chevron.contentMode = UIViewContentModeScaleAspectFit;
-    [chevron.widthAnchor constraintEqualToConstant:12.0].active = YES;
-    [chevron.heightAnchor constraintEqualToConstant:20.0].active = YES;
-
-    UIView *headerRow = [self controlHeaderRowWithTitleLabel:titleLabel
-                                              accessoryViews:@[chevron, valueLabel]
-                                                     spacing:8.0];
-    [stack addArrangedSubview:headerRow];
-    NSString *subtitle = item[@"subtitle"];
-    if (subtitle.length) {
-        [stack addArrangedSubview:[self controlSubtitleLabelWithText:subtitle]];
-    }
-    [NSLayoutConstraint activateConstraints:@[
-        [valueLabel.widthAnchor constraintLessThanOrEqualToConstant:150.0],
-        [stack.topAnchor constraintEqualToAnchor:body.topAnchor constant:13.0],
-        [stack.leadingAnchor constraintEqualToAnchor:body.leadingAnchor constant:14.0],
-        [stack.trailingAnchor constraintEqualToAnchor:body.trailingAnchor constant:-14.0],
-        [stack.bottomAnchor constraintEqualToAnchor:body.bottomAnchor constant:-13.0],
-    ]];
-
-    [button addSubview:body];
-    body.translatesAutoresizingMaskIntoConstraints = NO;
-    [NSLayoutConstraint activateConstraints:@[
-        [body.topAnchor constraintEqualToAnchor:button.topAnchor],
-        [body.leadingAnchor constraintEqualToAnchor:button.leadingAnchor],
-        [body.trailingAnchor constraintEqualToAnchor:button.trailingAnchor],
-        [body.bottomAnchor constraintEqualToAnchor:button.bottomAnchor],
-    ]];
-
+    UIView *header = LGMakeControlHeader(item[@"title"], @[ LGMakeChevron(), valueLabel ], 8.0);
+    UIButton *button = LGMakeRowButton(LGMakeControlBody([item[@"subtitle"] length] ? @[ header, LGMakeControlSubtitle(item[@"subtitle"]) ] : @[ header ]));
     __weak typeof(self) weakSelf = self;
     __weak UILabel *weakValueLabel = valueLabel;
-    LGAddControlHandler(button, UIControlEventTouchUpInside, ^(__kindof UIControl * _Nonnull action) {
+    LGAddControlHandler(button, UIControlEventTouchUpInside, ^(__unused UIControl *sender) {
         __strong typeof(weakSelf) strongSelf = weakSelf;
         if (!strongSelf) return;
         NSString *current = weakValueLabel.text.length ? weakValueLabel.text : fallback;
-        LGPresentTextInputSheet(strongSelf,
-                                item[@"title"],
-                                item[@"subtitle"],
-                                current,
-                                item[@"placeholder"],
-                                UIKeyboardTypeASCIICapable,
-                                YES,
-                                ^(NSString *inputText) {
-            NSString *text = inputText ?: @"";
-            text = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        LGPresentTextInputSheet(strongSelf, item[@"title"], item[@"subtitle"], current, item[@"placeholder"], UIKeyboardTypeASCIICapable, YES, ^(NSString *input) {
+            NSString *text = [input stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
             if (!text.length) text = fallback ?: @"";
             weakValueLabel.text = text;
-            LGWritePreferenceObject(preferenceKey, text);
-            if ([strongSelf->_screenIdentifier hasPrefix:@"CustomViewRule:"] &&
-                [preferenceKey hasSuffix:@".Name"]) {
-                NSString *ruleID = [strongSelf->_screenIdentifier substringFromIndex:@"CustomViewRule:".length];
-                NSString *title = LGCustomViewRuleName(ruleID);
-                strongSelf->_screenTitle = [title copy];
-                strongSelf.title = title;
-                strongSelf->_heroTitleLabel.text = title;
-            }
+            LGWritePreferenceObject(key, text);
+            NSString *ruleID = [strongSelf customRuleID];
+            if (ruleID && [key hasSuffix:@".Name"])
+                strongSelf->_screenTitle = strongSelf.title = strongSelf->_heroTitleLabel.text = LGCustomViewRuleName(ruleID);
         });
     });
     return button;
 }
-
-- (UIView *)navControlBodyForItem:(NSDictionary *)item titleLabel:(UILabel *)titleLabel {
-    UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
-    button.translatesAutoresizingMaskIntoConstraints = NO;
-    button.contentHorizontalAlignment = UIControlContentHorizontalAlignmentFill;
-    button.contentVerticalAlignment = UIControlContentVerticalAlignmentFill;
-    #pragma clang diagnostic push
-    #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    button.contentEdgeInsets = UIEdgeInsetsZero;
-    #pragma clang diagnostic pop
-    NSString *surfaceIdentifier = item[@"surface_identifier"];
-    if (surfaceIdentifier.length) {
-        [button addTarget:self action:@selector(openSurfaceForNavigationButton:)
-              forControlEvents:UIControlEventTouchUpInside];
-    } else {
-        NSString *actionName = item[@"action"];
-        if (actionName.length) {
-            SEL action = NSSelectorFromString(actionName);
-            if ([self respondsToSelector:action]) {
-                [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
-            }
-        }
-    }
+- (UIView *)navControlBodyForItem:(NSDictionary *)item {
+    UIView *header = LGMakeControlHeader(item[@"title"], @[ LGMakeChevron() ], 12.0);
+    UIButton *button = LGMakeRowButton(LGMakeControlBody([item[@"subtitle"] length] ? @[ header, LGMakeControlSubtitle(item[@"subtitle"]) ] : @[ header ]));
     objc_setAssociatedObject(button, kLGPanelItemKey, item, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-
-    UIView *body = [[UIView alloc] initWithFrame:CGRectZero];
-    body.userInteractionEnabled = NO;
-    UIStackView *stack = [[UIStackView alloc] initWithFrame:CGRectZero];
-    stack.axis = UILayoutConstraintAxisVertical;
-    stack.spacing = 9.0;
-    stack.translatesAutoresizingMaskIntoConstraints = NO;
-    [body addSubview:stack];
-
-    UIImageView *chevron = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.right"]];
-    chevron.tintColor = [UIColor tertiaryLabelColor];
-    chevron.contentMode = UIViewContentModeScaleAspectFit;
-    [chevron.widthAnchor constraintEqualToConstant:12.0].active = YES;
-    [chevron.heightAnchor constraintEqualToConstant:20.0].active = YES;
-
-    UIView *headerRow = [self controlHeaderRowWithTitleLabel:titleLabel
-                                              accessoryViews:@[chevron]
-                                                     spacing:12.0];
-    [stack addArrangedSubview:headerRow];
-    NSString *navSubtitle = item[@"subtitle"];
-    if (navSubtitle.length) {
-        [stack addArrangedSubview:[self controlSubtitleLabelWithText:navSubtitle]];
-    }
-    [NSLayoutConstraint activateConstraints:@[
-        [stack.topAnchor constraintEqualToAnchor:body.topAnchor constant:13.0],
-        [stack.leadingAnchor constraintEqualToAnchor:body.leadingAnchor constant:14.0],
-        [stack.trailingAnchor constraintEqualToAnchor:body.trailingAnchor constant:-14.0],
-        [stack.bottomAnchor constraintEqualToAnchor:body.bottomAnchor constant:-13.0],
-    ]];
-
-    [button addSubview:body];
-    body.translatesAutoresizingMaskIntoConstraints = NO;
-    [NSLayoutConstraint activateConstraints:@[
-        [body.topAnchor constraintEqualToAnchor:button.topAnchor],
-        [body.leadingAnchor constraintEqualToAnchor:button.leadingAnchor],
-        [body.trailingAnchor constraintEqualToAnchor:button.trailingAnchor],
-        [body.bottomAnchor constraintEqualToAnchor:button.bottomAnchor],
-    ]];
+    SEL action = [item[@"surface_identifier"] length] ? @selector(openSurfaceForNavigationButton:) : NSSelectorFromString(item[@"action"] ?: @"");
+    if ([self respondsToSelector:action]) [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
     return button;
 }
-
 - (void)openSurfaceForNavigationButton:(UIButton *)button {
     NSDictionary *item = objc_getAssociatedObject(button, kLGPanelItemKey);
     NSString *identifier = item[@"surface_identifier"];
     if (!LGPrefsSurfaceIsKnown(identifier)) return;
-    LGPSurfaceController *controller = [[LGPSurfaceController alloc]
-        initWithTitle:LGPrefsSurfaceTitle(identifier)
-             subtitle:LGPrefsSurfaceSubtitle(identifier)
-            tintColor:LGPrefsSurfaceTintColor(identifier)
-           identifier:identifier
-                items:LGPrefsSurfaceItems(identifier)];
+    LGPSurfaceController *controller = [[LGPSurfaceController alloc] initWithTitle:LGPrefsSurfaceTitle(identifier) subtitle:LGPrefsSurfaceSubtitle(identifier) identifier:identifier items:LGPrefsSurfaceItems(identifier)];
     [self.navigationController pushViewController:controller animated:YES];
+}
+- (UIView *)preferenceControlBodyForItem:(NSDictionary *)item {
+    NSString *type = item[@"type"];
+    if ([type isEqualToString:@"nav"]) return [self navControlBodyForItem:item];
+    if ([type isEqualToString:@"menu"]) return [self menuControlBodyForItem:item];
+    if ([type isEqualToString:@"segmented"]) return [self segmentedControlBodyForItem:item];
+    if ([type isEqualToString:@"switch"]) return [self switchControlBodyForItem:item];
+    if ([type isEqualToString:@"color"]) return [self colorControlBodyForItem:item];
+    if ([type isEqualToString:@"string"]) return [self stringControlBodyForItem:item];
+    return [self sliderControlBodyForItem:item]; // slider and scale_override
+}
+
+- (void)setContentForResetRow:(LGPreferenceResetRow *)row item:(NSDictionary *)item {
+    UIView *body = [self preferenceControlBodyForItem:item];
+    row.contentView = body;
+    __weak LGPreferenceResetRow *weakRow = row;
+    UIAccessibilityCustomAction *reset = [[UIAccessibilityCustomAction alloc] initWithName:LGLocalized(@"prefs.button.reset") actionHandler:^BOOL(__unused UIAccessibilityCustomAction *action) {
+        LGPreferenceResetRow *target = weakRow;
+        if (!target || !target.reset) return NO;
+        [target resetTapped];
+        return YES;
+    }];
+    BOOL (^addReset)(UIView *) = ^BOOL(UIView *view) {
+        if ([view isKindOfClass:UIControl.class] && !objc_getAssociatedObject(view, kLGInfoButtonKey))
+            view.accessibilityCustomActions = [(view.accessibilityCustomActions ?: @[]) arrayByAddingObject:reset];
+        return NO;
+    };
+    if ([body isKindOfClass:UIControl.class]) addReset(body);
+    else LGFindDescendant(body, addReset);
+}
+
+- (void)resetPreferenceRow:(LGPreferenceResetRow *)row item:(NSDictionary *)item {
+    NSString *key = item[@"key"];
+    if ([key isEqualToString:kLGPrefsLanguageKey]) {
+        LGSetCurrentPrefsLanguageCode(item[@"default"]);
+        return;
+    }
+    for (NSString *ownedKey in [@[ key ] arrayByAddingObjectsFromArray:item[@"keys"] ?: @[]]) {
+        if (LGReadPreferenceObject(ownedKey, nil)) LGRemovePreference(ownedKey);
+    }
+    [self setContentForResetRow:row item:item];
+    if ([item[@"type"] isEqualToString:@"switch"]) {
+        [self updatePanelsControlledByEnabledKey:key enabled:[LGReadPreference(key, item[@"default"]) boolValue] animated:YES];
+    }
+    [self updateVisibleValueControlledItemsAnimated:YES];
+    if (self.isViewLoaded) [self updateApplyBarAnimated:YES];
 }
 
 - (UIView *)controlBodyForItem:(NSDictionary *)item {
-    UILabel *titleLabel = [self controlTitleLabelForItem:item];
-    if ([item[@"type"] isEqualToString:@"nav"]) {
-        return [self navControlBodyForItem:item titleLabel:titleLabel];
-    }
-    if ([item[@"type"] isEqualToString:@"menu"]) {
-        return [self menuControlBodyForItem:item titleLabel:titleLabel];
-    }
-    if ([item[@"type"] isEqualToString:@"segmented"]) {
-        return [self segmentedControlBodyForItem:item titleLabel:titleLabel];
-    }
-    if ([item[@"type"] isEqualToString:@"switch"]) {
-        return [self switchControlBodyForItem:item titleLabel:titleLabel];
-    }
-    if ([item[@"type"] isEqualToString:@"color"]) {
-        return [self colorControlBodyForItem:item titleLabel:titleLabel];
-    }
-    if ([item[@"type"] isEqualToString:@"string"]) {
-        return [self stringControlBodyForItem:item titleLabel:titleLabel];
-    }
-    if ([item[@"type"] isEqualToString:@"scale_override"]) {
-        return [self scaleOverrideControlBodyForItem:item titleLabel:titleLabel];
-    }
-    return [self sliderControlBodyForItem:item titleLabel:titleLabel];
+    if (![item[@"key"] length]) return [self preferenceControlBodyForItem:item];
+
+    LGPreferenceResetRow *row = [[LGPreferenceResetRow alloc] initWithFrame:CGRectZero];
+    __weak typeof(self) weakSelf = self;
+    row.willSwipe = ^(LGPreferenceResetRow *swiped) {
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        if (strongSelf->_swipedPreferenceRow != swiped) [strongSelf->_swipedPreferenceRow closeAnimated:YES];
+        strongSelf->_swipedPreferenceRow = swiped;
+    };
+    row.reset = ^(LGPreferenceResetRow *swiped) { [weakSelf resetPreferenceRow:swiped item:item]; };
+    [self setContentForResetRow:row item:item];
+    return row;
 }
 
 - (UIView *)groupedPanelForItems:(NSArray<NSDictionary *> *)items {
@@ -1792,115 +1009,43 @@ static void LGRestartAssistiveTouchDaemon(void) {
     }
     return LGMakeGroupedPanel(rows);
 }
-
-- (void)appendSurfaceGroupItems:(NSArray<NSDictionary *> *)items {
-    if (!items.count) return;
-    NSUInteger startIndex = 0;
-    NSDictionary *fpsItem = nil;
-    NSDictionary *enabledItem = nil;
-    NSDictionary *scaleOverrideItem = nil;
-
-    if (startIndex < items.count) {
-        NSDictionary *candidate = items[startIndex];
-        NSString *type = candidate[@"type"];
-        NSString *key = candidate[@"key"];
-        if ([type isEqualToString:@"slider"] && [key hasSuffix:@".FPS"]) {
-            fpsItem = candidate;
-            startIndex += 1;
-        }
-    }
-
-    if (startIndex < items.count) {
-        NSDictionary *candidate = items[startIndex];
-        if ([candidate[@"type"] isEqualToString:@"switch"]
-            && [candidate[@"controls_following_panel"] boolValue]) {
-            enabledItem = candidate;
-            startIndex += 1;
-        }
-    }
-
-    if (startIndex < items.count) {
-        NSDictionary *candidate = items[startIndex];
-        if ([candidate[@"type"] isEqualToString:@"scale_override"]) {
-            scaleOverrideItem = candidate;
-            startIndex += 1;
-        }
-    }
-
-    if (fpsItem) {
-        [_contentStack addArrangedSubview:[self groupedPanelForItems:@[fpsItem]]];
-    }
-
-    if (enabledItem) {
-        UIView *enabledPanel = [self groupedPanelForItems:@[enabledItem]];
-        NSString *parentKey = enabledItem[@"enabled_key"];
-        if (parentKey.length) {
-            id parentDefault = enabledItem[@"enabled_default"] ?: @YES;
-            objc_setAssociatedObject(enabledPanel, kLGControlledByEnabledKey,
-                                     @[parentKey], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            objc_setAssociatedObject(enabledPanel,
-                                     kLGControlledByEnabledDefaultsKey,
-                                     @{parentKey: parentDefault},
-                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            BOOL parentEnabled = [LGReadPreference(parentKey, parentDefault) boolValue];
-            enabledPanel.alpha = parentEnabled ? 1.0 : 0.42;
-            enabledPanel.userInteractionEnabled = parentEnabled;
-        }
-        [_contentStack addArrangedSubview:enabledPanel];
-    }
-
-    if (scaleOverrideItem) {
-        UIView *scalePanel = [self groupedPanelForItems:@[scaleOverrideItem]];
-        NSString *controllerKey = enabledItem[@"key"];
-        if (controllerKey.length) {
-            id controllerDefault = enabledItem[@"default"] ?: @YES;
-            objc_setAssociatedObject(scalePanel, kLGControlledByEnabledKey,
-                                     @[controllerKey], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            objc_setAssociatedObject(scalePanel, kLGControlledByEnabledDefaultsKey,
-                                     @{controllerKey: controllerDefault}, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            BOOL enabled = [LGReadPreference(controllerKey, controllerDefault) boolValue];
-            scalePanel.alpha = enabled ? 1.0 : 0.42;
-            scalePanel.userInteractionEnabled = enabled;
-        }
-        [_contentStack addArrangedSubview:scalePanel];
-    }
-
-    if (startIndex >= items.count) return;
-
-    NSArray<NSDictionary *> *panelItems = [items subarrayWithRange:NSMakeRange(startIndex, items.count - startIndex)];
-    UIView *panel = [self groupedPanelForItems:panelItems];
-    NSMutableArray<NSString *> *controllerKeys = [NSMutableArray array];
-    NSMutableDictionary<NSString *, id> *controllerDefaults = [NSMutableDictionary dictionary];
-    if ([enabledItem[@"key"] length]) {
-        NSString *key = enabledItem[@"key"];
-        [controllerKeys addObject:key];
-        controllerDefaults[key] = enabledItem[@"default"] ?: @YES;
-    }
-    NSString *parentKey = panelItems.firstObject[@"enabled_key"];
-    if (parentKey.length && ![controllerKeys containsObject:parentKey]) {
-        [controllerKeys addObject:parentKey];
-        controllerDefaults[parentKey] =
-            panelItems.firstObject[@"enabled_default"] ?: @YES;
-    }
+- (void)appendPanelForItems:(NSArray<NSDictionary *> *)items controllers:(NSDictionary<NSString *, id> *)controllers {
+    UIView *panel = [self groupedPanelForItems:items];
     BOOL enabled = YES;
-    for (NSString *controllerKey in controllerKeys) {
-        if (![LGReadPreference(controllerKey,
-                              controllerDefaults[controllerKey]) boolValue]) {
-            enabled = NO;
-            break;
-        }
-    }
-    if (controllerKeys.count) {
-        objc_setAssociatedObject(panel, kLGControlledByEnabledKey,
-                                 [controllerKeys copy],
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(panel, kLGControlledByEnabledDefaultsKey,
-                                 [controllerDefaults copy],
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
+    for (NSString *key in controllers) enabled = enabled && [LGReadPreference(key, controllers[key]) boolValue];
+    if (controllers.count) objc_setAssociatedObject(panel, kLGPanelControllersKey, controllers, OBJC_ASSOCIATION_COPY_NONATOMIC);
     panel.alpha = enabled ? 1.0 : 0.42;
     panel.userInteractionEnabled = enabled;
     [_contentStack addArrangedSubview:panel];
 }
-
+// fps slider, enable switch and scale get their own panels
+- (void)appendSurfaceGroupItems:(NSArray<NSDictionary *> *)items {
+    NSMutableArray<NSDictionary *> *rest = [items mutableCopy];
+    NSMutableDictionary<NSString *, id> *controllers = [NSMutableDictionary dictionary];
+    void (^addController)(NSMutableDictionary *, NSString *, id) = ^(NSMutableDictionary *into, NSString *key, id fallback) {
+        if (key.length && !into[key]) into[key] = fallback ?: @YES;
+    };
+    NSDictionary *item = rest.firstObject;
+    if ([item[@"type"] isEqualToString:@"slider"] && [item[@"key"] hasSuffix:@".FPS"]) {
+        [self appendPanelForItems:@[ item ] controllers:nil];
+        [rest removeObjectAtIndex:0];
+        item = rest.firstObject;
+    }
+    if ([item[@"type"] isEqualToString:@"switch"] && [item[@"controls_following_panel"] boolValue]) {
+        NSMutableDictionary *parent = [NSMutableDictionary dictionary];
+        addController(parent, item[@"enabled_key"], item[@"enabled_default"]);
+        [self appendPanelForItems:@[ item ] controllers:parent];
+        addController(controllers, item[@"key"], item[@"default"]);
+        [rest removeObjectAtIndex:0];
+        item = rest.firstObject;
+    }
+    if ([item[@"type"] isEqualToString:@"scale_override"]) {
+        [self appendPanelForItems:@[ item ] controllers:controllers];
+        [rest removeObjectAtIndex:0];
+        item = rest.firstObject;
+    }
+    if (!item) return;
+    addController(controllers, item[@"enabled_key"], item[@"enabled_default"]);
+    [self appendPanelForItems:rest controllers:controllers];
+}
 @end

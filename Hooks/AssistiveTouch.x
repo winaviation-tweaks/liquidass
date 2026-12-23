@@ -2,11 +2,10 @@
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
-#import "../Shared/LGLiveBackdropView.h"
-#import "../Shared/LGGlassKit.h"
-#import "../Shared/LGSharedSupport.h"
+#include <string.h>
+#import "../Shared/LGSharedUI.h"
+#import "../Shared/LGSharedDefs.h"
 
-#import "../Shared/LGFramework.h"
 
 static UIImage *CreateExposureGlowImage(CGFloat diameter) {
     NSArray *colors = @[
@@ -38,38 +37,23 @@ static UIImage *CreateExposureGlowImage(CGFloat diameter) {
         self.clipsToBounds = NO;
         self.alpha = 0.0;
 
-        CGFloat radius = frame.size.height / 2.0;
-
         self.backgroundContainer = [[UIView alloc] initWithFrame:self.bounds];
-        self.backgroundContainer.center = CGPointMake(frame.size.width / 2.0, frame.size.height / 2.0);
-        self.backgroundContainer.clipsToBounds = YES;
-        self.backgroundContainer.layer.cornerRadius = radius;
-        self.backgroundContainer.layer.cornerCurve = kCACornerCurveContinuous;
         self.backgroundContainer.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.20];
         [self addSubview:self.backgroundContainer];
-
-        self.blurView = [[LGBlurView alloc] initWithFrame:self.backgroundContainer.bounds blurRadius:1.0];
+        CGRect bounds = self.backgroundContainer.bounds;
+        self.blurView = [[LGBlurView alloc] initWithFrame:bounds blurRadius:1.0];
         self.blurView.followsSurfaceLiquidity = YES;
         self.blurView.qualityScale = 0.75;
-        self.blurView.clipsToBounds = YES;
-        self.blurView.layer.cornerRadius = radius;
-        self.blurView.layer.cornerCurve = kCACornerCurveContinuous;
-        [self.backgroundContainer addSubview:self.blurView];
-
-        self.lgView = [[LGLiveBackdropView alloc] initWithFrame:self.backgroundContainer.bounds
-                                                     groupName:nil
-                                                    filterType:@"dylv.liquidglass.assistivetouch"];
-        self.lgView.clipsToBounds = YES;
-        self.lgView.layer.cornerRadius = radius;
-        self.lgView.layer.cornerCurve = kCACornerCurveContinuous;
-        [self.backgroundContainer addSubview:self.lgView];
-
-        self.darkTintView = [[UIView alloc] initWithFrame:self.backgroundContainer.bounds];
+        self.lgView = [[LGLiveBackdropView alloc] initWithFrame:bounds groupName:nil
+                                                     filterType:@"dylv.liquidglass.assistivetouch"];
+        self.darkTintView = [[UIView alloc] initWithFrame:bounds];
         self.darkTintView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.35];
-        self.darkTintView.clipsToBounds = YES;
-        self.darkTintView.layer.cornerRadius = radius;
-        self.darkTintView.layer.cornerCurve = kCACornerCurveContinuous;
-        [self.backgroundContainer addSubview:self.darkTintView];
+        for (UIView *view in @[self.backgroundContainer, self.blurView, self.lgView, self.darkTintView]) {
+            view.clipsToBounds = YES;
+            view.layer.cornerRadius = frame.size.height / 2.0;
+            view.layer.cornerCurve = kCACornerCurveContinuous;
+            if (view != self.backgroundContainer) [self.backgroundContainer addSubview:view];
+        }
 
         CGFloat glowSize = frame.size.width * 1.55;
         self.exposureGlowView = [[UIImageView alloc] initWithImage:CreateExposureGlowImage(glowSize)];
@@ -105,15 +89,10 @@ static UIImage *CreateExposureGlowImage(CGFloat diameter) {
     self.backgroundContainer.center = center;
     self.backgroundContainer.layer.cornerRadius = newRadius;
 
-    self.blurView.frame = newBounds;
-    self.blurView.layer.cornerRadius = newRadius;
-
-    self.lgView.frame = newBounds;
-    self.lgView.layer.cornerRadius = newRadius;
-
-    self.darkTintView.frame = newBounds;
-    self.darkTintView.layer.cornerRadius = newRadius;
-
+    for (UIView *view in @[self.blurView, self.lgView, self.darkTintView]) {
+        view.frame = newBounds;
+        view.layer.cornerRadius = newRadius;
+    }
     self.exposureGlowView.center = CGPointMake(newW / 2.0, newH / 2.0);
 }
 
@@ -162,33 +141,31 @@ static UIImage *CreateRadialGlowImage(CGFloat diameter) {
 
 - (void)updateLayoutWithBounds:(CGRect)bounds {
     self.frame = bounds;
-    self.layer.cornerRadius = 28.0;
-    self.layer.cornerCurve = kCACornerCurveContinuous;
+}
+
+- (void)fadeGlowTo:(CGFloat)alpha duration:(NSTimeInterval)duration {
+    [UIView animateWithDuration:duration delay:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut animations:^{
+        self.glowImageView.alpha = alpha;
+    } completion:nil];
 }
 
 - (void)handleTouchDownAtPoint:(CGPoint)pt {
     self.isTrackingTouch = YES;
     self.glowImageView.center = pt;
-    [UIView animateWithDuration:0.12 delay:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut animations:^{
-        self.glowImageView.alpha = 0.55;
-    } completion:nil];
+    [self fadeGlowTo:0.55 duration:0.12];
 }
 
 - (void)handleTouchMovedToPoint:(CGPoint)pt {
     self.glowImageView.center = pt;
     if (!self.isTrackingTouch || self.glowImageView.alpha < 0.50) {
         self.isTrackingTouch = YES;
-        [UIView animateWithDuration:0.10 delay:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut animations:^{
-            self.glowImageView.alpha = 0.55;
-        } completion:nil];
+        [self fadeGlowTo:0.55 duration:0.10];
     }
 }
 
 - (void)handleTouchEnded {
     self.isTrackingTouch = NO;
-    [UIView animateWithDuration:0.65 delay:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut animations:^{
-        self.glowImageView.alpha = 0.0;
-    } completion:nil];
+    [self fadeGlowTo:0.0 duration:0.65];
 }
 
 - (void)resetGlowImmediately {
@@ -249,6 +226,84 @@ static const void *kAssIsHeldKey = &kAssIsHeldKey;
 static const void *kAssStartPointKey = &kAssStartPointKey;
 static __weak HNDRocker *sCurrentActiveRocker = nil;
 
+static id ASSIvarOrSubview(UIView *view, const char *name, Class fallback) {
+    Ivar ivar = class_getInstanceVariable(view.class, name);
+    if (ivar) return object_getIvar(view, ivar);
+    for (UIView *subview in view.subviews)
+        if ([subview isKindOfClass:fallback]) return subview;
+    return nil;
+}
+
+static BOOL ASSIsHeld(HNDRocker *rocker) {
+    return [objc_getAssociatedObject(rocker, kAssIsHeldKey) boolValue];
+}
+
+static void ASSSetHeld(HNDRocker *rocker, BOOL held) {
+    objc_setAssociatedObject(rocker, kAssIsHeldKey, @(held), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static CGPoint ASSCenter(UIView *view) {
+    return CGPointMake(view.bounds.size.width / 2.0, view.bounds.size.height / 2.0);
+}
+
+static CGPoint ASSMenuPoint(HNDRocker *rocker, CGPoint point) {
+    UIVisualEffectView *backdrop = [rocker ass_backdropView];
+    return backdrop ? [rocker convertPoint:point toView:backdrop.contentView] : point;
+}
+
+static ASSMenuInnerGlowView *ASSLayoutMenuGlow(HNDRocker *rocker, UIVisualEffectView *backdrop) {
+    if (!backdrop) return nil;
+    ASSMenuInnerGlowView *glow = [rocker ass_menuGlowView];
+    if (!glow) {
+        glow = [[ASSMenuInnerGlowView alloc] initWithFrame:backdrop.bounds];
+        objc_setAssociatedObject(rocker, kAssMenuGlowViewKey, glow, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [backdrop.contentView insertSubview:glow atIndex:0];
+    }
+    [glow updateLayoutWithBounds:backdrop.bounds];
+    return glow;
+}
+
+static void ASSSyncShape(HNDRocker *rocker) {
+    [[rocker ass_glassView] updateShapeForBounds:rocker.bounds];
+    LGVibranceView *vibe = [rocker ass_vibranceView];
+    [vibe updateShapeForBounds:rocker.bounds];
+    if (vibe) [rocker bringSubviewToFront:vibe];
+    [rocker ass_enforceCircularShape];
+}
+
+static void ASSFadeIdleEffects(HNDRocker *rocker) {
+    if (!ASSIsHeld(rocker)) {
+        [rocker ass_glassView].alpha = 0.0;
+        [rocker ass_vibranceView].alpha = 0.0;
+    }
+    [rocker ass_enforceCircularShape];
+}
+
+static void ASSHideEffects(HNDRocker *rocker) {
+    ASSHeldGlassView *glass = [rocker ass_glassView];
+    glass.exposureGlowView.alpha = 0.0;
+    for (int i = 0; i < 2; i++) {
+        UIView *view = i ? [rocker ass_vibranceView] : glass;
+        [view.layer removeAllAnimations];
+        view.alpha = 0.0;
+        view.hidden = YES;
+    }
+}
+
+static void ASSResetForeground(UIImageView *foreground) {
+    foreground.transform = CGAffineTransformIdentity;
+    foreground.layer.shadowOpacity = 0.0;
+    foreground.layer.filters = nil;
+}
+
+static void ASSCloseMenu(HNDRocker *rocker) {
+    [rocker ass_triggerMotionBlurForDuration:0.18 peakRadius:3.6];
+    [[rocker ass_menuGlowView] resetGlowImmediately];
+    UIVisualEffectView *backdrop = [rocker ass_backdropView];
+    [backdrop.layer removeAllAnimations];
+    backdrop.transform = CGAffineTransformIdentity;
+}
+
 %hook HNDRocker
 
 - (BOOL)_usesCircularNubbit {
@@ -258,37 +313,16 @@ static __weak HNDRocker *sCurrentActiveRocker = nil;
 %new
 - (void)ass_playMenuBounceAnimation {
     if (![self isFullMenuVisible]) return;
-    CALayer *targetLayer = self.layer;
-    if (!targetLayer) return;
-
-    if ([targetLayer animationForKey:@"ass_menuBounce"]) {
-        return;
-    }
+    if ([self.layer animationForKey:@"ass_menuBounce"]) return;
 
     CAKeyframeAnimation *anim = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale"];
+    CAMediaTimingFunction *easeInOut = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
     anim.duration = 0.62;
-    anim.values = @[
-        @(1.0),
-        @(1.036),
-        @(0.990),
-        @(1.004),
-        @(1.0)
-    ];
-    anim.keyTimes = @[
-        @(0.0),
-        @(0.30),
-        @(0.62),
-        @(0.82),
-        @(1.0)
-    ];
-    anim.timingFunctions = @[
-        [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut],
-        [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut],
-        [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut],
-        [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut]
-    ];
-    anim.removedOnCompletion = YES;
-    [targetLayer addAnimation:anim forKey:@"ass_menuBounce"];
+    anim.values = @[@1.0, @1.036, @0.990, @1.004, @1.0];
+    anim.keyTimes = @[@0.0, @0.30, @0.62, @0.82, @1.0];
+    anim.timingFunctions = @[[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut],
+                             easeInOut, easeInOut, easeInOut];
+    [self.layer addAnimation:anim forKey:@"ass_menuBounce"];
 }
 
 %new
@@ -297,105 +331,41 @@ static __weak HNDRocker *sCurrentActiveRocker = nil;
     if (!filterCls) return;
 
     CALayer *layer = self.layer;
-    if (!layer) return;
-
-    NSMutableArray *filters = [layer.filters mutableCopy] ?: [NSMutableArray array];
-    id blurFilter = nil;
-    for (id f in filters) {
-        NSString *name = nil;
-        if ([f respondsToSelector:@selector(name)]) {
-            name = ((NSString *(*)(id, SEL))objc_msgSend)(f, @selector(name));
-        }
-        if ([name isEqualToString:@"ass_motionBlur"]) {
-            blurFilter = f;
-            break;
-        }
-    }
-
-    if (!blurFilter) {
-        blurFilter = ((id (*)(Class, SEL, NSString *))objc_msgSend)(
+    NSArray *filters = layer.filters ?: @[];
+    BOOL installed = NO;
+    for (id filter in filters)
+        if ([filter respondsToSelector:@selector(name)] &&
+            [((NSString *(*)(id, SEL))objc_msgSend)(filter, @selector(name)) isEqualToString:@"ass_motionBlur"]) installed = YES;
+    if (!installed) {
+        id blurFilter = ((id (*)(Class, SEL, NSString *))objc_msgSend)(
             filterCls, NSSelectorFromString(@"filterWithType:"), @"gaussianBlur");
-        if (blurFilter) {
-            @try {
-                [blurFilter setValue:@"ass_motionBlur" forKey:@"name"];
-                [blurFilter setValue:@(0.0) forKey:@"inputRadius"];
-            } @catch (...) {}
-            [filters addObject:blurFilter];
-            layer.filters = filters;
-        }
+        if (!blurFilter) return;
+        @try {
+            [blurFilter setValue:@"ass_motionBlur" forKey:@"name"];
+            [blurFilter setValue:@(0.0) forKey:@"inputRadius"];
+        } @catch (...) {}
+        layer.filters = [filters arrayByAddingObject:blurFilter];
     }
 
-    if (blurFilter) {
-        [layer removeAnimationForKey:@"ass_motionBlurAnim"];
-
-        CAKeyframeAnimation *anim = [CAKeyframeAnimation animationWithKeyPath:@"filters.ass_motionBlur.inputRadius"];
-        anim.duration = duration;
-        anim.values = @[
-            @(0.0),
-            @(peak),
-            @(peak * 0.35),
-            @(0.0)
-        ];
-        anim.keyTimes = @[
-            @(0.0),
-            @(0.25),
-            @(0.60),
-            @(1.0)
-        ];
-        anim.timingFunctions = @[
-            [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseIn],
-            [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut],
-            [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut]
-        ];
-        anim.removedOnCompletion = YES;
-        [layer addAnimation:anim forKey:@"ass_motionBlurAnim"];
-    }
+    [layer removeAnimationForKey:@"ass_motionBlurAnim"];
+    CAKeyframeAnimation *anim = [CAKeyframeAnimation animationWithKeyPath:@"filters.ass_motionBlur.inputRadius"];
+    CAMediaTimingFunction *easeOut = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+    anim.duration = duration;
+    anim.values = @[@0.0, @(peak), @(peak * 0.35), @0.0];
+    anim.keyTimes = @[@0.0, @0.25, @0.60, @1.0];
+    anim.timingFunctions = @[[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseIn], easeOut, easeOut];
+    [layer addAnimation:anim forKey:@"ass_motionBlurAnim"];
 }
 
-- (void)_loadInitialMenuItems {
-    %orig;
-    [self ass_playMenuBounceAnimation];
-}
-
-- (void)_loadMoreMenuItems {
-    %orig;
-    [self ass_playMenuBounceAnimation];
-}
-
-- (void)_loadGesturesMenuItems {
-    %orig;
-    [self ass_playMenuBounceAnimation];
-}
-
-- (void)_loadRotateMenuItems {
-    %orig;
-    [self ass_playMenuBounceAnimation];
-}
-
-- (void)_loadScrollMenuItems {
-    %orig;
-    [self ass_playMenuBounceAnimation];
-}
-
-- (void)_loadHardwareMenuItems {
-    %orig;
-    [self ass_playMenuBounceAnimation];
-}
-
-- (void)_loadFavoritesMenuItems {
-    %orig;
-    [self ass_playMenuBounceAnimation];
-}
-
-- (void)_loadDwellMenuItems {
-    %orig;
-    [self ass_playMenuBounceAnimation];
-}
-
-- (void)_loadSecureIntentMenuItems {
-    %orig;
-    [self ass_playMenuBounceAnimation];
-}
+- (void)_loadInitialMenuItems { %orig; [self ass_playMenuBounceAnimation]; }
+- (void)_loadMoreMenuItems { %orig; [self ass_playMenuBounceAnimation]; }
+- (void)_loadGesturesMenuItems { %orig; [self ass_playMenuBounceAnimation]; }
+- (void)_loadRotateMenuItems { %orig; [self ass_playMenuBounceAnimation]; }
+- (void)_loadScrollMenuItems { %orig; [self ass_playMenuBounceAnimation]; }
+- (void)_loadHardwareMenuItems { %orig; [self ass_playMenuBounceAnimation]; }
+- (void)_loadFavoritesMenuItems { %orig; [self ass_playMenuBounceAnimation]; }
+- (void)_loadDwellMenuItems { %orig; [self ass_playMenuBounceAnimation]; }
+- (void)_loadSecureIntentMenuItems { %orig; [self ass_playMenuBounceAnimation]; }
 
 - (void)performPress:(int)button type:(int)type source:(int)source {
     %orig(button, type, source);
@@ -406,161 +376,68 @@ static __weak HNDRocker *sCurrentActiveRocker = nil;
     sTransitionSpeedMultiplier = visible ? 2.0f : 1.25f;
     %orig(visible, point);
     sTransitionSpeedMultiplier = 1.0f;
-    if (visible) {
-        [self ass_triggerMotionBlurForDuration:0.15 peakRadius:4.5];
-    } else {
-        [self ass_triggerMotionBlurForDuration:0.18 peakRadius:3.6];
-        [[self ass_menuGlowView] resetGlowImmediately];
-        UIVisualEffectView *backdrop = [self ass_backdropView];
-        if (backdrop) {
-            [backdrop.layer removeAllAnimations];
-            backdrop.transform = CGAffineTransformIdentity;
-        }
-    }
+    if (visible) [self ass_triggerMotionBlurForDuration:0.15 peakRadius:4.5];
+    else ASSCloseMenu(self);
 }
 
 - (void)_menuExited {
     sTransitionSpeedMultiplier = 1.25f;
-    [self ass_triggerMotionBlurForDuration:0.18 peakRadius:3.6];
-    [[self ass_menuGlowView] resetGlowImmediately];
-    UIVisualEffectView *backdrop = [self ass_backdropView];
-    if (backdrop) {
-        [backdrop.layer removeAllAnimations];
-        backdrop.transform = CGAffineTransformIdentity;
-    }
+    ASSCloseMenu(self);
     %orig;
     sTransitionSpeedMultiplier = 1.0f;
 }
 
 - (void)didMoveToWindow {
     %orig;
-    if (self.window) {
-        sCurrentActiveRocker = self;
-
-        ASSHeldGlassView *glass = [self ass_glassView];
-        if (!glass) {
-            glass = [[ASSHeldGlassView alloc] initWithFrame:self.bounds];
-            objc_setAssociatedObject(self, kAssGlassViewKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            [self insertSubview:glass atIndex:1];
-        }
-        [glass updateShapeForBounds:self.bounds];
-        glass.alpha = 0.0;
-        glass.hidden = YES;
-
-        LGVibranceView *vibe = [self ass_vibranceView];
-        if (!vibe) {
-            vibe = [[LGVibranceView alloc] initWithFrame:self.bounds saturation:5.00 contrast:1.22];
-            objc_setAssociatedObject(self, kAssVibranceViewKey, vibe, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            [self addSubview:vibe];
-        }
-        [vibe updateShapeForBounds:self.bounds];
-        [self bringSubviewToFront:vibe];
-        vibe.alpha = 0.0;
-        vibe.hidden = YES;
-
-        [self ass_enforceCircularShape];
+    if (!self.window) return;
+    sCurrentActiveRocker = self;
+    ASSHeldGlassView *glass = [self ass_glassView];
+    if (!glass) {
+        glass = [[ASSHeldGlassView alloc] initWithFrame:self.bounds];
+        objc_setAssociatedObject(self, kAssGlassViewKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [self insertSubview:glass atIndex:1];
     }
+    LGVibranceView *vibe = [self ass_vibranceView];
+    if (!vibe) {
+        vibe = [[LGVibranceView alloc] initWithFrame:self.bounds saturation:5.00 contrast:1.22];
+        objc_setAssociatedObject(self, kAssVibranceViewKey, vibe, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [self addSubview:vibe];
+    }
+    ASSSyncShape(self);
+    glass.alpha = vibe.alpha = 0.0;
+    glass.hidden = vibe.hidden = YES;
 }
 
 - (void)layoutSubviews {
     %orig;
-    if ([self isFullMenuVisible]) {
-        UIVisualEffectView *backdrop = [self ass_backdropView];
-        if (backdrop) {
-            ASSMenuInnerGlowView *menuGlow = [self ass_menuGlowView];
-            if (!menuGlow) {
-                menuGlow = [[ASSMenuInnerGlowView alloc] initWithFrame:backdrop.bounds];
-                objc_setAssociatedObject(self, kAssMenuGlowViewKey, menuGlow, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                [backdrop.contentView insertSubview:menuGlow atIndex:0];
-            }
-            [menuGlow updateLayoutWithBounds:backdrop.bounds];
-        }
-    } else {
-        [self ass_enforceCircularShape];
-    }
+    BOOL menuVisible = [self isFullMenuVisible];
+    if (menuVisible) ASSLayoutMenuGlow(self, [self ass_backdropView]);
+    else [self ass_enforceCircularShape];
     LGVibranceView *vibe = [self ass_vibranceView];
-    if (vibe) {
-        if (![self isFullMenuVisible] && ![objc_getAssociatedObject(self, kAssIsHeldKey) boolValue]) {
-            [vibe updateShapeForBounds:self.bounds];
-            vibe.alpha = 0.0;
-            vibe.hidden = YES;
-        }
-        [self bringSubviewToFront:vibe];
-    }
-}
-
-- (void)setFrame:(CGRect)frame {
-    %orig(frame);
-    ASSHeldGlassView *glass = [self ass_glassView];
-    if (glass) {
-        [glass updateShapeForBounds:self.bounds];
-    }
-    LGVibranceView *vibe = [self ass_vibranceView];
-    if (vibe) {
+    if (!vibe) return;
+    if (!menuVisible && !ASSIsHeld(self)) {
         [vibe updateShapeForBounds:self.bounds];
-        [self bringSubviewToFront:vibe];
+        vibe.alpha = 0.0;
+        vibe.hidden = YES;
     }
-    [self ass_enforceCircularShape];
+    [self bringSubviewToFront:vibe];
 }
 
-- (void)setBounds:(CGRect)bounds {
-    %orig(bounds);
-    ASSHeldGlassView *glass = [self ass_glassView];
-    if (glass) {
-        [glass updateShapeForBounds:self.bounds];
-    }
-    LGVibranceView *vibe = [self ass_vibranceView];
-    if (vibe) {
-        [vibe updateShapeForBounds:self.bounds];
-        [self bringSubviewToFront:vibe];
-    }
-    [self ass_enforceCircularShape];
-}
-
-- (void)fadeNubbit {
-    %orig;
-    NSNumber *held = objc_getAssociatedObject(self, kAssIsHeldKey);
-    if (![held boolValue]) {
-        ASSHeldGlassView *glass = [self ass_glassView];
-        if (glass) glass.alpha = 0.0;
-        LGVibranceView *vibe = [self ass_vibranceView];
-        if (vibe) vibe.alpha = 0.0;
-    }
-    [self ass_enforceCircularShape];
-}
-
-- (void)_updateNubbitFadedProperties {
-    %orig;
-    NSNumber *held = objc_getAssociatedObject(self, kAssIsHeldKey);
-    if (![held boolValue]) {
-        ASSHeldGlassView *glass = [self ass_glassView];
-        if (glass) glass.alpha = 0.0;
-        LGVibranceView *vibe = [self ass_vibranceView];
-        if (vibe) vibe.alpha = 0.0;
-    }
-    [self ass_enforceCircularShape];
-}
+- (void)setFrame:(CGRect)frame { %orig(frame); ASSSyncShape(self); }
+- (void)setBounds:(CGRect)bounds { %orig(bounds); ASSSyncShape(self); }
+- (void)fadeNubbit { %orig; ASSFadeIdleEffects(self); }
+- (void)_updateNubbitFadedProperties { %orig; ASSFadeIdleEffects(self); }
 
 - (void)handleRealDownEvent:(CGPoint)point {
     %orig(point);
-    if ([self isFullMenuVisible]) {
-        UIVisualEffectView *backdrop = [self ass_backdropView];
-        CGPoint localPt = backdrop ? [self convertPoint:point toView:backdrop.contentView] : point;
-        [[self ass_menuGlowView] handleTouchDownAtPoint:localPt];
-    } else {
-        [self ass_handleTouchDownAtPoint:point];
-    }
+    if ([self isFullMenuVisible]) [[self ass_menuGlowView] handleTouchDownAtPoint:ASSMenuPoint(self, point)];
+    else [self ass_handleTouchDownAtPoint:point];
 }
 
 - (void)handleRealMoveEvent:(CGPoint)point maxOrb:(double)maxOrb currentForce:(double)currentForce {
     %orig(point, maxOrb, currentForce);
-    if ([self isFullMenuVisible]) {
-        UIVisualEffectView *backdrop = [self ass_backdropView];
-        CGPoint localPt = backdrop ? [self convertPoint:point toView:backdrop.contentView] : point;
-        [[self ass_menuGlowView] handleTouchMovedToPoint:localPt];
-    } else {
-        [self ass_handleTouchMovedToPoint:point];
-    }
+    if ([self isFullMenuVisible]) [[self ass_menuGlowView] handleTouchMovedToPoint:ASSMenuPoint(self, point)];
+    else [self ass_handleTouchMovedToPoint:point];
 }
 
 - (void)handleRealUpEvent:(CGPoint)point maxOrb:(double)maxOrb {
@@ -575,103 +452,49 @@ static __weak HNDRocker *sCurrentActiveRocker = nil;
 
 - (void)_updateSelectedButtonWithPoint:(CGPoint)point {
     %orig(point);
-    if ([self isFullMenuVisible]) {
-        UIVisualEffectView *backdrop = [self ass_backdropView];
-        CGPoint localPt = backdrop ? [self convertPoint:point toView:backdrop.contentView] : point;
-        [[self ass_menuGlowView] handleTouchMovedToPoint:localPt];
-    }
+    if ([self isFullMenuVisible]) [[self ass_menuGlowView] handleTouchMovedToPoint:ASSMenuPoint(self, point)];
 }
 
 - (void)showNubbitPressedState:(BOOL)pressed {
     %orig(pressed);
-    if (![self isFullMenuVisible]) {
-        if (pressed) {
-            [self ass_handleTouchDownAtPoint:CGPointMake(self.bounds.size.width / 2.0, self.bounds.size.height / 2.0)];
-        } else {
-            [self ass_handleTouchEnded];
-        }
-    }
+    if ([self isFullMenuVisible]) return;
+    if (pressed) [self ass_handleTouchDownAtPoint:ASSCenter(self)];
+    else [self ass_handleTouchEnded];
 }
 
 - (void)transitionNubbitToMenu:(CGPoint)point concurrentAnimation:(id)block1 animationCompleted:(id)block2 {
     sTransitionSpeedMultiplier = 2.0f;
-    objc_setAssociatedObject(self, kAssIsHeldKey, @(NO), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-
-    ASSHeldGlassView *glass = [self ass_glassView];
-    if (glass) {
-        [glass.layer removeAllAnimations];
-        glass.alpha = 0.0;
-        glass.hidden = YES;
-        glass.exposureGlowView.alpha = 0.0;
-    }
-
-    LGVibranceView *vibe = [self ass_vibranceView];
-    if (vibe) {
-        [vibe.layer removeAllAnimations];
-        vibe.alpha = 0.0;
-        vibe.hidden = YES;
-    }
-
+    ASSSetHeld(self, NO);
+    ASSHideEffects(self);
     %orig(point, block1, block2);
     sTransitionSpeedMultiplier = 1.0f;
     [self ass_triggerMotionBlurForDuration:0.15 peakRadius:4.5];
 
     UIVisualEffectView *backdrop = [self ass_backdropView];
-    if (backdrop) {
-        backdrop.alpha = 1.0;
-        backdrop.layer.cornerRadius = 28.0;
-        backdrop.layer.cornerCurve = kCACornerCurveContinuous;
-        backdrop.layer.masksToBounds = YES;
-
-        ASSMenuInnerGlowView *menuGlow = [self ass_menuGlowView];
-        if (!menuGlow) {
-            menuGlow = [[ASSMenuInnerGlowView alloc] initWithFrame:backdrop.bounds];
-            objc_setAssociatedObject(self, kAssMenuGlowViewKey, menuGlow, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            [backdrop.contentView insertSubview:menuGlow atIndex:0];
-        }
-        [menuGlow resetGlowImmediately];
-        [menuGlow updateLayoutWithBounds:backdrop.bounds];
-    }
+    backdrop.alpha = 1.0;
+    backdrop.layer.cornerRadius = 28.0;
+    backdrop.layer.cornerCurve = kCACornerCurveContinuous;
+    backdrop.layer.masksToBounds = YES;
+    [ASSLayoutMenuGlow(self, backdrop) resetGlowImmediately];
 }
 
 - (void)transitionMenuToNubbit:(CGPoint)point changeAlpha:(BOOL)changeAlpha animate:(BOOL)animate {
     sTransitionSpeedMultiplier = 1.25f;
-    objc_setAssociatedObject(self, kAssIsHeldKey, @(NO), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    ASSSetHeld(self, NO);
     [self ass_triggerMotionBlurForDuration:0.18 peakRadius:3.6];
     [[self ass_menuGlowView] resetGlowImmediately];
-
-    ASSHeldGlassView *glass = [self ass_glassView];
-    if (glass) {
-        [glass.layer removeAllAnimations];
-        glass.alpha = 0.0;
-        glass.hidden = YES;
-        glass.exposureGlowView.alpha = 0.0;
-    }
-
-    LGVibranceView *vibe = [self ass_vibranceView];
-    if (vibe) {
-        [vibe.layer removeAllAnimations];
-        vibe.alpha = 0.0;
-        vibe.hidden = YES;
-    }
-
+    ASSHideEffects(self);
     UIImageView *fg = [self ass_nubbitForeground];
-    if (fg) {
-        [fg.layer removeAllAnimations];
-        fg.transform = CGAffineTransformIdentity;
-        fg.layer.shadowOpacity = 0.0;
-        fg.layer.filters = nil;
-    }
+    [fg.layer removeAllAnimations];
+    ASSResetForeground(fg);
+    LGVibranceView *vibe = [self ass_vibranceView];
 
     %orig(point, changeAlpha, animate);
     sTransitionSpeedMultiplier = 1.0f;
 
-    if (vibe) {
-        [vibe updateShapeForBounds:self.bounds];
-        vibe.alpha = 0.0;
-        vibe.hidden = YES;
-    }
-
+    [vibe updateShapeForBounds:self.bounds];
+    vibe.alpha = 0.0;
+    vibe.hidden = YES;
     [self ass_enforceCircularShape];
 }
 
@@ -679,15 +502,10 @@ static __weak HNDRocker *sCurrentActiveRocker = nil;
 - (void)ass_enforceCircularShape {
     if ([self isFullMenuVisible]) return;
 
-    CGFloat radius = self.bounds.size.height / 2.0;
-
     UIVisualEffectView *backdrop = [self ass_backdropView];
-    if (backdrop) {
-        backdrop.layer.cornerRadius = radius;
-        backdrop.layer.cornerCurve = kCACornerCurveContinuous;
-        backdrop.layer.masksToBounds = YES;
-        backdrop.clipsToBounds = YES;
-    }
+    backdrop.layer.cornerRadius = self.bounds.size.height / 2.0;
+    backdrop.layer.cornerCurve = kCACornerCurveContinuous;
+    backdrop.clipsToBounds = YES;
 }
 
 %new
@@ -707,33 +525,19 @@ static __weak HNDRocker *sCurrentActiveRocker = nil;
 
 %new
 - (UIImageView *)ass_nubbitForeground {
-    Ivar iv = class_getInstanceVariable([self class], "_nubbitForeground");
-    if (iv) {
-        return object_getIvar(self, iv);
-    }
-    for (UIView *sub in self.subviews) {
-        if ([sub isKindOfClass:[UIImageView class]]) return (UIImageView *)sub;
-    }
-    return nil;
+    return ASSIvarOrSubview(self, "_nubbitForeground", UIImageView.class);
 }
 
 %new
 - (UIVisualEffectView *)ass_backdropView {
-    Ivar iv = class_getInstanceVariable([self class], "_backdropView");
-    if (iv) {
-        return object_getIvar(self, iv);
-    }
-    for (UIView *sub in self.subviews) {
-        if ([sub isKindOfClass:[UIVisualEffectView class]]) return (UIVisualEffectView *)sub;
-    }
-    return nil;
+    return ASSIvarOrSubview(self, "_backdropView", UIVisualEffectView.class);
 }
 
 %new
 - (void)ass_handleTouchDownAtPoint:(CGPoint)pt {
     if ([self isFullMenuVisible]) return;
 
-    objc_setAssociatedObject(self, kAssIsHeldKey, @(YES), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    ASSSetHeld(self, YES);
     objc_setAssociatedObject(self, kAssStartPointKey, [NSValue valueWithCGPoint:pt], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     ASSHeldGlassView *glass = [self ass_glassView];
@@ -741,67 +545,44 @@ static __weak HNDRocker *sCurrentActiveRocker = nil;
     UIImageView *fg = [self ass_nubbitForeground];
     UIVisualEffectView *backdrop = [self ass_backdropView];
 
-    if (glass) {
-        [glass.lgView applyFilters];
-        [glass.lgView lgInvalidateFilterContents];
-    }
-    if (vibe) {
-        [self bringSubviewToFront:vibe];
-        [vibe applyFilters];
-    }
+    [glass.lgView applyFilters];
+    [glass.lgView lgInvalidateFilterContents];
+    if (vibe) [self bringSubviewToFront:vibe];
+    [vibe applyFilters];
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    glass.hidden = NO;
-    glass.alpha = 1.0;
-    glass.layer.opacity = 1.0;
-
-    if (vibe) {
-        vibe.hidden = NO;
-        vibe.alpha = 1.0;
-        vibe.layer.opacity = 1.0;
-    }
+    glass.hidden = vibe.hidden = NO;
+    glass.alpha = vibe.alpha = 1.0;
     [CATransaction commit];
 
     [UIView animateWithDuration:0.42 delay:0 usingSpringWithDamping:0.76 initialSpringVelocity:0.1 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
         [glass updateShapeWithScale:1.35 stretchX:1.0 stretchY:1.0 shiftX:0 shiftY:0];
         [vibe updateShapeWithScale:1.35 stretchX:1.0 stretchY:1.0 shiftX:0 shiftY:0];
-        glass.hidden = NO;
-        glass.alpha = 1.0;
-        if (vibe) {
-            vibe.hidden = NO;
-            vibe.alpha = 1.0;
-        }
+        glass.hidden = vibe.hidden = NO;
+        glass.alpha = vibe.alpha = 1.0;
         glass.exposureGlowView.alpha = 0.55;
 
-        if (fg) {
-            fg.alpha = 1.0;
-            fg.transform = CGAffineTransformMakeScale(1.35, 1.35);
-            fg.layer.shadowColor = [UIColor whiteColor].CGColor;
-            fg.layer.shadowRadius = 10.0;
-            fg.layer.shadowOpacity = 1.0;
-            fg.layer.shadowOffset = CGSizeZero;
-
-            Class filterCls = NSClassFromString(@"CAFilter");
-            if (filterCls) {
-                id fgBright = ((id (*)(Class, SEL, NSString *))objc_msgSend)(
-                    filterCls, NSSelectorFromString(@"filterWithType:"), @"colorBrightness");
-                if (fgBright) {
-                    @try { [fgBright setValue:@(0.48) forKey:@"inputAmount"]; } @catch (...) {}
-                    fg.layer.filters = @[fgBright];
-                }
-            }
+        fg.alpha = 1.0;
+        fg.transform = CGAffineTransformMakeScale(1.35, 1.35);
+        fg.layer.shadowColor = UIColor.whiteColor.CGColor;
+        fg.layer.shadowRadius = 10.0;
+        fg.layer.shadowOpacity = 1.0;
+        fg.layer.shadowOffset = CGSizeZero;
+        Class filterCls = NSClassFromString(@"CAFilter");
+        id fgBright = filterCls ? ((id (*)(Class, SEL, NSString *))objc_msgSend)(
+            filterCls, NSSelectorFromString(@"filterWithType:"), @"colorBrightness") : nil;
+        if (fgBright) {
+            @try { [fgBright setValue:@(0.48) forKey:@"inputAmount"]; } @catch (...) {}
+            fg.layer.filters = @[fgBright];
         }
-        if (backdrop) {
-            backdrop.alpha = 0.0;
-        }
+        backdrop.alpha = 0.0;
     } completion:nil];
 }
 
 %new
 - (void)ass_handleTouchMovedToPoint:(CGPoint)pt {
-    NSNumber *heldNum = objc_getAssociatedObject(self, kAssIsHeldKey);
-    if (![heldNum boolValue] || [self isFullMenuVisible]) return;
+    if (!ASSIsHeld(self) || [self isFullMenuVisible]) return;
 
     NSValue *startVal = objc_getAssociatedObject(self, kAssStartPointKey);
     CGPoint startPt = startVal ? [startVal CGPointValue] : pt;
@@ -829,26 +610,15 @@ static __weak HNDRocker *sCurrentActiveRocker = nil;
         shiftY = effectY * 0.45;
     }
 
-    ASSHeldGlassView *glass = [self ass_glassView];
-    LGVibranceView *vibe = [self ass_vibranceView];
-    UIImageView *fg = [self ass_nubbitForeground];
-
-    [glass updateShapeWithScale:1.35 stretchX:stretchX stretchY:stretchY shiftX:shiftX shiftY:shiftY];
-    if (vibe) {
-        [vibe updateShapeWithScale:1.35 stretchX:stretchX stretchY:stretchY shiftX:shiftX shiftY:shiftY];
-    }
-
-    if (fg) {
-        fg.transform = CGAffineTransformConcat(CGAffineTransformMakeScale(1.35 * stretchX, 1.35 * stretchY), CGAffineTransformMakeTranslation(shiftX, shiftY));
-    }
+    [[self ass_glassView] updateShapeWithScale:1.35 stretchX:stretchX stretchY:stretchY shiftX:shiftX shiftY:shiftY];
+    [[self ass_vibranceView] updateShapeWithScale:1.35 stretchX:stretchX stretchY:stretchY shiftX:shiftX shiftY:shiftY];
+    [self ass_nubbitForeground].transform = CGAffineTransformConcat(CGAffineTransformMakeScale(1.35 * stretchX, 1.35 * stretchY), CGAffineTransformMakeTranslation(shiftX, shiftY));
 }
 
 %new
 - (void)ass_handleTouchEnded {
-    NSNumber *heldNum = objc_getAssociatedObject(self, kAssIsHeldKey);
-    if (![heldNum boolValue]) return;
-
-    objc_setAssociatedObject(self, kAssIsHeldKey, @(NO), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!ASSIsHeld(self)) return;
+    ASSSetHeld(self, NO);
 
     ASSHeldGlassView *glass = [self ass_glassView];
     LGVibranceView *vibe = [self ass_vibranceView];
@@ -857,28 +627,16 @@ static __weak HNDRocker *sCurrentActiveRocker = nil;
 
     [UIView animateWithDuration:0.65 delay:0 usingSpringWithDamping:0.78 initialSpringVelocity:0.1 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
         [glass updateShapeWithScale:1.0 stretchX:1.0 stretchY:1.0 shiftX:0 shiftY:0];
-        if (vibe) {
-            [vibe updateShapeWithScale:1.0 stretchX:1.0 stretchY:1.0 shiftX:0 shiftY:0];
-        }
-        glass.alpha = 0.0;
-        if (vibe) {
-            vibe.alpha = 0.0;
-        }
+        [vibe updateShapeWithScale:1.0 stretchX:1.0 stretchY:1.0 shiftX:0 shiftY:0];
+        glass.alpha = vibe.alpha = 0.0;
         glass.exposureGlowView.alpha = 0.0;
-
-        if (fg) {
-            fg.alpha = 1.0;
-            fg.transform = CGAffineTransformIdentity;
-            fg.layer.shadowOpacity = 0.0;
-            fg.layer.filters = nil;
-        }
-        if (backdrop) {
-            backdrop.alpha = 0.30;
-        }
+        fg.alpha = 1.0;
+        ASSResetForeground(fg);
+        backdrop.alpha = 0.30;
     } completion:^(BOOL finished) {
         if (finished) {
             if (glass.alpha == 0.0) glass.hidden = YES;
-            if (vibe && vibe.alpha == 0.0) vibe.hidden = YES;
+            if (vibe.alpha == 0.0) vibe.hidden = YES;
         }
     }];
 }
@@ -906,21 +664,13 @@ static __weak HNDRocker *sCurrentActiveRocker = nil;
 - (void)setNubbitMoving:(BOOL)moving {
     %orig(moving);
     HNDRocker *rocker = sCurrentActiveRocker;
-    if (rocker) {
-        if (moving) {
-            [rocker ass_handleTouchDownAtPoint:CGPointMake(rocker.bounds.size.width / 2.0, rocker.bounds.size.height / 2.0)];
-        } else {
-            [rocker ass_handleTouchEnded];
-        }
-    }
+    if (moving) [rocker ass_handleTouchDownAtPoint:ASSCenter(rocker)];
+    else [rocker ass_handleTouchEnded];
 }
 
 - (void)_repositionNubbitAfterLift:(CGPoint)point {
     %orig(point);
-    HNDRocker *rocker = sCurrentActiveRocker;
-    if (rocker) {
-        [rocker ass_handleTouchEnded];
-    }
+    [sCurrentActiveRocker ass_handleTouchEnded];
 }
 
 %end
@@ -933,70 +683,39 @@ static __weak HNDRocker *sCurrentActiveRocker = nil;
 - (void)setHighlighted:(BOOL)highlighted {
     %orig(highlighted);
     HNDRocker *rocker = sCurrentActiveRocker;
-    if (rocker && [rocker isFullMenuVisible]) {
-        if (highlighted) {
-            UIVisualEffectView *backdrop = [rocker ass_backdropView];
-            if (backdrop) {
-                CGPoint centerInBackdrop = [self convertPoint:CGPointMake(self.bounds.size.width / 2.0, self.bounds.size.height / 2.0) toView:backdrop.contentView];
-                [[rocker ass_menuGlowView] handleTouchDownAtPoint:centerInBackdrop];
-            }
-        } else {
-            [rocker ass_playMenuBounceAnimation];
-            [[rocker ass_menuGlowView] handleTouchEnded];
-        }
+    if (![rocker isFullMenuVisible]) return;
+    if (highlighted) {
+        UIVisualEffectView *backdrop = [rocker ass_backdropView];
+        if (backdrop) [[rocker ass_menuGlowView] handleTouchDownAtPoint:
+            [self convertPoint:ASSCenter(self) toView:backdrop.contentView]];
+    } else {
+        [rocker ass_playMenuBounceAnimation];
+        [[rocker ass_menuGlowView] handleTouchEnded];
     }
 }
 
 - (void)performPress:(BOOL)sender {
     %orig(sender);
-    HNDRocker *rocker = sCurrentActiveRocker;
-    if (rocker && [rocker isFullMenuVisible]) {
-        [rocker ass_playMenuBounceAnimation];
-    }
+    [sCurrentActiveRocker ass_playMenuBounceAnimation];
 }
 
 %end
 
 %end
-
-static void LGAssistiveTouchPrefsChanged(CFNotificationCenterRef center, void *observer,
-                                        CFStringRef name, const void *object,
-                                        CFDictionaryRef userInfo) {
-    LGInvalidateGlassPreferenceCache();
-    HNDRocker *rocker = sCurrentActiveRocker;
-    if (!rocker) return;
-    BOOL enabled = lgHostEnabled(@"AssistiveTouch");
-    ASSHeldGlassView *glass = [rocker ass_glassView];
-    if (!enabled && glass) {
-        glass.hidden = YES;
-        glass.alpha = 0.0;
-    }
-}
-
-static void LGAssistiveTouchRestartRequested(CFNotificationCenterRef center, void *observer,
-                                            CFStringRef name, const void *object,
-                                            CFDictionaryRef userInfo) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        exit(0);
-    });
-}
 
 %ctor {
-    if (![NSProcessInfo.processInfo.processName isEqualToString:@"assistivetouchd"]) return;
+    if (strcmp(NSProcessInfo.processInfo.processName.UTF8String, "assistivetouchd") != 0) return;
 
+    LGObserveDarwin(CFSTR("dylv.liquidassprefs/RestartAssistiveTouch"), ^{ exit(0); });
     if (!lgHostEnabled(@"AssistiveTouch")) return;
 
     %init(LGAssistiveTouchHooks);
 
-    CFNotificationCenterAddObserver(
-        CFNotificationCenterGetDarwinNotifyCenter(), NULL,
-        LGAssistiveTouchPrefsChanged,
-        CFSTR("dylv.liquidassprefs/Reload"), NULL,
-        CFNotificationSuspensionBehaviorDeliverImmediately);
-
-    CFNotificationCenterAddObserver(
-        CFNotificationCenterGetDarwinNotifyCenter(), NULL,
-        LGAssistiveTouchRestartRequested,
-        CFSTR("dylv.liquidassprefs/RestartAssistiveTouch"), NULL,
-        CFNotificationSuspensionBehaviorDeliverImmediately);
+    LGObserveDarwin(LGPrefsChangedNotification, ^{
+        LGInvalidateGlassPreferenceCache();
+        if (lgHostEnabled(@"AssistiveTouch")) return;
+        ASSHeldGlassView *glass = [sCurrentActiveRocker ass_glassView];
+        glass.hidden = YES;
+        glass.alpha = 0.0;
+    });
 }

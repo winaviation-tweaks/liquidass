@@ -1,79 +1,51 @@
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
-#import "../Shared/LGLiveBackdropView.h"
-#import "../Shared/LGGlassKit.h"
-#import "../Shared/LGSharedSupport.h"
-
-@interface MTMaterialView : UIView
-@end
+#import "../Shared/LGSharedUI.h"
+#import "../Shared/LGSharedDefs.h"
 
 @interface SBRingerPillView : UIView
 @end
 
 static const void * const kLGPillHUDGlassKey = &kLGPillHUDGlassKey;
 
-static BOOL LGPillHUDEnabled(void) {
-    return lgHostEnabled(@"PillHUD");
-}
+%group LGPillHUDHooks
 
-static void LGUpdateRingerPillGlass(SBRingerPillView *self) {
-    if (!self) return;
-
-    MTMaterialView *base = nil;
-    UIView *shadow = nil;
+%hook SBRingerPillView
+- (void)layoutSubviews {
+    %orig;
+    UIView *material = nil, *shadow = nil;
     @try {
-        base = [self valueForKey:@"_materialView"];
+        material = [self valueForKey:@"_materialView"];
         shadow = [self valueForKey:@"_shadowView"];
-    } @catch (...) {}
+    } @catch (__unused NSException *exception) {}
 
     LGLiveBackdropView *glass = objc_getAssociatedObject(self, kLGPillHUDGlassKey);
-    if (!LGPillHUDEnabled()) {
-        glass.hidden = YES;
-        if (base) base.hidden = NO;
-        return;
-    }
-
-    if (base) base.hidden = YES;
+    BOOL enabled = lgHostEnabled(@"PillHUD");
+    material.hidden = enabled;
+    glass.hidden = !enabled;
+    if (!enabled) return;
     if (!glass) {
         glass = LGCreateRegisteredGlass(self.bounds, nil, @"PillHUD");
         if (!glass) return;
-        objc_setAssociatedObject(self, kLGPillHUDGlassKey, glass,
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(self, kLGPillHUDGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         lgTrackGlass(glass, @"PillHUD", self);
         if (shadow) [self insertSubview:glass aboveSubview:shadow];
         else [self insertSubview:glass atIndex:0];
     }
-
     CGFloat radius = MIN(CGRectGetWidth(self.bounds), CGRectGetHeight(self.bounds)) * 0.5;
-    glass.hidden = NO;
     glass.frame = self.bounds;
-    glass.layer.cornerRadius = radius;
-    if (@available(iOS 13.0, *)) glass.layer.cornerCurve = kCACornerCurveContinuous;
     glass.layer.masksToBounds = YES;
+    for (CALayer *layer in @[glass.layer, self.layer]) {
+        layer.cornerRadius = radius;
+        layer.cornerCurve = kCACornerCurveContinuous;
+    }
     [glass applyFilters];
-
-    self.layer.cornerRadius = radius;
-    if (@available(iOS 13.0, *)) self.layer.cornerCurve = kCACornerCurveContinuous;
 }
-
-%group LGPillHUDHooks
-
-%hook SBRingerPillView
-
-- (void)layoutSubviews {
-    %orig;
-    LGUpdateRingerPillGlass(self);
-}
-
 %end
 
 %end
 
 %ctor {
-    if (!LGIsSpringBoardProcess() || !NSClassFromString(@"SBRingerPillView")) return;
-    %init(LGPillHUDHooks);
-    lgObservePreferenceReload(^{
-        LGLog(@"PillHUD: Preferences reloaded");
-    });
+    if (LGIsSpringBoardProcess() && NSClassFromString(@"SBRingerPillView")) %init(LGPillHUDHooks);
 }

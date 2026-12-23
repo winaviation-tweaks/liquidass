@@ -6,7 +6,6 @@ LiquidAssSettings_FILES = $(abspath Tweak.x) \
                 		  ../LiquidAssPrefs/LGPrefsLiquidSlider.m \
                        	  ../LiquidAssPrefs/LGPrefsLiquidSwitch.m \
                           ../Shared/LGFramework.m \
-                          ../Shared/LGLegacyCompat.m \
                           ../Shared/LGLiveBackdropView.m \
                           $(abspath ../Shared/LGGlassKit.x) \
                           ../Shared/LGSharedSupport.m

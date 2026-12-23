@@ -1,6 +1,5 @@
-#import "LGGlassKit.h"
-#import "LGLiveBackdropView.h"
-#import "LGHostRegistry.h"
+#import "LGSharedUI.h"
+#import "LGSharedDefs.h"
 #import <objc/runtime.h>
 
 BOOL hasAncestorOfClassName(UIView *v, NSString *clsName) {
@@ -8,12 +7,6 @@ BOOL hasAncestorOfClassName(UIView *v, NSString *clsName) {
     if (!cls) return NO;
     for (UIView *cur = v; cur; cur = cur.superview)
         if ([cur isKindOfClass:cls]) return YES;
-    return NO;
-}
-
-BOOL ancestorNameContains(UIView *v, NSString *sub) {
-    for (UIView *cur = v; cur; cur = cur.superview)
-        if ([NSStringFromClass(cur.class) containsString:sub]) return YES;
     return NO;
 }
 
@@ -44,8 +37,8 @@ BOOL LGProcessMatchesExclusionList(id list) {
 BOOL lgHostEnabled(NSString *prefix) {
     if (!prefix.length) return YES;
     id global = LGGlassPreferenceValue(@"Global.Enabled");
-    if (![prefix isEqualToString:@"Global"] && [global isKindOfClass:[NSNumber class]] && ![global boolValue])
-        return NO;
+    BOOL enabled = [global isKindOfClass:NSNumber.class] ? [global boolValue] : LGDefaultGlobalEnabled;
+    if (!enabled && ![prefix isEqualToString:@"Global"]) return NO;
     static NSDictionary<NSString *, NSString *> *controlKeys;
     static dispatch_once_t controlKeysOnce;
     dispatch_once(&controlKeysOnce, ^{
@@ -82,7 +75,6 @@ BOOL lgHostEnabled(NSString *prefix) {
 
 @interface LGGlassRec : NSObject
 @property (nonatomic, copy) NSString *prefix;
-@property (nonatomic, weak) UIView *glass;
 @property (nonatomic, weak) UIView *material;
 @end
 @implementation LGGlassRec @end
@@ -114,15 +106,10 @@ void lgObservePreferenceReload(void (^handler)(void)) {
 void lgTrackGlass(UIView *glass, NSString *prefix, UIView *material) {
     if (!glass || !prefix.length) return;
     if (!sGlassRecs) sGlassRecs = [NSMapTable weakToStrongObjectsMapTable];
-    LGGlassRec *existing = [sGlassRecs objectForKey:glass];
-    if (existing) {
-        existing.prefix = prefix;
-        existing.material = material;
-        return;
-    }
-    LGGlassRec *rec = [LGGlassRec new];
-    rec.prefix = prefix; rec.glass = glass; rec.material = material;
-    [sGlassRecs setObject:rec forKey:glass];
+    LGGlassRec *record = [sGlassRecs objectForKey:glass] ?: [LGGlassRec new];
+    record.prefix = prefix;
+    record.material = material;
+    [sGlassRecs setObject:record forKey:glass];
 }
 
 void lgSuppressStock(UIView *v, NSString *prefix, BOOL setHidden) {
@@ -132,21 +119,15 @@ void lgSuppressStock(UIView *v, NSString *prefix, BOOL setHidden) {
     [sSuppressed setObject:prefix forKey:v];
 }
 
-LGLiveBackdropView *LGCreateRegisteredGlass(CGRect frame,
-                                             NSString *groupName,
-                                             NSString *prefix) {
-    if (!prefix.length) return nil;
-    if (!lgHostEnabled(prefix)) return nil;
+LGLiveBackdropView *LGCreateRegisteredGlass(CGRect frame, NSString *groupName, NSString *prefix) {
+    if (!prefix.length || !lgHostEnabled(prefix)) return nil;
     NSString *filterType = LGFilterTypeForHostPrefix(prefix);
     if (!filterType) {
         LGLog(@"lifecycle rejected unknown host prefix=%@", prefix);
         return nil;
     }
-    LGLiveBackdropView *glass = [[LGLiveBackdropView alloc]
-        initWithFrame:frame
-            groupName:groupName
-           filterType:filterType];
-    if (glass) lgTrackGlass(glass, prefix, nil);
+    LGLiveBackdropView *glass = [[LGLiveBackdropView alloc] initWithFrame:frame groupName:groupName filterType:filterType];
+    lgTrackGlass(glass, prefix, nil);
     return glass;
 }
 
@@ -157,9 +138,8 @@ LGLiveBackdropView *LGInstallRegisteredGlassInMaterial(UIView *material,
                                                         CGFloat cornerRadius,
                                                         NSString *groupName) {
     if (!material || !associationKey || !prefix.length) return nil;
-    const LGHostDefinition *host =
-        LGHostDefinitionForPreferencePrefix(prefix.UTF8String);
-    if (!host) {
+    NSString *filterType = LGFilterTypeForHostPrefix(prefix);
+    if (!filterType) {
         LGLog(@"lifecycle rejected unknown host prefix=%@", prefix);
         return nil;
     }
@@ -168,11 +148,9 @@ LGLiveBackdropView *LGInstallRegisteredGlassInMaterial(UIView *material,
         return nil;
     }
 
-    NSString *filterType = [NSString stringWithUTF8String:host->filterType];
-    LGInjectGlassIntoMaterialGroupType(material, associationKey, outset,
-                                       cornerRadius, groupName, filterType);
+    LGInjectGlassIntoMaterialGroupType(material, associationKey, outset, cornerRadius, groupName, filterType);
     LGLiveBackdropView *glass = objc_getAssociatedObject(material, associationKey);
-    if (glass) lgTrackGlass(glass, prefix, material);
+    lgTrackGlass(glass, prefix, material);
     return glass;
 }
 
@@ -202,11 +180,8 @@ void LGRegisterMaterialHost(NSString *prefix,
     route.postInstall = [postInstall copy];
     [sMaterialHostRoutes addObject:route];
     // priority makes one host own each material
-    [sMaterialHostRoutes sortUsingComparator:^NSComparisonResult(LGMaterialHostRoute *a,
-                                                                   LGMaterialHostRoute *b) {
-        if (a.priority == b.priority) return [a.prefix compare:b.prefix];
-        return a.priority > b.priority ? NSOrderedAscending : NSOrderedDescending;
-    }];
+    [sMaterialHostRoutes sortUsingDescriptors:@[ [NSSortDescriptor sortDescriptorWithKey:@"priority" ascending:NO],
+                                                 [NSSortDescriptor sortDescriptorWithKey:@"prefix" ascending:YES] ]];
 }
 
 static void lgRouteMaterialHost(UIView *material) {
@@ -227,40 +202,30 @@ static void lgRouteMaterialHost(UIView *material) {
 
 static void lgReconcileInjectionsForDisable(void) {
     // disabled hosts must restore stock views and remove live glass
-    if (sGlassRecs.count) {
-        for (UIView *glass in sGlassRecs.keyEnumerator.allObjects) {
-            LGGlassRec *r = [sGlassRecs objectForKey:glass];
-            if (!r) continue;
-            if (!lgHostEnabled(r.prefix)) {
-                if (r.material) LGRemoveGlassFromMaterial(r.material, kGlassKey);
-                else            [glass removeFromSuperview];
-                [sGlassRecs removeObjectForKey:glass];
-            }
-        }
+    for (UIView *glass in sGlassRecs.keyEnumerator.allObjects) {
+        LGGlassRec *record = [sGlassRecs objectForKey:glass];
+        if (!record || lgHostEnabled(record.prefix)) continue;
+        if (record.material) LGRemoveGlassFromMaterial(record.material, kGlassKey);
+        else [glass removeFromSuperview];
+        [sGlassRecs removeObjectForKey:glass];
     }
-    for (UIView *v in sSuppressed.keyEnumerator.allObjects) {
-        NSString *p = [sSuppressed objectForKey:v];
-        if (p && !lgHostEnabled(p)) { v.hidden = NO; [sSuppressed removeObjectForKey:v]; }
+    for (UIView *view in sSuppressed.keyEnumerator.allObjects) {
+        NSString *prefix = [sSuppressed objectForKey:view];
+        if (!prefix || lgHostEnabled(prefix)) continue;
+        view.hidden = NO;
+        [sSuppressed removeObjectForKey:view];
     }
-}
-
-static void lgEnablePrefsReloadCallback(CFNotificationCenterRef c, void *o, CFStringRef n,
-                                        const void *obj, CFDictionaryRef info) {
-    LGLog(@"prefs Reload received; invalidating SpringBoard host-enable cache");
-    LGInvalidateGlassPreferenceCache();
-
-    dispatch_async(dispatch_get_main_queue(), ^{
-        lgReconcileInjectionsForDisable();
-        LGLog(@"prefs Reload reconciled material hosts; extraHandlers=%lu",
-              (unsigned long)sReloadHandlers.count);
-        for (void (^handler)(void) in [sReloadHandlers copy]) handler();
-    });
 }
 
 __attribute__((constructor)) static void lgGlassInitEnableObserver(void) {
-    CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
-        NULL, lgEnablePrefsReloadCallback, CFSTR("dylv.liquidassprefs/Reload"),
-        NULL, CFNotificationSuspensionBehaviorCoalesce);
+    LGObserveDarwin(LGPrefsChangedNotification, ^{
+        LGInvalidateGlassPreferenceCache();
+        lgReconcileInjectionsForDisable();
+        for (UIView *glass in sGlassRecs.keyEnumerator.allObjects)
+            if ([glass isKindOfClass:LGLiveBackdropView.class]) [(LGLiveBackdropView *)glass applyFilters];
+        LGLog(@"prefs Reload reconciled material hosts; extraHandlers=%lu", (unsigned long)sReloadHandlers.count);
+        for (void (^handler)(void) in [sReloadHandlers copy]) handler();
+    });
 }
 
 %hook MTMaterialView
@@ -273,8 +238,7 @@ __attribute__((constructor)) static void lgGlassInitEnableObserver(void) {
 - (void)layoutSubviews { %orig; lgRouteMaterialHost((UIView *)self); }
 
 - (void)setHidden:(BOOL)hidden {
-    if (LGMaterialHasGlass((UIView *)self, kGlassKey)) hidden = YES;
-    %orig(hidden);
+    %orig(hidden || LGMaterialHasGlass((UIView *)self, kGlassKey));
 }
 
 - (void)setFrame:(CGRect)frame   { %orig(frame);  LGResyncGlassGeometry((UIView *)self, kGlassKey); }

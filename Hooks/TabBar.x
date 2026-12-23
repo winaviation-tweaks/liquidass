@@ -3,114 +3,23 @@
 #import <objc/message.h>
 #import <objc/runtime.h>
 #import <unistd.h>
-#import "../Shared/LGGlassKit.h"
-#import "../Shared/LGLiquidMotion.h"
-#import "../Shared/LGLensRectState.h"
-#import "../Shared/LGLiveBackdropView.h"
-#import "../Shared/LGSharedSupport.h"
-#import "../Shared/LGFramework.h"
+#import "../Shared/LGSharedUI.h"
+#import "../Shared/LGSharedDefs.h"
 
-static const void *kLGTabBarPendingDumpKey = &kLGTabBarPendingDumpKey;
-static const void *kLGTabBarLastSignatureKey = &kLGTabBarLastSignatureKey;
-static const void *kLGTabBarGlassKey = &kLGTabBarGlassKey;
-static const void *kLGTabBarStylingKey = &kLGTabBarStylingKey;
-static const void *kLGTabBarSelectedHighlightKey = &kLGTabBarSelectedHighlightKey;
-static const void *kLGTabBarSelectionGlassKey = &kLGTabBarSelectionGlassKey;
-static const void *kLGTabBarSelectionAnimatorKey = &kLGTabBarSelectionAnimatorKey;
-static const void *kLGTabBarMotionStateKey = &kLGTabBarMotionStateKey;
-static const void *kLGTabBarBlueOverlayKey = &kLGTabBarBlueOverlayKey;
-static const void *kLGTabBarGlyphSourceImageKey = &kLGTabBarGlyphSourceImageKey;
-static const void *kLGTabBarAccentColorKey = &kLGTabBarAccentColorKey;
-static const void *kLGTabBarOriginalTintKey = &kLGTabBarOriginalTintKey;
-static const void *kLGTabBarOriginalBarTintKey = &kLGTabBarOriginalBarTintKey;
-static const void *kLGTabBarOriginalBackgroundColorKey =
-    &kLGTabBarOriginalBackgroundColorKey;
-static const void *kLGTabBarOriginalBackgroundHiddenKey =
-    &kLGTabBarOriginalBackgroundHiddenKey;
-static const void *kLGTabBarOriginalClipsKey = &kLGTabBarOriginalClipsKey;
-static const void *kLGTabBarOriginalMasksKey = &kLGTabBarOriginalMasksKey;
 static const void *kLGTabBarRemapOutKey = &kLGTabBarRemapOutKey;
-static const void *kLGTabBarNativeLayoutKey = &kLGTabBarNativeLayoutKey;
 static const void *kLGTabBarOriginalButtonFrameKey =
     &kLGTabBarOriginalButtonFrameKey;
-static const void *kLGTabBarAppliedOverhangKey = &kLGTabBarAppliedOverhangKey;
-static const void *kLGTabBarGeometryGenerationKey =
-    &kLGTabBarGeometryGenerationKey;
-static const void *kLGTabBarAppearanceConfiguredKey = &kLGTabBarAppearanceConfiguredKey;
-static const void *kLGTabBarInnerGlowKey = &kLGTabBarInnerGlowKey;
-static const void *kLGTabBarOriginalSublayerTransformKey = &kLGTabBarOriginalSublayerTransformKey;
 static const CGFloat kLGTabBarPortraitHighlightHeight = 54.0;
 static const CGFloat kLGTabBarLandscapeHighlightHeight = 46.0;
 static const CGFloat kLGTabBarPortraitLensWidth = 94.0;
 static const CGFloat kLGTabBarLandscapeHeight = 52.0;
 
-
-static const void *kLGTabBarVibranceKey = &kLGTabBarVibranceKey;
-
-
 @interface UITabBarButton : UIControl
 @end
 
-@interface LGTabBarSelectionLensView : LGLiveBackdropView
-@property (nonatomic, strong) LGLiveBackdropView *zoomView;
-- (void)syncZoom;
-- (void)moveToFront;
-@end
-
-@implementation LGTabBarSelectionLensView
-- (instancetype)initWithFrame:(CGRect)frame groupName:(NSString *)groupName filterType:(NSString *)filterType {
-    self = [super initWithFrame:frame groupName:groupName filterType:filterType];
-    if (self) {
-        self.zoomView = [[LGLiveBackdropView alloc] initWithFrame:frame groupName:nil
-            filterType:[filterType stringByAppendingString:@".zoom"]];
-        self.zoomView.lgNativeBlurRadiusOverride = @0.0;
-        self.zoomView.lgSpecularEnabledOverride = @NO;
-        lgTrackGlass(self.zoomView, @"TabBarSelection", nil);
-    }
-    return self;
-}
-- (void)syncZoom {
-    self.zoomView.bounds = self.bounds;
-    self.zoomView.center = self.center;
-    self.zoomView.layer.cornerRadius = self.layer.cornerRadius;
-    self.zoomView.layer.cornerCurve = self.layer.cornerCurve;
-    self.zoomView.lgShapeRect = self.lgShapeRect;
-    self.zoomView.lgShapeCornerRadius = self.lgShapeCornerRadius;
-}
-- (void)didMoveToSuperview {
-    [super didMoveToSuperview];
-    if (self.superview) [self.superview insertSubview:self.zoomView belowSubview:self];
-    else [self.zoomView removeFromSuperview];
-}
-- (void)setHidden:(BOOL)hidden {
-    [super setHidden:hidden];
-    self.zoomView.hidden = hidden;
-}
-- (void)setAlpha:(CGFloat)alpha {
-    [super setAlpha:alpha];
-    self.zoomView.alpha = alpha;
-}
-- (void)setTransform:(CGAffineTransform)transform {
-    [super setTransform:transform];
-    self.zoomView.transform = transform;
-}
-- (void)moveToFront {
-    [self.superview bringSubviewToFront:self.zoomView];
-    [self.superview bringSubviewToFront:self];
-}
-- (void)removeFromSuperview {
-    [self.zoomView removeFromSuperview];
-    [super removeFromSuperview];
-}
-- (void)dealloc {
-    [self.zoomView removeFromSuperview];
-}
-@end
-
-
 @interface LGTabBarMotionState : NSObject
 @property (nonatomic, weak) UITabBar *bar;
-@property (nonatomic, weak) LGLiveBackdropView *lens;
+@property (nonatomic, weak) LGSelectionLensView *lens;
 @property (nonatomic, strong) CADisplayLink *displayLink;
 @property (nonatomic, assign) BOOL active;
 @property (nonatomic, assign) CGFloat targetCenterX;
@@ -126,14 +35,17 @@ static const void *kLGTabBarVibranceKey = &kLGTabBarVibranceKey;
 @property (nonatomic, assign) CGFloat deformationVelocity;
 @property (nonatomic, assign) CGFloat velocityX;
 @property (nonatomic, assign) CGFloat gestureStartX;
+@property (nonatomic) CGFloat gestureStartWindowX;
 @property (nonatomic, assign) CGFloat tapTravel;
 @property (nonatomic, assign) CGFloat touchOffsetX;
-@property (nonatomic, assign) CGFloat barTargetX;
-@property (nonatomic, assign) CGFloat barOffsetX;
-@property (nonatomic, assign) CGFloat barScale;
 @property (nonatomic, assign) BOOL barPressed;
 @property (nonatomic, assign) BOOL dragged;
+@property (nonatomic, assign) BOOL stationaryHold;
+@property (nonatomic, assign) CGFloat holdAmount;
+@property (nonatomic, assign) CGFloat releaseHoldAmount;
+@property (nonatomic, assign) CFTimeInterval releaseTime;
 @property (nonatomic, assign) NSUInteger generation;
+@property (nonatomic) NSUInteger requestSequence;
 @property (nonatomic, assign) BOOL awaitingTapDestination;
 @property (nonatomic, assign) BOOL awaitingRestingShape;
 @property (nonatomic, assign) CGFloat restingTargetWidth;
@@ -149,6 +61,48 @@ static const void *kLGTabBarVibranceKey = &kLGTabBarVibranceKey;
 - (void)stop;
 @end
 
+@interface LGTabBarGlyphCopy : NSObject
+@property (nonatomic, weak) UIView *source;
+@property (nonatomic, strong) UIImage *sourceImage;
+@property (nonatomic, strong) UIView *view;
+@property (nonatomic, strong) CALayer *originalMask;
+@property (nonatomic, strong) CAShapeLayer *inverseMask;
+@end
+
+@interface LGTabBarGlyphOverlay : UIView
+@property (nonatomic, strong) NSMapTable<UIView *, LGTabBarGlyphCopy *> *glyphs;
+@end
+
+@interface LGTabBarState : NSObject
+@property (nonatomic, strong) LGVibranceView *vibrance;
+@property (nonatomic, strong) LGLiveBackdropView *glass;
+@property (nonatomic, strong) UIView *highlight;
+@property (nonatomic, strong) LGSelectionLensView *lens;
+@property (nonatomic, strong) LGTabBarGlyphOverlay *overlay;
+@property (nonatomic, strong) LGVibranceGlowView *glow;
+@property (nonatomic, strong) LGTabBarMotionState *motion;
+@property (nonatomic, strong) UIViewPropertyAnimator *animator;
+@property (nonatomic, strong) UIColor *accentColor;
+@property (nonatomic, strong) id originalTint, originalBarTint, originalBackgroundColor; // NSNull when nil
+@property (nonatomic, strong) NSNumber *originalBackgroundHidden, *originalClips;
+@property (nonatomic, strong) NSValue *originalTransform;
+@property (nonatomic) BOOL styling, nativeLayout, appearanceConfigured;
+@property (nonatomic) CGFloat appliedOverhang;
+@property (nonatomic) NSUInteger geometryGeneration;
+@end
+@implementation LGTabBarState
+@end
+
+static LGTabBarState *LGTab(UITabBar *bar) {
+    static const void *key = &key;
+    LGTabBarState *state = objc_getAssociatedObject(bar, key);
+    if (!state && bar) {
+        state = [LGTabBarState new];
+        objc_setAssociatedObject(bar, key, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return state;
+}
+
 static CGRect LGTabBarPillFrame(UITabBar *bar);
 static CGRect LGTabBarPixelAlignedRect(UITabBar *bar, CGRect rect);
 static BOOL LGTabBarUsesLandscapeMetrics(UITabBar *bar);
@@ -157,64 +111,35 @@ static CGFloat LGTabBarLensWidth(UITabBar *bar);
 static CGFloat LGTabBarLensHeight(UITabBar *bar);
 static NSArray<UIView *> *LGStockTabBarButtons(UITabBar *bar);
 static void LGApplyTabBarNudge(UITabBar *bar, CGFloat shiftX, CGFloat scale);
-static LGLiveBackdropView *LGTabBarSelectionLens(UITabBar *bar);
-static LGTabBarMotionState *LGTabBarMotionStateForBar(UITabBar *bar,
-                                                       BOOL create);
-static void LGPersistTabBarDump(NSString *dump, NSString *reason);
 static void LGHookTabBarHostControllers(void);
 static UITabBar *LGTabBarForButton(UIView *button);
-static BOOL LGIsStockTabBar(UITabBar *bar);
+void LGUpdateTabBarBottomFade(UITabBar *bar, CGRect pill, BOOL enabled); // Controls.x
 static const CGFloat kLGTabBarLensShapeScaleX = 0.75;
 static const CGFloat kLGTabBarLensShapeScaleY = 0.48;
 static const void *kLGTabBarLensPillKey = &kLGTabBarLensPillKey;
 
-static CGRect LGTabBarLensPillRect(LGLiveBackdropView *lens) {
+static CGRect LGTabBarLensPillRect(LGSelectionLensView *lens) {
     NSValue *value = objc_getAssociatedObject(lens, kLGTabBarLensPillKey);
     return value ? value.CGRectValue : lens.frame;
 }
 
-static CGPoint LGTabBarLensPillCenter(LGLiveBackdropView *lens) {
+static CGPoint LGTabBarLensPillCenter(LGSelectionLensView *lens) {
     CGRect pill = LGTabBarLensPillRect(lens);
     return CGPointMake(CGRectGetMidX(pill), CGRectGetMidY(pill));
 }
 
-static void LGSetTabBarLensPill(UITabBar *bar, LGLiveBackdropView *lens,
+static void LGSetTabBarLensPill(UITabBar *bar, LGSelectionLensView *lens,
                                 CGRect pill) {
     if (!bar || !lens) return;
+    if (!isfinite(pill.origin.x) || !isfinite(pill.origin.y) ||
+        !isfinite(pill.size.width) || !isfinite(pill.size.height) || CGRectIsEmpty(pill)) return;
     objc_setAssociatedObject(lens, kLGTabBarLensPillKey,
                              [NSValue valueWithCGRect:pill],
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
-    if (LGTabBarUsesLandscapeMetrics(bar)) {
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        lens.bounds = CGRectMake(0.0, 0.0, CGRectGetWidth(pill),
-                                 CGRectGetHeight(pill));
-        lens.center = CGPointMake(CGRectGetMidX(pill), CGRectGetMidY(pill));
-        lens.layer.cornerRadius = CGRectGetHeight(pill) * 0.5;
-        lens.lgShapeRect = CGRectNull;
-        lens.lgShapeCornerRadius = 0.0;
-        [(LGTabBarSelectionLensView *)lens syncZoom];
-        [CATransaction commit];
-        LGLensRectWrite(LGLensRectSlotTabBarSelection, false, 0.0, 0.0, 0.0, 0.0);
-        return;
-    }
-
     CGSize capture = CGSizeMake(CGRectGetWidth(pill) / kLGTabBarLensShapeScaleX,
                                 CGRectGetHeight(pill) / kLGTabBarLensShapeScaleY);
     CGPoint centre = CGPointMake(CGRectGetMidX(pill), CGRectGetMidY(pill));
-    UIWindow *window = bar.window;
-    if (window) {
-        CGPoint inWindow = [bar convertPoint:centre toView:window];
-        CGFloat half = capture.width * 0.5;
-        CGFloat lo = half, hi = CGRectGetWidth(window.bounds) - half;
-        if (lo <= hi) {
-            CGFloat clamped = MAX(lo, MIN(hi, inWindow.x));
-            if (clamped != inWindow.x)
-                centre.x = [bar convertPoint:CGPointMake(clamped, inWindow.y)
-                                    fromView:window].x;
-        }
-    }
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -226,7 +151,7 @@ static void LGSetTabBarLensPill(UITabBar *bar, LGLiveBackdropView *lens,
     CGRect pillInLens = [bar convertRect:pill toView:lens];
     lens.lgShapeRect = pillInLens;
     lens.lgShapeCornerRadius = CGRectGetHeight(pillInLens) * 0.5;
-    [(LGTabBarSelectionLensView *)lens syncZoom];
+    [lens syncZoom];
     [CATransaction commit];
     LGLensRectWrite(LGLensRectSlotTabBarSelection, YES,
                     CGRectGetMinX(pillInLens) / capture.width,
@@ -236,86 +161,41 @@ static void LGSetTabBarLensPill(UITabBar *bar, LGLiveBackdropView *lens,
 }
 
 static void LGPositionTabBarBlueOverlay(UITabBar *bar,
-                                        LGLiveBackdropView *lens);
-static UIView *LGTabBarBlueOverlay(UITabBar *bar, BOOL create);
+                                        LGSelectionLensView *lens);
 static void LGFinalizeTabBarSelection(UITabBar *bar,
-                                      LGLiveBackdropView *lens,
+                                      LGSelectionLensView *lens,
                                       LGTabBarMotionState *state);
 
+static void LGPlaceTabBarHighlight(UIView *highlight, CGPoint center, CGSize size) {
+    CGRect bounds = CGRectMake(0.0, 0.0, size.width, size.height);
+    if (!CGRectEqualToRect(highlight.bounds, bounds)) highlight.bounds = bounds;
+    if (!CGPointEqualToPoint(highlight.center, center)) highlight.center = center;
+    highlight.layer.cornerRadius = size.height * 0.5;
+}
+
+static void LGTraceTabSwitch(UITabBar *bar, UITabBarController *controller, NSString *phase,
+                             NSUInteger target, NSUInteger request, double elapsedMs) {
+    if (!LGDebugLoggingEnabled() || !bar) return;
+    static unsigned reports;
+    if (reports++ >= 1200) return;
+    LGTabBarMotionState *state = LGTab(bar).motion;
+    if (!controller && [bar.delegate isKindOfClass:UITabBarController.class]) controller = (id)bar.delegate;
+    UIViewController *page = target < controller.viewControllers.count ? controller.viewControllers[target] : nil;
+    NSUInteger selectedItem = [bar.items indexOfObjectIdenticalTo:bar.selectedItem];
+    LGLog(@"[TAB-LOAD] time=%.6f process=%@ phase=%@ bar=%p controller=%p request=%lu latest=%lu target=%ld selected=%ld item=%ld page=%@/%p loaded=%d generation=%lu active=%d pending=%d link=%d lensHidden=%d elapsedMs=%.3f main=%d",
+        CACurrentMediaTime(), NSProcessInfo.processInfo.processName, phase, bar, controller,
+        (unsigned long)request, (unsigned long)state.requestSequence,
+        target == NSNotFound ? -1L : (long)target, controller ? (long)controller.selectedIndex : -1L,
+        selectedItem == NSNotFound ? -1L : (long)selectedItem, page ? NSStringFromClass(page.class) : @"nil", page,
+        page.isViewLoaded, (unsigned long)state.generation, state.active, state.onArrival != nil,
+        state.displayLink != nil, state.lens.hidden, elapsedMs, NSThread.isMainThread);
+}
+
+static NSUInteger LGTabSwitchRequest(UITabBar *bar) {
+    return LGTab(bar).motion.requestSequence;
+}
+
 @implementation LGTabBarMotionState
-
-static void LGTabBarTapShape(CGFloat elapsed, CGFloat distance, CGFloat *values) {
-    static const struct {
-        CGFloat time;
-        CGFloat values[6];
-    } samples[] = {
-        {0.00, {1.000, 1.000, 0.000, 1.000, 1.000, 1.000}},
-        {0.05, {0.993, 1.005, 0.141, 0.859, 0.995, 1.004}},
-        {0.10, {0.918, 1.061, 0.560, 0.440, 0.908, 1.068}},
-        {0.15, {0.836, 1.118, 0.805, 0.195, 0.838, 1.121}},
-        {0.20, {0.881, 1.060, 0.940, 0.060, 0.861, 1.093}},
-        {0.25, {0.988, 0.930, 0.977, 0.023, 0.945, 1.003}},
-        {0.28, {1.055, 0.855, 1.000, 0.011, 0.995, 0.954}},
-        {0.33, {1.099, 0.816, 0.642, 0.361, 1.032, 0.930}},
-        {0.37, {1.076, 0.859, 0.381, 0.621, 1.031, 0.941}},
-        {0.45, {0.942, 1.037, 0.079, 0.922, 0.993, 1.002}},
-        {0.55, {0.869, 1.148, 0.000, 0.990, 0.970, 1.036}},
-        {0.75, {0.962, 1.053, 0.000, 1.000, 0.991, 1.011}},
-        {0.95, {1.000, 1.000, 0.000, 1.000, 1.000, 1.000}},
-        {1.10, {1.000, 1.000, 0.000, 1.000, 1.000, 1.000}},
-    };
-    const NSUInteger count = sizeof(samples) / sizeof(samples[0]);
-    CGFloat blend = fmin(fmax((distance - 0.25) / 0.75, 0.0), 1.0);
-    CGFloat interpolated[6];
-    for (NSUInteger component = 0; component < 6; component++) {
-        CGFloat sampleTime = component == 2 || component == 3
-            ? elapsed * 0.28 / (0.25 + 0.03 * blend) : elapsed;
-        NSUInteger index = 0;
-        while (index + 2 < count && sampleTime > samples[index + 1].time) index++;
-        NSUInteger previous = index > 0 ? index - 1 : index;
-        NSUInteger following = MIN(index + 2, count - 1);
-        CGFloat duration = samples[index + 1].time - samples[index].time;
-        CGFloat progress = fmin(fmax((sampleTime - samples[index].time) / duration, 0.0), 1.0);
-        CGFloat squared = progress * progress;
-        CGFloat cubed = squared * progress;
-        CGFloat start = samples[index].values[component];
-        CGFloat end = samples[index + 1].values[component];
-        CGFloat startSlope = index == 0 ? 0.0 :
-            (end - samples[previous].values[component]) /
-            (samples[index + 1].time - samples[previous].time);
-        CGFloat endSlope = following == index + 1 ? 0.0 :
-            (samples[following].values[component] - start) /
-            (samples[following].time - samples[index].time);
-        interpolated[component] = (2.0 * cubed - 3.0 * squared + 1.0) * start +
-            (cubed - 2.0 * squared + progress) * duration * startSlope +
-            (-2.0 * cubed + 3.0 * squared) * end +
-            (cubed - squared) * duration * endSlope;
-    }
-    values[0] = interpolated[4] + (interpolated[0] - interpolated[4]) * blend;
-    values[1] = interpolated[5] + (interpolated[1] - interpolated[5]) * blend;
-    values[2] = fmin(fmax(interpolated[2], 0.0), 1.0);
-    values[3] = fmin(fmax(interpolated[3], 0.0), 1.0);
-}
-
-static inline CGFloat LGTabBarSpringStep(CGFloat current,
-                                         CGFloat target,
-                                         CGFloat *velocity,
-                                         CGFloat response,
-                                         CGFloat dampingRatio,
-                                         CGFloat dt) {
-    CGFloat remaining = fmin(fmax(dt, 0.0), 1.0 / 30.0);
-    while (remaining > 0.0) {
-        CGFloat step = fmin(remaining, 1.0 / 120.0);
-        CGFloat omega = 2.0 * M_PI / response;
-        CGFloat acceleration =
-            (target - current) * omega * omega -
-            2.0 * dampingRatio * omega * (*velocity);
-        *velocity += acceleration * step;
-        current += *velocity * step;
-        remaining -= step;
-    }
-    return current;
-}
 
 - (void)start {
     if (self.displayLink) return;
@@ -325,20 +205,22 @@ static inline CGFloat LGTabBarSpringStep(CGFloat current,
     [self.displayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
 }
 
+- (void)arrive {
+    void (^callback)(void) = self.onArrival;
+    self.onArrival = nil;
+    if (callback) callback();
+}
+
 - (void)stop {
     [self.displayLink invalidate];
     self.displayLink = nil;
     self.lastDisplayTime = 0.0;
     LGApplyTabBarNudge(self.bar, 0.0, 1.0);
-    if (self.onArrival) {
-        void (^callback)(void) = self.onArrival;
-        self.onArrival = nil;
-        callback();
-    }
+    [self arrive];
 }
 
 - (void)tick:(CADisplayLink *)link {
-    LGLiveBackdropView *lens = self.lens;
+    LGSelectionLensView *lens = self.lens;
     UITabBar *bar = self.bar;
     if (!lens || !bar || lens.hidden) {
         [self stop];
@@ -346,16 +228,9 @@ static inline CGFloat LGTabBarSpringStep(CGFloat current,
     }
     CFTimeInterval dt = self.lastDisplayTime > 0.0
         ? link.timestamp - self.lastDisplayTime : 1.0 / 60.0;
+    if (dt > 0.05) LGTraceTabSwitch(bar, nil, @"lens-frame-gap", NSNotFound, self.requestSequence, dt * 1000);
     if (dt > 1.0 / 30.0) dt = 1.0 / 30.0;
     self.lastDisplayTime = link.timestamp;
-    BOOL barMotion = !LGTabBarUsesLandscapeMetrics(bar) && !UIAccessibilityIsReduceMotionEnabled();
-    CGFloat nudge = barMotion ? self.barTargetX : 0.0;
-    CGFloat blend = 1.0 - exp(-dt / 0.06);
-    self.barOffsetX += (nudge - self.barOffsetX) * blend;
-    CGFloat scale = barMotion && self.barPressed ? 1.05 : 1.0;
-    self.barScale += (scale - self.barScale) * blend;
-    if (fabs(self.barScale - 1.0) < 0.0001 && scale == 1.0) self.barScale = 1.0;
-    if (fabs(self.barOffsetX) < 0.01 && nudge == 0.0) self.barOffsetX = 0.0;
     LGLiquidRenderedState current =
         LGLiquidRenderedStateMake(self.renderedCenterX,
                                   CGSizeMake(self.renderedWidth,
@@ -366,37 +241,48 @@ static inline CGFloat LGTabBarSpringStep(CGFloat current,
                                              self.targetHeight));
     LGLiquidRenderedState next = current;
     BOOL tapMotion = !self.dragged;
-    next.centerX = LGTabBarSpringStep(current.centerX, target.centerX,
-                                      &_centerVelocity, tapMotion ? 0.38 : 0.16,
-                                      tapMotion ? 0.87 : 0.85, dt);
-    CGFloat response = tapMotion && self.active ? 0.55 : 0.20;
-    CGFloat damping = tapMotion || !self.active ? 1.0 : 0.8;
-    next.width = LGTabBarSpringStep(current.width, target.width,
+    next.centerX = LGLiquidSpringStep(current.centerX, target.centerX,
+                                      &_centerVelocity, tapMotion ? 0.38 : 0.21,
+                                      tapMotion ? 0.87 : 0.76, dt);
+    CGFloat response = tapMotion && self.active ? 0.55 : 0.24;
+    CGFloat damping = tapMotion || !self.active ? 1.0 : 0.72;
+    next.width = LGLiquidSpringStep(current.width, target.width,
                                     &_widthVelocity, response, damping, dt);
-    next.height = LGTabBarSpringStep(current.height, target.height,
+    next.height = LGLiquidSpringStep(current.height, target.height,
                                      &_heightVelocity, response, damping, dt);
     if (CACurrentMediaTime() - self.lastTouchTime > 0.025)
         self.velocityX *= exp(-dt / 0.045);
     CGFloat motionVelocity = self.active && self.dragged ? self.velocityX
         : fmax(fabs(self.centerVelocity), fabs(self.velocityX));
-    CGFloat deformationTarget = fmin(fmax(motionVelocity / 4700.0, -0.22), 0.16);
-    self.deformation = LGTabBarSpringStep(self.deformation, deformationTarget,
+    CGFloat deformationTarget = fmin(fmax(motionVelocity / 3900.0, -0.22), 0.16);
+    self.deformation = LGLiquidSpringStep(self.deformation, deformationTarget,
                                           &_deformationVelocity, 0.32, 0.40, dt);
     CGFloat deformation = fmin(fmax(self.deformation, -0.24), 0.17);
     CGFloat tapShape[4];
     CFTimeInterval now = CACurrentMediaTime();
     CGFloat tapElapsed = now - self.gestureStartTime;
-    tapElapsed = now >= self.tapCollapseTime ? 0.28 + now - self.tapCollapseTime
+    tapElapsed = !self.barPressed && now >= self.tapCollapseTime ? 0.28 + now - self.tapCollapseTime
                                              : MIN(tapElapsed, 0.28);
     CGFloat tapStrength = fmin(fabs(self.tapTravel) /
         MAX(self.restingTargetWidth * 3.6, 1.0), 1.0);
+    BOOL holdMotion = self.stationaryHold && tapMotion;
     if (tapMotion) {
-        LGTabBarTapShape(tapElapsed, tapStrength, tapShape);
+        LGLiquidTapShape(tapElapsed, tapStrength, tapShape);
         next.width = self.restingTargetWidth + 16.0 * tapShape[2];
         next.height = LGTabBarHighlightHeight(bar) + 16.0 * tapShape[2];
         self.widthVelocity = self.heightVelocity = 0.0;
         self.deformation = self.deformationVelocity = 0.0;
         deformation = 0.0;
+    }
+    if (holdMotion) {
+        self.holdAmount = self.barPressed
+            ? LGLiquidBoundsProgress(now - self.gestureStartTime, 1.0 / 30.0)
+            : self.releaseHoldAmount * (1.0 - LGLiquidBoundsProgress(now - self.releaseTime, 1.0 / 60.0));
+        next.width = self.restingTargetWidth + 16.0 * self.holdAmount;
+        next.height = LGTabBarHighlightHeight(bar) + 16.0 * self.holdAmount;
+        self.widthVelocity = self.heightVelocity = 0;
+        self.deformation = self.deformationVelocity = 0;
+        deformation = 0;
     }
     if (UIAccessibilityIsReduceMotionEnabled()) {
         next = target;
@@ -410,7 +296,7 @@ static inline CGFloat LGTabBarSpringStep(CGFloat current,
     CGFloat visibleHeight = next.height * (1.0 - deformation);
     CGFloat visibleCenter = next.centerX - deformation * MAX(next.width - 16.0, 1.0)
         * (deformation >= 0.0 ? 0.25 : 0.18);
-    if (tapMotion && !UIAccessibilityIsReduceMotionEnabled()) {
+    if (tapMotion && !holdMotion && !UIAccessibilityIsReduceMotionEnabled()) {
         CGFloat horizontal = self.tapTravel >= 0.0 ? tapShape[0] : tapShape[1];
         CGFloat vertical = self.tapTravel >= 0.0 ? tapShape[1] : tapShape[0];
         visibleWidth *= horizontal;
@@ -429,11 +315,7 @@ static inline CGFloat LGTabBarSpringStep(CGFloat current,
         if (collapseDue || timedOut) {
             self.awaitingTapDestination = NO;
             self.active = NO;
-            if (self.onArrival) {
-                void (^callback)(void) = self.onArrival;
-                self.onArrival = nil;
-                callback();
-            }
+            [self arrive];
             self.targetWidth = self.restingTargetWidth;
             self.targetHeight = LGTabBarHighlightHeight(bar);
             self.awaitingRestingShape = YES;
@@ -443,16 +325,11 @@ static inline CGFloat LGTabBarSpringStep(CGFloat current,
             self.destinationStartTime = CACurrentMediaTime();
         }
     }
-    UIView *highlight =
-        objc_getAssociatedObject(bar, kLGTabBarSelectedHighlightKey);
-    if (highlight) {
-        highlight.bounds = CGRectMake(0.0, 0.0, visibleWidth, visibleHeight);
-        highlight.center = CGPointMake(visibleCenter, pillMidY);
-        highlight.layer.cornerRadius = visibleHeight * 0.5;
-        highlight.hidden = NO;
-    }
+    UIView *highlight = LGTab(bar).highlight;
+    LGPlaceTabBarHighlight(highlight, CGPointMake(visibleCenter, pillMidY), CGSizeMake(visibleWidth, visibleHeight));
+    highlight.hidden = NO;
     if (tapMotion) {
-        CGFloat opacity = UIAccessibilityIsReduceMotionEnabled() ? 1.0 : tapShape[3];
+        CGFloat opacity = UIAccessibilityIsReduceMotionEnabled() ? 1.0 : holdMotion ? 1.0 - self.holdAmount : tapShape[3];
         highlight.alpha = opacity;
         lens.alpha = 1.0 - opacity;
     } else if (self.active) {
@@ -467,21 +344,20 @@ static inline CGFloat LGTabBarSpringStep(CGFloat current,
             ? 1.0 - remaining / self.collapseStartDistance : 1.0;
         progress = fmin(fmax(progress, 0.0), 1.0);
         CGFloat handoff = tapMotion ? tapShape[3] : progress * progress * (3.0 - 2.0 * progress);
+        if (holdMotion) handoff = 1.0 - self.holdAmount;
         if (UIAccessibilityIsReduceMotionEnabled()) handoff = 1.0;
         highlight.alpha = handoff;
         lens.alpha = 1.0 - handoff;
-        UIView *blueOverlay = LGTabBarBlueOverlay(bar, NO);
-        blueOverlay.alpha = 1.0;
+        LGTab(bar).overlay.alpha = 1.0;
         BOOL settled =
-            (!tapMotion || tapElapsed >= 0.95 || UIAccessibilityIsReduceMotionEnabled()) &&
+            (!tapMotion || (holdMotion ? self.holdAmount <= 0.001 : tapElapsed >= 0.95) || UIAccessibilityIsReduceMotionEnabled()) &&
             fabs(next.centerX - self.targetCenterX) < 0.75 &&
             fabs(next.width - self.targetWidth) < 0.75 &&
             fabs(next.height - self.targetHeight) < 0.75 &&
             (UIAccessibilityIsReduceMotionEnabled() ||
              (fabs(self.centerVelocity) < 2.0 &&
               fabs(self.widthVelocity) < 2.0 && fabs(self.heightVelocity) < 2.0 &&
-              fabs(self.deformation) < 0.001 && fabs(self.deformationVelocity) < 0.02)) &&
-            fabs(self.barOffsetX) < 0.05 && fabs(self.barScale - 1.0) < 0.001;
+              fabs(self.deformation) < 0.001 && fabs(self.deformationVelocity) < 0.02));
         BOOL timedOut =
             CACurrentMediaTime() - self.destinationStartTime > 0.80;
         if (settled || timedOut) {
@@ -489,41 +365,14 @@ static inline CGFloat LGTabBarSpringStep(CGFloat current,
             LGFinalizeTabBarSelection(bar, lens, self);
         }
     }
-    if (self.displayLink)
-        LGApplyTabBarNudge(bar, self.barOffsetX, self.barScale);
 }
 
 @end
 
-static BOOL LGIsCarPlayView(UIView *view) {
-    if (!view) return NO;
-    if (view.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomCarPlay) return YES;
-    UIWindow *window = view.window;
-    if (window) {
-        if (window.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomCarPlay) return YES;
-        if (window.screen.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomCarPlay) return YES;
-        NSString *winClass = NSStringFromClass(window.class);
-        if ([winClass containsString:@"CarPlay"] || [winClass hasPrefix:@"CP"]) return YES;
-        if (@available(iOS 13.0, *)) {
-            UIScene *scene = window.windowScene;
-            if (scene) {
-                if ([scene.session.role containsString:@"CarPlay"]) return YES;
-                if ([NSStringFromClass(scene.class) containsString:@"CarPlay"]) return YES;
-            }
-        }
-    }
-    return NO;
-}
-
 static BOOL LGIsCarPlayController(UIViewController *vc) {
-    if (!vc) return NO;
-    if (vc.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomCarPlay) return YES;
-    NSString *vcClass = NSStringFromClass(vc.class);
-    if ([vcClass containsString:@"CarPlay"] || [vcClass hasPrefix:@"CP"]) return YES;
-    if (@available(iOS 13.0, *)) {
-        if (vc.viewIfLoaded && LGIsCarPlayView(vc.viewIfLoaded)) return YES;
-    }
-    return NO;
+    NSString *name = NSStringFromClass(vc.class);
+    return vc.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomCarPlay ||
+        [name containsString:@"CarPlay"] || [name hasPrefix:@"CP"] || LGViewIsCarPlay(vc.viewIfLoaded);
 }
 
 static BOOL LGTabBarAllowed(void) {
@@ -531,9 +380,8 @@ static BOOL LGTabBarAllowed(void) {
     static BOOL excluded = NO;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        id stored = LGGlassPreferenceValue(@"TabBar.Exclusions");
-        id list = stored ?: @"TikTok\ncom.zhiliaoapp.musically";
-        excluded = LGProcessMatchesExclusionList(list);
+        excluded = LGProcessMatchesExclusionList(
+            LGGlassPreferenceValue(@"TabBar.Exclusions") ?: @"TikTok\ncom.zhiliaoapp.musically");
     });
     return !excluded;
 }
@@ -544,12 +392,8 @@ static CGFloat LGTabBarRequiredContentHeight(UITabBar *bar) {
            (landscape ? 8.0 : 10.0);
 }
 
-static CGFloat LGTabBarAppliedOverhang(UITabBar *bar) {
-    return [objc_getAssociatedObject(bar, kLGTabBarAppliedOverhangKey) doubleValue];
-}
-
 static CGRect LGTabBarPillFrame(UITabBar *bar) {
-    if (LGIsCarPlayView(bar)) {
+    if (LGViewIsCarPlay(bar)) {
         if (CGRectIsEmpty(bar.bounds)) return CGRectZero;
         return CGRectInset(bar.bounds, 4.0, 2.0);
     }
@@ -568,8 +412,12 @@ static CGRect LGTabBarPillFrame(UITabBar *bar) {
     CGFloat width = MIN(availableWidth, intrinsicWidth);
     CGFloat originX = (CGRectGetWidth(bar.bounds) - width) * 0.5;
     CGFloat safeBottom = bar.safeAreaInsets.bottom;
-    CGFloat bottom = CGRectGetHeight(bar.bounds)
-                   - (safeBottom > 0.0 ? safeBottom - 2.5 : bottomInset);
+    CGFloat gap = safeBottom > 0.0 ? safeBottom - 2.5 : bottomInset;
+    if (safeBottom > 0.0 && bar.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomPhone) {
+        CGFloat homeIndicatorCenterInset = landscape ? 8.5 : 10.5;
+        gap = homeIndicatorCenterInset * 2.0;
+    }
+    CGFloat bottom = CGRectGetHeight(bar.bounds) - gap;
     return LGTabBarPixelAlignedRect(
         bar,
         CGRectMake(originX, bottom - height, width, height));
@@ -577,7 +425,7 @@ static CGRect LGTabBarPillFrame(UITabBar *bar) {
 
 static CGRect LGTabBarPixelAlignedRect(UITabBar *bar, CGRect rect) {
     CGFloat scale = bar.window.screen.scale;
-    if (scale <= 0.0) scale = UIScreen.mainScreen.scale;
+    if (scale <= 0.0) scale = LGMainScreen().scale;
     if (scale <= 0.0) scale = 1.0;
     CGFloat minX = round(CGRectGetMinX(rect) * scale) / scale;
     CGFloat minY = round(CGRectGetMinY(rect) * scale) / scale;
@@ -588,7 +436,7 @@ static CGRect LGTabBarPixelAlignedRect(UITabBar *bar, CGRect rect) {
 
 static BOOL LGTabBarUsesLandscapeMetrics(UITabBar *bar) {
     if (!bar) return NO;
-    CGSize size = bar.window ? bar.window.bounds.size : UIScreen.mainScreen.bounds.size;
+    CGSize size = bar.window ? bar.window.bounds.size : LGMainScreen().bounds.size;
     return size.width > size.height;
 }
 
@@ -607,14 +455,10 @@ static CGFloat LGTabBarLensHeight(UITabBar *bar) {
     return LGTabBarHighlightHeight(bar) + 16.0;
 }
 
-static BOOL LGIsStockTabBar(UITabBar *bar) {
-    return bar && [bar isKindOfClass:UITabBar.class];
-}
-
 static BOOL LGTabBarCanReceiveTouches(UITabBar *bar) {
-    if (!LGTabBarAllowed() || !LGIsStockTabBar(bar) || !bar.window ||
+    if (!LGTabBarAllowed() || !bar || !bar.window ||
         bar.hidden || bar.alpha < 0.01 || !bar.userInteractionEnabled ||
-        LGIsCarPlayView(bar)) return NO;
+        LGViewIsCarPlay(bar)) return NO;
 
     for (UIView *view = bar.superview; view; view = view.superview) {
         if (view.hidden || view.alpha < 0.01) return NO;
@@ -622,17 +466,6 @@ static BOOL LGTabBarCanReceiveTouches(UITabBar *bar) {
 
     CGRect windowFrame = [bar convertRect:bar.bounds toView:bar.window];
     return !CGRectIsEmpty(CGRectIntersection(windowFrame, bar.window.bounds));
-}
-
-static BOOL LGIsRTLBar(UITabBar *bar) {
-    if (@available(iOS 9.0, *)) {
-        if (bar && bar.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft)
-            return YES;
-        if ([UIView userInterfaceLayoutDirectionForSemanticContentAttribute:
-                bar ? bar.semanticContentAttribute : UISemanticContentAttributeUnspecified] == UIUserInterfaceLayoutDirectionRightToLeft)
-            return YES;
-    }
-    return [UIApplication sharedApplication].userInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
 }
 
 static NSArray<UIView *> *LGStockTabBarButtons(UITabBar *bar) {
@@ -643,104 +476,53 @@ static NSArray<UIView *> *LGStockTabBarButtons(UITabBar *bar) {
     for (UIView *view in bar.subviews) {
         if ([view isKindOfClass:buttonClass]) [buttons addObject:view];
     }
-    const BOOL isRTL = LGIsRTLBar(bar);
+    const BOOL isRTL = LGViewIsRTL(bar);
     [buttons sortUsingComparator:^NSComparisonResult(UIView *left, UIView *right) {
-        CGFloat leftX = left.center.x;
-        CGFloat rightX = right.center.x;
-        if (isRTL) {
-            if (leftX > rightX) return NSOrderedAscending;
-            if (leftX < rightX) return NSOrderedDescending;
-        } else {
-            if (leftX < rightX) return NSOrderedAscending;
-            if (leftX > rightX) return NSOrderedDescending;
-        }
-        return NSOrderedSame;
+        return isRTL ? [@(right.center.x) compare:@(left.center.x)] : [@(left.center.x) compare:@(right.center.x)];
     }];
     return buttons;
 }
 
-static void LGRemoveTabBarInjection(UITabBar *bar) {
-    if (!bar) return;
-    BOOL injected =
-        [objc_getAssociatedObject(bar, kLGTabBarStylingKey) boolValue] ||
-        objc_getAssociatedObject(bar, kLGTabBarGlassKey) ||
-        objc_getAssociatedObject(bar, kLGTabBarVibranceKey) ||
-        objc_getAssociatedObject(bar, kLGTabBarSelectedHighlightKey) ||
-        objc_getAssociatedObject(bar, kLGTabBarSelectionGlassKey) ||
-        objc_getAssociatedObject(bar, kLGTabBarBlueOverlayKey);
-    if (!injected) return;
-
-    LGTabBarMotionState *state = LGTabBarMotionStateForBar(bar, NO);
-    [state stop];
-    state.active = NO;
-    state.awaitingTapDestination = NO;
-    state.awaitingRestingShape = NO;
-
-    NSArray<NSValue *> *keys = @[
-        [NSValue valueWithPointer:kLGTabBarGlassKey],
-        [NSValue valueWithPointer:kLGTabBarVibranceKey],
-        [NSValue valueWithPointer:kLGTabBarSelectedHighlightKey],
-        [NSValue valueWithPointer:kLGTabBarSelectionGlassKey],
-        [NSValue valueWithPointer:kLGTabBarBlueOverlayKey]
-    ];
-    for (NSValue *keyValue in keys) {
-        const void *key = keyValue.pointerValue;
-        UIView *view = objc_getAssociatedObject(bar, key);
-        [view removeFromSuperview];
-        objc_setAssociatedObject(bar, key, nil, OBJC_ASSOCIATION_ASSIGN);
-    }
-
+static UIView *LGTabBarStockBackground(UITabBar *bar) {
     Class backgroundClass = objc_getClass("_UIBarBackground");
-    for (UIView *view in bar.subviews) {
-        if (backgroundClass && [view isKindOfClass:backgroundClass]) {
-            NSNumber *originalHidden = objc_getAssociatedObject(
-                bar, kLGTabBarOriginalBackgroundHiddenKey);
-            if (originalHidden) view.hidden = originalHidden.boolValue;
-            break;
-        }
-    }
-    id storedTint = objc_getAssociatedObject(bar, kLGTabBarOriginalBarTintKey);
-    if (storedTint) {
-        bar.barTintColor = storedTint == NSNull.null ? nil : storedTint;
-        id storedBg = objc_getAssociatedObject(bar, kLGTabBarOriginalBackgroundColorKey);
-        bar.backgroundColor = storedBg == NSNull.null ? nil : storedBg;
-        objc_setAssociatedObject(bar, kLGTabBarOriginalBarTintKey, nil,
-                                 OBJC_ASSOCIATION_ASSIGN);
-        objc_setAssociatedObject(bar, kLGTabBarOriginalBackgroundColorKey, nil,
-                                 OBJC_ASSOCIATION_ASSIGN);
-    }
-    NSNumber *originalClips =
-        objc_getAssociatedObject(bar, kLGTabBarOriginalClipsKey);
-    NSNumber *originalMasks =
-        objc_getAssociatedObject(bar, kLGTabBarOriginalMasksKey);
-    if (originalClips) bar.clipsToBounds = originalClips.boolValue;
-    if (originalMasks) bar.layer.masksToBounds = originalMasks.boolValue;
-    objc_setAssociatedObject(bar, kLGTabBarOriginalBackgroundHiddenKey, nil,
-                             OBJC_ASSOCIATION_ASSIGN);
-    objc_setAssociatedObject(bar, kLGTabBarOriginalClipsKey, nil,
-                             OBJC_ASSOCIATION_ASSIGN);
-    objc_setAssociatedObject(bar, kLGTabBarOriginalMasksKey, nil,
-                             OBJC_ASSOCIATION_ASSIGN);
-    objc_setAssociatedObject(bar, kLGTabBarStylingKey, nil,
-                             OBJC_ASSOCIATION_ASSIGN);
-    objc_setAssociatedObject(bar, kLGTabBarAppearanceConfiguredKey, nil,
-                             OBJC_ASSOCIATION_ASSIGN);
-    objc_setAssociatedObject(bar, kLGTabBarInnerGlowKey, nil,
-                             OBJC_ASSOCIATION_ASSIGN);
+    for (UIView *view in bar.subviews)
+        if ([view isKindOfClass:backgroundClass]) return view;
+    return nil;
 }
 
-static void LGCollectTabBarContentViews(UIView *root,
-                                        NSMutableArray<UIView *> *content,
-                                        NSUInteger depth) {
-    if (!root || depth > 5) return;
-    for (UIView *view in root.subviews) {
-        NSString *className = NSStringFromClass(view.class);
-        if ([className isEqualToString:@"UITabBarSwappableImageView"] ||
-            [className isEqualToString:@"UITabBarButtonLabel"]) {
-            [content addObject:view];
-        }
-        LGCollectTabBarContentViews(view, content, depth + 1);
+static void LGRemoveTabBarInjection(UITabBar *bar) {
+    LGTabBarState *tab = LGTab(bar);
+    LGUpdateTabBarBottomFade(bar, CGRectZero, NO);
+    if (!tab.styling && !tab.glass && !tab.vibrance && !tab.highlight && !tab.lens && !tab.overlay) return;
+
+    [tab.motion stop];
+    tab.motion.active = tab.motion.awaitingTapDestination = tab.motion.awaitingRestingShape = NO;
+    for (NSString *key in @[@"glass", @"vibrance", @"highlight", @"lens", @"overlay"]) {
+        [[tab valueForKey:key] removeFromSuperview];
+        [tab setValue:nil forKey:key];
     }
+    if (tab.originalBackgroundHidden)
+        LGTabBarStockBackground(bar).hidden = tab.originalBackgroundHidden.boolValue;
+    if (tab.originalBarTint) {
+        bar.barTintColor = tab.originalBarTint == NSNull.null ? nil : tab.originalBarTint;
+        bar.backgroundColor = tab.originalBackgroundColor == NSNull.null ? nil : tab.originalBackgroundColor;
+    }
+    if (tab.originalClips) bar.clipsToBounds = tab.originalClips.boolValue;
+    tab.originalBarTint = tab.originalBackgroundColor = nil;
+    tab.originalBackgroundHidden = tab.originalClips = nil;
+    tab.styling = tab.appearanceConfigured = NO;
+    tab.glow = nil;
+    tab.animator = nil;
+}
+
+static NSArray<UIView *> *LGTabBarContentViews(UIView *button) {
+    NSMutableArray<UIView *> *content = [NSMutableArray array];
+    LGFindDescendant(button, ^BOOL(UIView *view) {
+        if (isExactClass(view, @"UITabBarSwappableImageView") || isExactClass(view, @"UITabBarButtonLabel"))
+            [content addObject:view];
+        return NO;
+    });
+    return content;
 }
 
 static void LGApplyTabBarGlyphColor(UITabBar *bar, UIColor *color) {
@@ -748,10 +530,8 @@ static void LGApplyTabBarGlyphColor(UITabBar *bar, UIColor *color) {
     NSUInteger selectedIndex = [bar.items indexOfObjectIdenticalTo:bar.selectedItem];
     [buttons enumerateObjectsUsingBlock:^(UIView *button, NSUInteger index,
                                           __unused BOOL *stop) {
-        NSMutableArray<UIView *> *content = [NSMutableArray array];
-        LGCollectTabBarContentViews(button, content, 0);
         UIColor *glyphColor = index == selectedIndex ? bar.tintColor : color;
-        for (UIView *view in content) {
+        for (UIView *view in LGTabBarContentViews(button)) {
             if (view.layer.compositingFilter) view.layer.compositingFilter = nil;
             if ([view isKindOfClass:UIImageView.class]) {
                 if (![((UIImageView *)view).tintColor isEqual:glyphColor])
@@ -769,7 +549,7 @@ static UIColor *LGTabBarAppearanceGlyphColor(UITabBar *bar) {
     if (style == UIUserInterfaceStyleUnspecified)
         style = bar.window.traitCollection.userInterfaceStyle;
     if (style == UIUserInterfaceStyleUnspecified)
-        style = UIScreen.mainScreen.traitCollection.userInterfaceStyle;
+        style = LGMainScreen().traitCollection.userInterfaceStyle;
     return style == UIUserInterfaceStyleDark
         ? UIColor.whiteColor : UIColor.blackColor;
 }
@@ -794,16 +574,10 @@ static BOOL LGTabBarButtonGeometryIsConstraintManaged(UIView *button) {
 
 static void LGCenterStockTabBarButtonContent(UIView *button) {
     if (LGTabBarButtonGeometryIsConstraintManaged(button)) return;
-    NSMutableArray<UIView *> *content = [NSMutableArray array];
-    LGCollectTabBarContentViews(button, content, 0);
-    if (!content.count) return;
-
+    NSArray<UIView *> *content = LGTabBarContentViews(button);
     CGRect contentBounds = CGRectNull;
-    for (UIView *view in content) {
-        CGRect rect = [view.superview convertRect:view.frame toView:button];
-        contentBounds = CGRectIsNull(contentBounds)
-            ? rect : CGRectUnion(contentBounds, rect);
-    }
+    for (UIView *view in content)
+        contentBounds = CGRectUnion(contentBounds, [view.superview convertRect:view.frame toView:button]);
     if (CGRectIsNull(contentBounds)) return;
 
     CGFloat offset = CGRectGetMidY(button.bounds) - CGRectGetMidY(contentBounds);
@@ -815,13 +589,6 @@ static void LGCenterStockTabBarButtonContent(UIView *button) {
     }
 }
 
-@interface LGTabBarGlyphCopy : NSObject
-@property (nonatomic, weak) UIView *source;
-@property (nonatomic, strong) UIView *view;
-@property (nonatomic, strong) CALayer *originalMask;
-@property (nonatomic, strong) CAShapeLayer *inverseMask;
-@end
-
 @implementation LGTabBarGlyphCopy
 - (void)dealloc {
     if (self.source.layer.mask == self.inverseMask) {
@@ -832,10 +599,6 @@ static void LGCenterStockTabBarButtonContent(UIView *button) {
 }
 @end
 
-@interface LGTabBarGlyphOverlay : UIView
-@property (nonatomic, strong) NSMapTable<UIView *, LGTabBarGlyphCopy *> *glyphs;
-@end
-
 @implementation LGTabBarGlyphOverlay
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
@@ -843,6 +606,8 @@ static void LGCenterStockTabBarButtonContent(UIView *button) {
         self.glyphs = [NSMapTable weakToStrongObjectsMapTable];
         self.userInteractionEnabled = NO;
         self.accessibilityElementsHidden = YES;
+        self.hidden = YES;
+        self.alpha = 0.0;
     }
     return self;
 }
@@ -856,6 +621,8 @@ static void LGCenterStockTabBarButtonContent(UIView *button) {
     for (LGTabBarGlyphCopy *copy in self.glyphs.objectEnumerator) {
         copy.view.hidden = hidden || copy.source.hidden;
         if (hidden) {
+            [copy.inverseMask removeAnimationForKey:@"lg.tabRelease.path"];
+            [copy.view.layer.mask removeAnimationForKey:@"lg.tabRelease.path"];
             if (copy.source.layer.mask == copy.inverseMask) {
                 copy.inverseMask.mask = nil;
                 copy.source.layer.mask = copy.originalMask;
@@ -869,43 +636,28 @@ static void LGCenterStockTabBarButtonContent(UIView *button) {
 @end
 
 static UIColor *LGTabBarAccentColor(UITabBar *bar) {
-    UIColor *stored = objc_getAssociatedObject(bar, kLGTabBarAccentColorKey);
-    if (stored) return stored;
-
-    UIColor *accent = bar.tintColor;
-    if (!accent) {
-        if (@available(iOS 13.0, *)) {
-            UITabBarItemStateAppearance *selected =
-                bar.standardAppearance.stackedLayoutAppearance.selected;
-            accent = selected.iconColor;
-            if (!accent) {
-                id titleColor = selected.titleTextAttributes[NSForegroundColorAttributeName];
-                if ([titleColor isKindOfClass:[UIColor class]]) accent = titleColor;
-            }
-        }
-    }
-    return accent ?: UIColor.systemBlueColor;
+    UITabBarItemStateAppearance *selected = bar.standardAppearance.stackedLayoutAppearance.selected;
+    id title = selected.titleTextAttributes[NSForegroundColorAttributeName];
+    return LGTab(bar).accentColor ?: bar.tintColor ?: selected.iconColor ?:
+        ([title isKindOfClass:UIColor.class] ? title : UIColor.systemBlueColor);
 }
 
-static UIView *LGTabBarBlueOverlay(UITabBar *bar, BOOL create) {
-    LGTabBarGlyphOverlay *overlay = objc_getAssociatedObject(bar, kLGTabBarBlueOverlayKey);
-    if (overlay || !create) return overlay;
-    overlay = [[LGTabBarGlyphOverlay alloc] initWithFrame:CGRectZero];
-    overlay.hidden = YES;
-    overlay.alpha = 0.0;
-    [bar addSubview:overlay];
-    objc_setAssociatedObject(bar, kLGTabBarBlueOverlayKey, overlay,
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    return overlay;
+// lens coords -> glyph coords
+static CGAffineTransform LGLensToSourceTransform(CALayer *lens, CALayer *source, CGPoint boundsOrigin) {
+    CGPoint origin = [source convertPoint:CGPointZero fromLayer:lens];
+    CGPoint x = [source convertPoint:CGPointMake(1.0, 0.0) fromLayer:lens];
+    CGPoint y = [source convertPoint:CGPointMake(0.0, 1.0) fromLayer:lens];
+    return CGAffineTransformMake(x.x - origin.x, x.y - origin.y, y.x - origin.x, y.y - origin.y,
+                                 origin.x - boundsOrigin.x, origin.y - boundsOrigin.y);
 }
 
 static void LGPositionTabBarBlueOverlay(UITabBar *bar,
-                                        LGLiveBackdropView *lens) {
-    LGTabBarGlyphOverlay *overlay = (LGTabBarGlyphOverlay *)LGTabBarBlueOverlay(bar, NO);
+                                        LGSelectionLensView *lens) {
+    LGTabBarGlyphOverlay *overlay = LGTab(bar).overlay;
     if (!overlay || !lens) return;
     NSMutableArray<UIView *> *content = [NSMutableArray array];
     for (UIView *button in LGStockTabBarButtons(bar))
-        LGCollectTabBarContentViews(button, content, 0);
+        [content addObjectsFromArray:LGTabBarContentViews(button)];
     for (UIView *source in overlay.glyphs.keyEnumerator.allObjects) {
         if (![content containsObject:source]) {
             [overlay.glyphs removeObjectForKey:source];
@@ -952,10 +704,9 @@ static void LGPositionTabBarBlueOverlay(UITabBar *bar,
             UIImageView *imageCopy = (UIImageView *)copy;
             UIImage *image = original.highlighted && original.highlightedImage
                 ? original.highlightedImage : original.image;
-            if (objc_getAssociatedObject(imageCopy, kLGTabBarGlyphSourceImageKey) != image) {
+            if (record.sourceImage != image) {
                 imageCopy.image = [image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
-                objc_setAssociatedObject(imageCopy, kLGTabBarGlyphSourceImageKey, image,
-                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                record.sourceImage = image;
             }
             if (![imageCopy.tintColor isEqual:accent]) imageCopy.tintColor = accent;
             if (imageCopy.contentMode != original.contentMode) imageCopy.contentMode = original.contentMode;
@@ -985,15 +736,11 @@ static void LGPositionTabBarBlueOverlay(UITabBar *bar,
             sourceLayer = source.layer;
             lensLayer = lens.layer;
         }
-        CGPoint origin = [sourceLayer convertPoint:CGPointZero fromLayer:lensLayer];
-        CGPoint horizontal = [sourceLayer convertPoint:CGPointMake(1.0, 0.0) fromLayer:lensLayer];
-        CGPoint vertical = [sourceLayer convertPoint:CGPointMake(0.0, 1.0) fromLayer:lensLayer];
-        CGAffineTransform transform = CGAffineTransformMake(
-            horizontal.x - origin.x, horizontal.y - origin.y,
-            vertical.x - origin.x, vertical.y - origin.y,
-            origin.x - CGRectGetMinX(source.bounds), origin.y - CGRectGetMinY(source.bounds));
+        CGAffineTransform transform = LGLensToSourceTransform(lensLayer, sourceLayer, source.bounds.origin);
         CGPathRef converted = CGPathCreateCopyByTransformingPath(path.CGPath, &transform);
         CAShapeLayer *mask = (CAShapeLayer *)copy.layer.mask;
+        [mask removeAnimationForKey:@"lg.tabRelease.path"];
+        [record.inverseMask removeAnimationForKey:@"lg.tabRelease.path"];
         mask.frame = copy.bounds;
         mask.path = converted;
         UIBezierPath *outside = [UIBezierPath bezierPathWithRect:
@@ -1011,36 +758,45 @@ static void LGPositionTabBarBlueOverlay(UITabBar *bar,
     [CATransaction commit];
 }
 
-static LGVibranceGlowView *LGTabBarInnerGlow(UITabBar *bar, BOOL create) {
-    if (!bar) return nil;
-    LGVibranceGlowView *glow = objc_getAssociatedObject(bar, kLGTabBarInnerGlowKey);
-    if (glow || !create) return glow;
-
-    LGLiveBackdropView *glass = objc_getAssociatedObject(bar, kLGTabBarGlassKey);
-    if (!glass) return nil;
-
-    glow = [[LGVibranceGlowView alloc] initWithFrame:glass.bounds];
+static LGVibranceGlowView *LGTabBarInnerGlow(UITabBar *bar) {
+    LGTabBarState *tab = LGTab(bar);
+    if (tab.glow || !tab.glass) return tab.glow;
+    LGVibranceGlowView *glow = [[LGVibranceGlowView alloc] initWithFrame:tab.glass.bounds];
+    glow.spreadsOnRelease = YES;
     glow.brightness = 0.12;
     glow.diameter = 280.0;
     glow.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    glow.userInteractionEnabled = NO;
-    glow.alpha = 0.0;
-    glow.hidden = YES;
+    [tab.glass addSubview:glow];
+    return tab.glow = glow;
+}
 
-    [glass addSubview:glow];
-    objc_setAssociatedObject(bar, kLGTabBarInnerGlowKey, glow, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    return glow;
+static void LGLogTabBarCapture(UITabBar *bar, NSString *phase) {
+    if (!bar.window || !LGDebugLoggingEnabled()) return;
+    LGLiveBackdropView *glass = LGTab(bar).glass;
+    CALayer *backdrop = glass.lgBackdropLayer;
+    CALayer *shownBar = bar.layer.presentationLayer ?: bar.layer;
+    CALayer *shownBackdrop = backdrop.presentationLayer ?: backdrop;
+    LGLog(@"[TAB-CAPTURE] time=%.6f phase=%@ bar=%p bounds=%@ transform=%@ shownTransform=%@ glass=%@ backdropBounds=%@ shownBackdropBounds=%@ backdropPosition=%@ shownBackdropPosition=%@ captureScale=%@ zoom=%@ filters=%@",
+        CFAbsoluteTimeGetCurrent(), phase, bar, NSStringFromCGRect(bar.bounds),
+        [NSValue valueWithCATransform3D:bar.layer.transform], [NSValue valueWithCATransform3D:shownBar.transform],
+        NSStringFromCGRect(glass.frame), NSStringFromCGRect(backdrop.bounds), NSStringFromCGRect(shownBackdrop.bounds),
+        NSStringFromCGPoint(backdrop.position), NSStringFromCGPoint(shownBackdrop.position),
+        [backdrop valueForKey:@"scale"], [backdrop valueForKey:@"zoom"], backdrop.filters);
 }
 
 static void LGApplyTabBarNudge(UITabBar *bar, CGFloat shiftX, CGFloat scale) {
     if (!bar) return;
-    NSValue *original = objc_getAssociatedObject(bar, kLGTabBarOriginalSublayerTransformKey);
+    BOOL reduceMotion = UIAccessibilityIsReduceMotionEnabled();
+    if (reduceMotion) {
+        shiftX = 0;
+        scale = 1;
+    }
+    NSValue *original = LGTab(bar).originalTransform;
     BOOL resting = shiftX == 0.0 && scale == 1.0;
     if (!original && resting) return;
     if (!original) {
         original = [NSValue valueWithCGAffineTransform:bar.transform];
-        objc_setAssociatedObject(bar, kLGTabBarOriginalSublayerTransformKey, original,
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        LGTab(bar).originalTransform = original;
     }
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -1049,255 +805,181 @@ static void LGApplyTabBarNudge(UITabBar *bar, CGFloat shiftX, CGFloat scale) {
                                 CGRectGetMinY(bar.bounds) + bar.layer.anchorPoint.y * CGRectGetHeight(bar.bounds));
     CGAffineTransform motion = CGAffineTransformMake(scale, 0.0, 0.0, scale,
         shiftX + (pivot.x - anchor.x) * (1.0 - scale), (pivot.y - anchor.y) * (1.0 - scale));
-    bar.transform = CGAffineTransformConcat(original.CGAffineTransformValue, motion);
+    CGAffineTransform target = CGAffineTransformConcat(original.CGAffineTransformValue, motion);
+    CGAffineTransform from = CATransform3DGetAffineTransform((bar.layer.presentationLayer ?: bar.layer).transform);
+    BOOL changed = !CGAffineTransformEqualToTransform(bar.transform, target);
+    if (changed) LGLogTabBarCapture(bar, resting ? @"before-idle" : @"before-hold");
+    bar.transform = target;
+    if (reduceMotion) {
+        [bar.layer removeAnimationForKey:@"lg.tabBar.motion"];
+    } else if (changed) {
+        NSMutableArray *values = [NSMutableArray array];
+        for (NSUInteger i = 0; i <= 36; i++) {
+            CGFloat progress = i == 36 ? 1 : 1 - exp(-(i / 100.0) / 0.06);
+            CGAffineTransform value = CGAffineTransformMake(
+                from.a + (target.a - from.a) * progress,
+                from.b + (target.b - from.b) * progress,
+                from.c + (target.c - from.c) * progress,
+                from.d + (target.d - from.d) * progress,
+                from.tx + (target.tx - from.tx) * progress,
+                from.ty + (target.ty - from.ty) * progress);
+            [values addObject:[NSValue valueWithCATransform3D:CATransform3DMakeAffineTransform(value)]];
+        }
+        CAKeyframeAnimation *animation = [CAKeyframeAnimation animationWithKeyPath:@"transform"];
+        animation.values = values;
+        animation.duration = 0.36;
+        [bar.layer addAnimation:animation forKey:@"lg.tabBar.motion"];
+    }
     [CATransaction commit];
+    if (changed && LGDebugLoggingEnabled()) {
+        __weak UITabBar *weakBar = bar;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 450 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            LGLogTabBarCapture(weakBar, resting ? @"idle-settled" : @"hold-settled");
+        });
+    }
     if (resting)
-        objc_setAssociatedObject(bar, kLGTabBarOriginalSublayerTransformKey, nil, OBJC_ASSOCIATION_ASSIGN);
+        LGTab(bar).originalTransform = nil;
 }
 
 static void LGConfigureTabBarAppearance(UITabBar *bar) {
-    if (!bar || !LGTabBarAllowed() || !LGIsStockTabBar(bar) || LGIsCarPlayView(bar)) return;
-    if ([objc_getAssociatedObject(bar, kLGTabBarAppearanceConfiguredKey) boolValue]) return;
-    objc_setAssociatedObject(bar, kLGTabBarAppearanceConfiguredKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (LGTab(bar).appearanceConfigured || LGViewIsCarPlay(bar)) return;
+    LGTab(bar).appearanceConfigured = YES;
 
-    UIColor *fallback = LGTabBarAppearanceGlyphColor(bar);
-    bar.unselectedItemTintColor = fallback;
-    if (@available(iOS 13.0, *)) {
-        UITabBarAppearance *appearance = bar.standardAppearance;
-        if (!appearance) appearance = [[UITabBarAppearance alloc] init];
-        else appearance = [appearance copy];
-        appearance.stackedLayoutAppearance.normal.iconColor = fallback;
-        NSMutableDictionary *stackedAttrs = [appearance.stackedLayoutAppearance.normal.titleTextAttributes mutableCopy] ?: [NSMutableDictionary dictionary];
-        stackedAttrs[NSForegroundColorAttributeName] = fallback;
-        appearance.stackedLayoutAppearance.normal.titleTextAttributes = stackedAttrs;
-
-        appearance.inlineLayoutAppearance.normal.iconColor = fallback;
-        NSMutableDictionary *inlineAttrs = [appearance.inlineLayoutAppearance.normal.titleTextAttributes mutableCopy] ?: [NSMutableDictionary dictionary];
-        inlineAttrs[NSForegroundColorAttributeName] = fallback;
-        appearance.inlineLayoutAppearance.normal.titleTextAttributes = inlineAttrs;
-
-        appearance.compactInlineLayoutAppearance.normal.iconColor = fallback;
-        NSMutableDictionary *compactAttrs = [appearance.compactInlineLayoutAppearance.normal.titleTextAttributes mutableCopy] ?: [NSMutableDictionary dictionary];
-        compactAttrs[NSForegroundColorAttributeName] = fallback;
-        appearance.compactInlineLayoutAppearance.normal.titleTextAttributes = compactAttrs;
-
-        bar.standardAppearance = appearance;
-        if (@available(iOS 15.0, *)) {
-            bar.scrollEdgeAppearance = appearance;
-        }
+    UIColor *color = LGTabBarAppearanceGlyphColor(bar);
+    bar.unselectedItemTintColor = color;
+    UITabBarAppearance *appearance = [bar.standardAppearance copy] ?: [UITabBarAppearance new];
+    for (UITabBarItemAppearance *layout in @[appearance.stackedLayoutAppearance, appearance.inlineLayoutAppearance,
+                                             appearance.compactInlineLayoutAppearance]) {
+        NSMutableDictionary *attributes = [layout.normal.titleTextAttributes mutableCopy] ?: [NSMutableDictionary dictionary];
+        attributes[NSForegroundColorAttributeName] = color;
+        layout.normal.iconColor = color;
+        layout.normal.titleTextAttributes = attributes;
     }
+    bar.standardAppearance = appearance;
+    if (@available(iOS 15.0, *)) bar.scrollEdgeAppearance = appearance;
 }
 
-static void LGStyleStockTabBar(UITabBar *bar) {
-    if ([objc_getAssociatedObject(bar, kLGTabBarNativeLayoutKey) boolValue]) return;
-    if (!LGTabBarAllowed()) {
-        LGRemoveTabBarInjection(bar);
-        return;
-    }
-    if (!LGIsStockTabBar(bar) || !bar.window ||
-        [objc_getAssociatedObject(bar, kLGTabBarStylingKey) boolValue]) return;
-
-    if (!LGIsCarPlayView(bar)) {
-        LGConfigureTabBarAppearance(bar);
-    }
-
-    objc_setAssociatedObject(bar, kLGTabBarStylingKey, @YES,
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-
-    objc_setAssociatedObject(bar, kLGTabBarOriginalClipsKey,
-                             @(bar.clipsToBounds),
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(bar, kLGTabBarOriginalMasksKey,
-                             @(bar.layer.masksToBounds),
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+static void LGLayoutTabBarGlass(UITabBar *bar, LGTabBarState *tab) {
+    tab.originalClips = @(bar.clipsToBounds);
     if (bar.clipsToBounds) bar.clipsToBounds = NO;
-    if (bar.layer.masksToBounds) bar.layer.masksToBounds = NO;
 
-    UIView *stockBackground = nil;
-    Class backgroundClass = objc_getClass("_UIBarBackground");
-    for (UIView *view in bar.subviews) {
-        if (backgroundClass && [view isKindOfClass:backgroundClass]) {
-            stockBackground = view;
-            break;
-        }
-    }
+    UIView *stockBackground = LGTabBarStockBackground(bar);
     if (stockBackground) {
-        objc_setAssociatedObject(bar, kLGTabBarOriginalBackgroundHiddenKey,
-                                 @(stockBackground.hidden),
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        tab.originalBackgroundHidden = @(stockBackground.hidden);
         stockBackground.hidden = YES;
     }
 
     if (object_getClass(bar) == objc_getClass("UITabBar")) {
         UIColor *clear = [UIColor colorWithRed:0.0 green:0.0 blue:0.0 alpha:0.0];
-        if (!objc_getAssociatedObject(bar, kLGTabBarOriginalBarTintKey)) {
-            objc_setAssociatedObject(bar, kLGTabBarOriginalBarTintKey,
-                                     bar.barTintColor ?: NSNull.null,
-                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            objc_setAssociatedObject(bar, kLGTabBarOriginalBackgroundColorKey,
-                                     bar.backgroundColor ?: NSNull.null,
-                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (!tab.originalBarTint) {
+            tab.originalBarTint = bar.barTintColor ?: NSNull.null;
+            tab.originalBackgroundColor = bar.backgroundColor ?: NSNull.null;
         }
-        if (!CGColorEqualToColor(bar.barTintColor.CGColor, clear.CGColor))
-            bar.barTintColor = clear;
-        if (!CGColorEqualToColor(bar.backgroundColor.CGColor, clear.CGColor))
-            bar.backgroundColor = clear;
+        if (!CGColorEqualToColor(bar.barTintColor.CGColor, clear.CGColor)) bar.barTintColor = clear;
+        if (!CGColorEqualToColor(bar.backgroundColor.CGColor, clear.CGColor)) bar.backgroundColor = clear;
     }
 
     CGRect pillFrame = LGTabBarPillFrame(bar);
-    if (CGRectIsEmpty(pillFrame)) {
-        objc_setAssociatedObject(bar, kLGTabBarStylingKey, nil,
-                                 OBJC_ASSOCIATION_ASSIGN);
-        return;
-    }
-    const CGFloat height = CGRectGetHeight(pillFrame);
+    if (CGRectIsEmpty(pillFrame)) return;
+    const CGFloat radius = CGRectGetHeight(pillFrame) * 0.5;
 
-    LGVibranceView *vibrance = objc_getAssociatedObject(bar, kLGTabBarVibranceKey);
-    if (!vibrance) {
-        vibrance = [[LGVibranceView alloc] initWithFrame:pillFrame];
-        if (vibrance) {
-            vibrance.userInteractionEnabled = NO;
-            [bar insertSubview:vibrance atIndex:0];
-            objc_setAssociatedObject(bar, kLGTabBarVibranceKey, vibrance,
-                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
+    if (!tab.vibrance) {
+        tab.vibrance = [[LGVibranceView alloc] initWithFrame:pillFrame];
+        [bar insertSubview:tab.vibrance atIndex:0];
     }
-    if (vibrance && CGAffineTransformIsIdentity(vibrance.transform) &&
-        !CGRectEqualToRect(vibrance.frame, pillFrame)) {
-        vibrance.frame = pillFrame;
-        vibrance.layer.cornerRadius = height * 0.5;
-        [vibrance applyFilters];
+    if (CGAffineTransformIsIdentity(tab.vibrance.transform) && !CGRectEqualToRect(tab.vibrance.frame, pillFrame)) {
+        tab.vibrance.frame = pillFrame;
+        tab.vibrance.layer.cornerRadius = radius;
+        [tab.vibrance applyFilters];
     }
 
-    LGLiveBackdropView *glass = objc_getAssociatedObject(bar, kLGTabBarGlassKey);
-    if (!glass) {
-        glass = LGCreateRegisteredGlass(pillFrame, nil, @"TabBar");
-        if (glass) {
-            glass.userInteractionEnabled = NO;
-            if (vibrance) [bar insertSubview:glass aboveSubview:vibrance];
-            else [bar insertSubview:glass atIndex:0];
-            objc_setAssociatedObject(bar, kLGTabBarGlassKey, glass,
-                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
+    if (!tab.glass) {
+        tab.glass = LGCreateRegisteredGlass(pillFrame, nil, @"TabBar");
+        tab.glass.userInteractionEnabled = NO;
+        if (tab.glass) [bar insertSubview:tab.glass aboveSubview:tab.vibrance];
     }
-    if (glass && CGAffineTransformIsIdentity(glass.transform) &&
-        !CGRectEqualToRect(glass.frame, pillFrame)) {
+    LGLiveBackdropView *glass = tab.glass;
+    if (glass && CGAffineTransformIsIdentity(glass.transform) && !CGRectEqualToRect(glass.frame, pillFrame)) {
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         glass.frame = pillFrame;
         [glass.layer setNeedsDisplay];
         [CATransaction commit];
         [glass applyFilters];
-        NSUInteger generation =
-            [objc_getAssociatedObject(bar, kLGTabBarGeometryGenerationKey)
-                unsignedIntegerValue] + 1;
-        objc_setAssociatedObject(bar, kLGTabBarGeometryGenerationKey,
-                                 @(generation),
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        __weak UITabBar *weakBar = bar;
+        NSUInteger generation = ++tab.geometryGeneration;
+        __weak LGTabBarState *weakTab = tab;
         __weak LGLiveBackdropView *weakGlass = glass;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC),
-                       dispatch_get_main_queue(), ^{
-            UITabBar *strongBar = weakBar;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
             LGLiveBackdropView *strongGlass = weakGlass;
-            if (!strongBar || !strongGlass.window ||
-                [objc_getAssociatedObject(strongBar,
-                    kLGTabBarGeometryGenerationKey) unsignedIntegerValue] !=
-                    generation) return;
+            if (!strongGlass.window || weakTab.geometryGeneration != generation) return;
             [strongGlass.layer setNeedsDisplay];
             [strongGlass applyFilters];
         });
     }
-    if (glass && fabs(glass.layer.cornerRadius - height * 0.5) > 0.01)
-        glass.layer.cornerRadius = height * 0.5;
-    if (@available(iOS 13.0, *)) glass.layer.cornerCurve = kCACornerCurveContinuous;
+    if (fabs(glass.layer.cornerRadius - radius) > 0.01) glass.layer.cornerRadius = radius;
+    glass.layer.cornerCurve = kCACornerCurveContinuous;
     glass.layer.masksToBounds = YES;
-
-    if (LGIsCarPlayView(bar)) {
-        objc_setAssociatedObject(bar, kLGTabBarStylingKey, nil,
-                                 OBJC_ASSOCIATION_ASSIGN);
-        return;
-    }
+    if (LGViewIsCarPlay(bar)) return;
 
     NSArray<UIView *> *buttons = LGStockTabBarButtons(bar);
     if (buttons.count) {
-        UIView *highlight =
-            objc_getAssociatedObject(bar, kLGTabBarSelectedHighlightKey);
-        if (!highlight) {
-            highlight = [[LGBlurView alloc] initWithFrame:CGRectZero blurRadius:1.5];
-            highlight.userInteractionEnabled = NO;
-            highlight.layer.masksToBounds = YES;
-            if (@available(iOS 13.0, *)) {
-                highlight.layer.cornerCurve = kCACornerCurveContinuous;
-            }
-            if (glass) [bar insertSubview:highlight aboveSubview:glass];
-            else [bar insertSubview:highlight atIndex:0];
-            objc_setAssociatedObject(bar, kLGTabBarSelectedHighlightKey,
-                                     highlight,
-                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (!tab.highlight) {
+            tab.highlight = [[LGBlurView alloc] initWithFrame:CGRectZero blurRadius:1.5];
+            tab.highlight.userInteractionEnabled = NO;
+            tab.highlight.layer.masksToBounds = YES;
+            tab.highlight.layer.cornerCurve = kCACornerCurveContinuous;
+            if (glass) [bar insertSubview:tab.highlight aboveSubview:glass];
+            else [bar insertSubview:tab.highlight atIndex:0];
         }
-        LGTabBarMotionState *motion = LGTabBarMotionStateForBar(bar, NO);
-        BOOL transitioning = motion &&
-            (motion.active || motion.awaitingTapDestination ||
-             motion.awaitingRestingShape);
-        NSUInteger selectedIndex = [bar.items indexOfObjectIdenticalTo:bar.selectedItem];
-        if (selectedIndex != NSNotFound && selectedIndex < buttons.count) {
-            BOOL dark = bar.traitCollection.userInterfaceStyle ==
-                        UIUserInterfaceStyleDark;
-            if (!transitioning) {
-                UIView *selectedButton = buttons[selectedIndex];
-                CGRect buttonFrame = [selectedButton.superview
-                    convertRect:selectedButton.frame toView:bar];
-                CGRect highlightBounds = CGRectMake(0.0, 0.0,
-                                                    CGRectGetWidth(buttonFrame),
-                                                    LGTabBarHighlightHeight(bar));
-                CGPoint highlightCenter = CGPointMake(CGRectGetMidX(buttonFrame),
-                                                      CGRectGetMidY(pillFrame));
-                if (!CGRectEqualToRect(highlight.bounds, highlightBounds))
-                    highlight.bounds = highlightBounds;
-                if (!CGPointEqualToPoint(highlight.center, highlightCenter))
-                    highlight.center = highlightCenter;
-                if (fabs(highlight.layer.cornerRadius -
-                         LGTabBarHighlightHeight(bar) * 0.5) > 0.01)
-                    highlight.layer.cornerRadius = LGTabBarHighlightHeight(bar) * 0.5;
-                highlight.backgroundColor =
-                    [UIColor colorWithWhite:dark ? 1.0 : 0.0
-                                      alpha:dark ? 0.10 : 0.06];
-                highlight.alpha = 1.0;
-                highlight.hidden = NO;
-            } else {
-                highlight.hidden = NO;
-                if (!motion.awaitingRestingShape) highlight.alpha = 0.0;
-            }
-        } else {
-            highlight.hidden = YES;
+        NSUInteger selected = [bar.items indexOfObjectIdenticalTo:bar.selectedItem];
+        LGTabBarMotionState *motion = tab.motion;
+        tab.highlight.hidden = selected >= buttons.count;
+        if (selected < buttons.count && !motion.active && !motion.awaitingTapDestination && !motion.awaitingRestingShape) {
+            CGRect buttonFrame = [buttons[selected].superview convertRect:buttons[selected].frame toView:bar];
+            LGPlaceTabBarHighlight(tab.highlight, CGPointMake(CGRectGetMidX(buttonFrame), CGRectGetMidY(pillFrame)),
+                                   CGSizeMake(CGRectGetWidth(buttonFrame), LGTabBarHighlightHeight(bar)));
+            BOOL dark = LGTraitsAreDark(bar.traitCollection);
+            tab.highlight.backgroundColor = [UIColor colorWithWhite:dark ? 1.0 : 0.0 alpha:dark ? 0.10 : 0.06];
+            tab.highlight.alpha = 1.0;
         }
     }
 
-    LGTabBarInnerGlow(bar, YES);
+    LGVibranceGlowView *glow = LGTabBarInnerGlow(bar);
+    if (glow.layer.cornerRadius != glass.layer.cornerRadius) glow.layer.cornerRadius = glass.layer.cornerRadius;
+    if (![glow.layer.cornerCurve isEqualToString:glass.layer.cornerCurve])
+        glow.layer.cornerCurve = glass.layer.cornerCurve;
     LGApplyTabBarGlyphColor(bar, LGTabBarAppearanceGlyphColor(bar));
+    LGUpdateTabBarBottomFade(bar, pillFrame, YES);
+}
 
-    objc_setAssociatedObject(bar, kLGTabBarStylingKey, nil,
-                             OBJC_ASSOCIATION_ASSIGN);
+static void LGStyleStockTabBar(UITabBar *bar) {
+    LGTabBarState *tab = LGTab(bar);
+    if (tab.nativeLayout) return;
+    if (!LGTabBarAllowed()) {
+        LGRemoveTabBarInjection(bar);
+        return;
+    }
+    if (!bar.window || tab.styling) return;
+    LGConfigureTabBarAppearance(bar);
+    tab.styling = YES;
+    LGLayoutTabBarGlass(bar, tab);
+    tab.styling = NO;
 }
 
 static UITabBar *LGTabBarForButton(UIView *button) {
-    for (UIView *view = button.superview; view; view = view.superview) {
-        if ([view isKindOfClass:[UITabBar class]]) return (UITabBar *)view;
-    }
-    return nil;
+    return LGAncestorOfClass(button, UITabBar.class);
 }
 
 static BOOL LGTabBarRemapButtonFrame(UIView *button, CGRect *frame) {
-    if (!button || !LGTabBarAllowed() || LGIsCarPlayView(button)) return NO;
+    if (!button || !LGTabBarAllowed() || LGViewIsCarPlay(button)) return NO;
     UITabBar *bar = LGTabBarForButton(button);
-    if (!bar || !LGIsStockTabBar(bar) || !bar.window || LGIsCarPlayView(bar)) return NO;
-    if (!objc_getAssociatedObject(bar, kLGTabBarGlassKey)) return NO;
+    if (!bar || !bar || !bar.window || LGViewIsCarPlay(bar)) return NO;
+    if (!LGTab(bar).glass) return NO;
 
     CGFloat barWidth = CGRectGetWidth(bar.bounds);
     if (barWidth < 1.0) return NO;
 
-    if ([objc_getAssociatedObject(bar, kLGTabBarNativeLayoutKey) boolValue]) {
+    if (LGTab(bar).nativeLayout) {
         objc_setAssociatedObject(button, kLGTabBarOriginalButtonFrameKey,
                                  [NSValue valueWithCGRect:*frame],
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1317,13 +999,10 @@ static BOOL LGTabBarRemapButtonFrame(UIView *button, CGRect *frame) {
     if (CGRectIsEmpty(pill)) return NO;
     CGRect source = CGRectNull;
     for (UIView *tabButton in LGStockTabBarButtons(bar)) {
-        NSValue *value = objc_getAssociatedObject(
-            tabButton, kLGTabBarOriginalButtonFrameKey);
-        if (!value) continue;
-        source = CGRectIsNull(source) ? value.CGRectValue
-                                     : CGRectUnion(source, value.CGRectValue);
+        NSValue *value = objc_getAssociatedObject(tabButton, kLGTabBarOriginalButtonFrameKey);
+        if (value) source = CGRectUnion(source, value.CGRectValue);
     }
-    if (CGRectIsNull(source) || CGRectGetWidth(source) < 1.0)
+    if (CGRectGetWidth(source) < 1.0)
         source = CGRectMake(0.0, 0.0, barWidth, CGRectGetHeight(*frame));
     CGFloat scale = CGRectGetWidth(pill) / CGRectGetWidth(source);
 
@@ -1341,7 +1020,7 @@ static BOOL LGTabBarRemapButtonFrame(UIView *button, CGRect *frame) {
     }
     CGFloat overhang = CGRectGetHeight(bar.bounds) + 0.5 >=
                        LGTabBarRequiredContentHeight(bar)
-        ? LGTabBarAppliedOverhang(bar) : 0.0;
+        ? LGTab(bar).appliedOverhang : 0.0;
     CGFloat height = MAX(1.0, CGRectGetHeight(*frame) - overhang);
     mapped.size.height = height;
     mapped.origin.y = CGRectGetMidY(pill) - height * 0.5;
@@ -1352,38 +1031,21 @@ static BOOL LGTabBarRemapButtonFrame(UIView *button, CGRect *frame) {
     return YES;
 }
 
-static void LGStopTabBarSelectionAnimation(LGLiveBackdropView *lens) {
-    UIViewPropertyAnimator *animator =
-        objc_getAssociatedObject(lens, kLGTabBarSelectionAnimatorKey);
-    [animator stopAnimation:YES];
-    objc_setAssociatedObject(lens, kLGTabBarSelectionAnimatorKey, nil,
-                             OBJC_ASSOCIATION_ASSIGN);
-}
-
-static LGLiveBackdropView *LGTabBarSelectionLens(UITabBar *bar) {
-    if (!LGTabBarAllowed() || !LGIsStockTabBar(bar)) return nil;
-    LGLiveBackdropView *lens =
-        objc_getAssociatedObject(bar, kLGTabBarSelectionGlassKey);
-    if (lens) return lens;
-
-    if (!lgHostEnabled(@"TabBarSelection")) return nil;
-    NSString *filterType = LGFilterTypeForHostPrefix(@"TabBarSelection");
-    if (!filterType) return nil;
-    lens = [[LGTabBarSelectionLensView alloc] initWithFrame:CGRectZero groupName:nil filterType:filterType];
-    if (!lens) return nil;
+static LGSelectionLensView *LGTabBarSelectionLens(UITabBar *bar) {
+    LGTabBarState *tab = LGTab(bar);
+    if (tab.lens || !lgHostEnabled(@"TabBarSelection")) return tab.lens;
+    LGSelectionLensView *lens = [[LGSelectionLensView alloc] initWithFrame:CGRectZero groupName:nil
+        filterType:LGFilterTypeForHostPrefix(@"TabBarSelection")];
     lgTrackGlass(lens, @"TabBarSelection", nil);
+    lgTrackGlass(lens.zoomView, @"TabBarSelection", nil);
     lens.userInteractionEnabled = NO;
     lens.hidden = YES;
     lens.alpha = 0.0;
     lens.layer.masksToBounds = NO;
-    if (@available(iOS 13.0, *)) lens.layer.cornerCurve = kCACornerCurveContinuous;
-
-    LGLiveBackdropView *base = objc_getAssociatedObject(bar, kLGTabBarGlassKey);
-    if (base) [bar insertSubview:lens aboveSubview:base];
+    lens.layer.cornerCurve = kCACornerCurveContinuous;
+    if (tab.glass) [bar insertSubview:lens aboveSubview:tab.glass];
     else [bar insertSubview:lens atIndex:0];
-    objc_setAssociatedObject(bar, kLGTabBarSelectionGlassKey, lens,
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    return lens;
+    return tab.lens = lens;
 }
 
 static CGRect LGTabBarLensFrameForButton(UITabBar *bar, UIView *button) {
@@ -1397,54 +1059,54 @@ static CGRect LGTabBarLensFrameForButton(UITabBar *bar, UIView *button) {
                       width, height);
 }
 
-static LGTabBarMotionState *LGTabBarMotionStateForBar(UITabBar *bar,
-                                                       BOOL create) {
-    LGTabBarMotionState *state =
-        objc_getAssociatedObject(bar, kLGTabBarMotionStateKey);
-    if (!state && create) {
-        state = [LGTabBarMotionState new];
-        state.bar = bar;
-        objc_setAssociatedObject(bar, kLGTabBarMotionStateKey, state,
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+static LGTabBarMotionState *LGTabBarMotion(UITabBar *bar) {
+    LGTabBarState *state = LGTab(bar);
+    if (!state.motion) {
+        state.motion = [LGTabBarMotionState new];
+        state.motion.bar = bar;
     }
-    return state;
+    return state.motion;
 }
 
-static BOOL LGTabBarMotionRange(UITabBar *bar, CGFloat *minimum,
-                                CGFloat *maximum) {
+static BOOL LGTabBarMotionRange(UITabBar *bar, CGFloat *minimum, CGFloat *maximum) {
     NSArray<UIView *> *buttons = LGStockTabBarButtons(bar);
     if (!buttons.count) return NO;
-    UIView *first = buttons.firstObject;
-    UIView *last = buttons.lastObject;
-    CGRect firstFrame = [first.superview convertRect:first.frame toView:bar];
-    CGRect lastFrame = [last.superview convertRect:last.frame toView:bar];
-    CGFloat x1 = CGRectGetMidX(firstFrame);
-    CGFloat x2 = CGRectGetMidX(lastFrame);
-    if (minimum) *minimum = MIN(x1, x2) - 6.0;
-    if (maximum) *maximum = MAX(x1, x2) + 6.0;
+    UIView *first = buttons.firstObject, *last = buttons.lastObject;
+    CGFloat x1 = CGRectGetMidX([first.superview convertRect:first.frame toView:bar]);
+    CGFloat x2 = CGRectGetMidX([last.superview convertRect:last.frame toView:bar]);
+    *minimum = MIN(x1, x2) - 6.0;
+    *maximum = MAX(x1, x2) + 6.0;
     return YES;
 }
 
 static void LGBeginTabBarLiquidMotion(UITabBar *bar,
-                                      LGLiveBackdropView *lens,
+                                      LGSelectionLensView *lens,
                                       UITabBarButton *button,
                                       UITouch *touch) {
 
-    LGTabBarMotionState *state = LGTabBarMotionStateForBar(bar, YES);
+    LGTabBarMotionState *state = LGTabBarMotion(bar);
+    if (LGDebugLoggingEnabled()) {
+        state.requestSequence++;
+        LGTraceTabSwitch(bar, nil, @"touch-begin", [LGStockTabBarButtons(bar) indexOfObjectIdenticalTo:button], state.requestSequence, 0);
+    }
+    state.onArrival = nil;
+    state.generation += 1;
     [state stop];
     CGRect frame = LGTabBarLensFrameForButton(bar, button);
     CGRect buttonFrame =
         [button.superview convertRect:button.frame toView:bar];
     CGFloat centerX = CGRectGetMidX(frame);
-    UIView *highlight =
-        objc_getAssociatedObject(bar, kLGTabBarSelectedHighlightKey);
+    UIView *highlight = LGTab(bar).highlight;
     CGFloat restingCenterX = highlight
         ? highlight.center.x : CGRectGetMidX(buttonFrame);
     CGFloat restingWidth = highlight && CGRectGetWidth(highlight.bounds) > 0.0
         ? CGRectGetWidth(highlight.bounds) : CGRectGetWidth(buttonFrame);
     state.bar = bar;
     state.lens = lens;
-    state.generation += 1;
+    for (UIView *view in @[lens, lens.zoomView, highlight ?: lens]) {
+        [view.layer removeAnimationForKey:@"lg.tabRelease.transform"];
+        [view.layer removeAnimationForKey:@"lg.tabRelease.opacity"];
+    }
     state.awaitingTapDestination = NO;
     state.awaitingRestingShape = NO;
     state.active = YES;
@@ -1455,17 +1117,13 @@ static void LGBeginTabBarLiquidMotion(UITabBar *bar,
     state.renderedWidth = restingWidth;
     state.restingTargetWidth = restingWidth;
     state.tapTravel = centerX - restingCenterX;
+    state.stationaryHold = fabs(state.tapTravel) < 0.75;
+    state.holdAmount = state.releaseHoldAmount = 0;
     state.renderedHeight = LGTabBarHighlightHeight(bar);
-    state.widthVelocity = 0.0;
-    state.heightVelocity = 0.0;
-    state.centerVelocity = 0.0;
-    state.deformation = 0.0;
-    state.deformationVelocity = 0.0;
-    state.velocityX = 0.0;
+    state.widthVelocity = state.heightVelocity = state.centerVelocity = state.velocityX = 0.0;
+    state.deformation = state.deformationVelocity = 0.0;
     state.gestureStartX = touch ? [touch locationInView:bar].x : centerX;
-    state.barTargetX = 0.0;
-    state.barOffsetX = 0.0;
-    state.barScale = 1.0;
+    state.gestureStartWindowX = touch ? [touch locationInView:bar.window].x : 0;
     state.barPressed = YES;
     state.touchOffsetX = state.gestureStartX - centerX;
     state.lastTouchX = state.gestureStartX;
@@ -1479,82 +1137,71 @@ static void LGBeginTabBarLiquidMotion(UITabBar *bar,
                    CGRectGetMidY(LGTabBarPillFrame(bar)) - restingHeight * 0.5,
                    restingWidth, restingHeight));
     [state start];
+    LGApplyTabBarNudge(bar, 0, 1.05);
+}
+
+static void LGOrderTabBarSelectionLayers(UITabBar *bar, LGSelectionLensView *lens) {
+    [bar bringSubviewToFront:lens.zoomView];
+    UIView *highlight = LGTab(bar).highlight;
+    if (highlight) [bar bringSubviewToFront:highlight];
+    for (UIView *button in LGStockTabBarButtons(bar)) [bar bringSubviewToFront:button];
+    UIView *overlay = LGTab(bar).overlay;
+    if (overlay) [bar bringSubviewToFront:overlay];
+    [bar bringSubviewToFront:lens];
 }
 
 static void LGShowTabBarSelectionLens(UITabBarButton *button, UITouch *touch) {
     if (!LGTabBarAllowed()) return;
     UITabBar *bar = LGTabBarForButton(button);
-    if (!LGIsStockTabBar(bar)) return;
+    if (!bar) return;
     LGStyleStockTabBar(bar);
 
-    LGLiveBackdropView *lens = LGTabBarSelectionLens(bar);
+    LGSelectionLensView *lens = LGTabBarSelectionLens(bar);
     if (!lens) return;
-    LGStopTabBarSelectionAnimation(lens);
+    [LGTab(bar).animator stopAnimation:YES];
+    LGTab(bar).animator = nil;
 
-    [(LGTabBarSelectionLensView *)lens moveToFront];
+    LGOrderTabBarSelectionLayers(bar, lens);
     LGSetTabBarLensPill(bar, lens, LGTabBarLensFrameForButton(bar, button));
     lens.hidden = NO;
     lens.alpha = 0.0;
     lens.transform = CGAffineTransformIdentity;
     lens.backgroundColor = UIColor.clearColor;
-    UIView *selectedHighlight =
-        objc_getAssociatedObject(bar, kLGTabBarSelectedHighlightKey);
+    UIView *selectedHighlight = LGTab(bar).highlight;
     selectedHighlight.hidden = NO;
     selectedHighlight.alpha = 1.0;
-    if (!objc_getAssociatedObject(bar, kLGTabBarOriginalTintKey)) {
-        objc_setAssociatedObject(bar, kLGTabBarAccentColorKey,
-                                 LGTabBarAccentColor(bar),
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(bar, kLGTabBarOriginalTintKey,
-                                 bar.tintColor ?: NSNull.null,
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!LGTab(bar).originalTint) {
+        LGTab(bar).accentColor = LGTabBarAccentColor(bar);
+        LGTab(bar).originalTint = bar.tintColor ?: NSNull.null;
     }
     UIColor *neutralTint = bar.unselectedItemTintColor;
-    if (!neutralTint) {
-        neutralTint = [UIColor colorWithWhite:
-            bar.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark
-                ? 0.65 : 0.35 alpha:1.0];
-    }
-    bar.tintColor = neutralTint;
+    bar.tintColor = neutralTint ?: [UIColor colorWithWhite:LGTraitsAreDark(bar.traitCollection) ? 0.65 : 0.35 alpha:1.0];
     LGBeginTabBarLiquidMotion(bar, lens, button, touch);
-    UIView *blueOverlay = LGTabBarBlueOverlay(bar, YES);
-    LGPositionTabBarBlueOverlay(bar, lens);
-    [bar bringSubviewToFront:blueOverlay];
-
-    [(LGTabBarSelectionLensView *)lens moveToFront];
-    blueOverlay.hidden = NO;
-    blueOverlay.alpha = 0.0;
-
-    UIViewPropertyAnimator *animator =
-        [[UIViewPropertyAnimator alloc] initWithDuration:0.12
-                                                  curve:UIViewAnimationCurveEaseOut
-                                             animations:nil];
-    [animator addAnimations:^{
-        blueOverlay.alpha = 1.0;
-    }];
-    objc_setAssociatedObject(lens, kLGTabBarSelectionAnimatorKey, animator,
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    [animator startAnimation];
-
-    LGVibranceGlowView *glow = LGTabBarInnerGlow(bar, YES);
-    if (glow && touch) {
-        LGLiveBackdropView *glass = objc_getAssociatedObject(bar, kLGTabBarGlassKey);
-        if (glass) {
-            CGPoint p = [touch locationInView:glass];
-            [glow showAtPoint:p];
-        }
+    LGTabBarState *tab = LGTab(bar);
+    if (!tab.overlay) {
+        tab.overlay = [[LGTabBarGlyphOverlay alloc] initWithFrame:CGRectZero];
+        [bar addSubview:tab.overlay];
     }
+    LGTabBarGlyphOverlay *overlay = tab.overlay;
+    LGPositionTabBarBlueOverlay(bar, lens);
+    LGOrderTabBarSelectionLayers(bar, lens);
+    overlay.hidden = NO;
+    overlay.alpha = 0.0;
+
+    tab.animator = [[UIViewPropertyAnimator alloc] initWithDuration:0.12 curve:UIViewAnimationCurveEaseOut
+                                                         animations:^{ overlay.alpha = 1.0; }];
+    [tab.animator startAnimation];
+    if (touch && tab.glass) [LGTabBarInnerGlow(bar) showAtPoint:[touch locationInView:tab.glass]];
 }
 
 static void LGMoveTabBarSelectionLens(UITabBarButton *button, UITouch *touch) {
     UITabBar *bar = LGTabBarForButton(button);
-    LGLiveBackdropView *lens =
-        objc_getAssociatedObject(bar, kLGTabBarSelectionGlassKey);
+    LGSelectionLensView *lens = LGTab(bar).lens;
     if (!lens || lens.hidden) return;
 
     CGPoint point = [touch locationInView:bar];
-    LGTabBarMotionState *state = LGTabBarMotionStateForBar(bar, YES);
-    if (fabs(point.x - state.gestureStartX) > 4.0) state.dragged = YES;
+    LGTabBarMotionState *state = LGTabBarMotion(bar);
+    if (fabs([touch locationInView:bar.window].x - state.gestureStartWindowX) > 4.0) state.dragged = YES;
     CFTimeInterval now = CACurrentMediaTime();
     CFTimeInterval dt = MAX(now - state.lastTouchTime, 0.001);
     CGFloat rawVelocity = (point.x - state.lastTouchX) / dt;
@@ -1563,21 +1210,16 @@ static void LGMoveTabBarSelectionLens(UITabBarButton *button, UITouch *touch) {
     state.lastTouchX = point.x;
     state.lastTouchTime = now;
 
-    LGVibranceGlowView *glow = LGTabBarInnerGlow(bar, NO);
-    if (glow && !glow.hidden && touch) {
-        LGLiveBackdropView *glass = objc_getAssociatedObject(bar, kLGTabBarGlassKey);
-        if (glass) {
-            CGPoint p = [touch locationInView:glass];
-            [glow moveToPoint:p];
-        }
-    }
+    LGTabBarState *tab = LGTab(bar);
+    if (!tab.glow.hidden && touch && tab.glass) [tab.glow moveToPoint:[touch locationInView:tab.glass]];
 
     CGFloat minimum = 0.0, maximum = 0.0;
     if (!LGTabBarMotionRange(bar, &minimum, &maximum)) return;
-    CGFloat overshoot = point.x - state.touchOffsetX - fmin(fmax(point.x - state.touchOffsetX, minimum), maximum);
-    state.barTargetX = 8.0 * overshoot / (100.0 + fabs(overshoot));
+    CGFloat wanted = point.x - state.touchOffsetX, clamped = fmin(fmax(wanted, minimum), maximum);
+    CGFloat overshoot = wanted - clamped;
+    LGApplyTabBarNudge(bar, 8.0 * overshoot / (100.0 + fabs(overshoot)), 1.05);
     state.active = YES;
-    state.targetCenterX = fmin(fmax(point.x - state.touchOffsetX, minimum), maximum);
+    state.targetCenterX = clamped;
     state.targetWidth = LGTabBarLensWidth(bar);
     state.targetHeight = LGTabBarLensHeight(bar);
     [state start];
@@ -1600,333 +1242,265 @@ static UITabBarButton *LGNearestTabBarButton(UITabBar *bar, CGFloat centerX) {
 static void LGCommitTabBarSelectionAtLens(UITabBarButton *trackingButton,
                                           UITouch *touch) {
     UITabBar *bar = LGTabBarForButton(trackingButton);
-    LGLiveBackdropView *lens =
-        objc_getAssociatedObject(bar, kLGTabBarSelectionGlassKey);
-    CGPoint touchInBar = touch ? [touch locationInView:bar] : CGPointZero;
-    NSMutableString *log = [NSMutableString stringWithFormat:
+    LGSelectionLensView *lens = LGTab(bar).lens;
+    NSMutableString *log = !LGDebugLoggingEnabled() ? nil : [NSMutableString stringWithFormat:
         @"[TABBAR INTERACTION] bar=%p tracking=%p touch=%@ lens=%p "
          "lensHidden=%d lensFrame=%@ selectedBefore=%p\n",
-        bar, trackingButton, NSStringFromCGPoint(touchInBar), lens,
+        bar, trackingButton, NSStringFromCGPoint([touch locationInView:bar]), lens,
         lens.hidden, NSStringFromCGRect(LGTabBarLensPillRect(lens)), bar.selectedItem];
-    if (!lens || lens.hidden) {
-        [log appendString:@"result=aborted-no-visible-lens\n"];
-        LGPersistTabBarDump(log, @"interaction-release");
-        return;
-    }
+    void (^report)(NSString *) = ^(NSString *result) {
+        static NSUInteger count;
+        if (log && count++ < 100) LGLog(@"[TABBAR-INTERACTION] reason=interaction-release %@result=%@\n", log, result);
+    };
+    if (!lens || lens.hidden) return report(@"aborted-no-visible-lens");
 
-    LGTabBarMotionState *state = LGTabBarMotionStateForBar(bar, NO);
-    UITabBarButton *target = state && !state.dragged
-        ? trackingButton : LGNearestTabBarButton(bar, LGTabBarLensPillCenter(lens).x);
-    if (!target) {
-        [log appendString:@"result=aborted-no-nearest-button\n"];
-        LGPersistTabBarDump(log, @"interaction-release");
-        return;
-    }
+    LGTabBarMotionState *state = LGTab(bar).motion;
+    BOOL tapped = state && !state.dragged;
+    UITabBarButton *target = tapped ? trackingButton : LGNearestTabBarButton(bar, LGTabBarLensPillCenter(lens).x);
+    if (!target) return report(@"aborted-no-nearest-button");
 
-    BOOL originalWillCommit =
-        target == trackingButton &&
-        CGRectContainsPoint(trackingButton.bounds,
-                            [touch locationInView:trackingButton]);
-
+    BOOL originalWillCommit = target == trackingButton &&
+        CGRectContainsPoint(trackingButton.bounds, [touch locationInView:trackingButton]);
     NSArray<UIView *> *buttons = LGStockTabBarButtons(bar);
     NSUInteger index = [buttons indexOfObjectIdenticalTo:target];
-    [buttons enumerateObjectsUsingBlock:^(UIView *button, NSUInteger buttonIndex,
-                                          __unused BOOL *stop) {
-        CGRect frame = [button.superview convertRect:button.frame toView:bar];
-        [log appendFormat:@"button[%lu]=%p frame=%@ centerX=%.2f%@\n",
-            (unsigned long)buttonIndex, button, NSStringFromCGRect(frame),
-            CGRectGetMidX(frame), button == target ? @" TARGET" : @""];
-    }];
-    [log appendFormat:
-        @"target=%p targetIndex=%@ itemCount=%lu delegate=%p/%@ "
-         "originalWillCommit=%d\n",
-        target, index == NSNotFound ? @"NSNotFound" :
-            [NSString stringWithFormat:@"%lu", (unsigned long)index],
-        (unsigned long)bar.items.count, bar.delegate,
-        NSStringFromClass([bar.delegate class]), originalWillCommit];
-    if (originalWillCommit) {
-        [log appendString:@"result=native-original-button\n"];
-        LGPersistTabBarDump(log, @"interaction-release");
-        return;
+    if (log) {
+        [buttons enumerateObjectsUsingBlock:^(UIView *button, NSUInteger buttonIndex, __unused BOOL *stop) {
+            CGRect frame = [button.superview convertRect:button.frame toView:bar];
+            [log appendFormat:@"button[%lu]=%p frame=%@ centerX=%.2f%@\n",
+                (unsigned long)buttonIndex, button, NSStringFromCGRect(frame),
+                CGRectGetMidX(frame), button == target ? @" TARGET" : @""];
+        }];
+        [log appendFormat:
+            @"target=%p targetIndex=%@ itemCount=%lu delegate=%p/%@ originalWillCommit=%d\n",
+            target, index == NSNotFound ? @"NSNotFound" : @(index), (unsigned long)bar.items.count,
+            bar.delegate, NSStringFromClass([bar.delegate class]), originalWillCommit];
     }
-    if (index == NSNotFound || index >= bar.items.count) {
-        [log appendString:@"result=aborted-index-item-mismatch\n"];
-        LGPersistTabBarDump(log, @"interaction-release");
-        return;
-    }
-    UITabBarItem *item = bar.items[index];
+    if (tapped || originalWillCommit) return report(@"native-original-button");
+    if (index >= bar.items.count) return report(@"aborted-index-item-mismatch");
 
     id delegate = bar.delegate;
-    if ([delegate isKindOfClass:[UITabBarController class]]) {
-        UITabBarController *controller = (UITabBarController *)delegate;
-        NSString *initialLog = [log copy];
+    if ([delegate isKindOfClass:UITabBarController.class]) {
+        UITabBarController *controller = delegate;
+        NSUInteger request = LGTabSwitchRequest(bar);
+        NSUInteger generation = state.generation;
+        LGTraceTabSwitch(bar, controller, @"lens-commit-queued", index, request, 0);
         void (^commitBlock)(void) = ^{
+            if (state && state.generation != generation) {
+                LGTraceTabSwitch(bar, controller, @"lens-commit-drop", index, request, 0);
+                return;
+            }
+            LGTraceTabSwitch(bar, controller, @"lens-commit-run", index, request, 0);
             controller.selectedIndex = index;
-            NSString *result = [initialLog stringByAppendingFormat:
-                @"result=deferred-controller-index selectedAfter=%p "
-                 "controllerIndexAfter=%lu\n",
-                bar.selectedItem, (unsigned long)controller.selectedIndex];
-            LGPersistTabBarDump(result, @"interaction-release");
+            report([NSString stringWithFormat:@"deferred-controller-index selectedAfter=%p controllerIndexAfter=%lu",
+                bar.selectedItem, (unsigned long)controller.selectedIndex]);
         };
-        if (state && (state.active || state.awaitingTapDestination)) {
-            state.onArrival = commitBlock;
-        } else {
-            dispatch_async(dispatch_get_main_queue(), commitBlock);
-        }
+        if (state.active || state.awaitingTapDestination) state.onArrival = commitBlock;
+        else dispatch_async(dispatch_get_main_queue(), commitBlock);
         return;
     }
 
-    NSString *initialLog = [log copy];
+    UITabBarItem *item = bar.items[index];
     dispatch_async(dispatch_get_main_queue(), ^{
         bar.selectedItem = item;
-        SEL didSelect = @selector(tabBar:didSelectItem:);
-        BOOL calledDelegate = [delegate respondsToSelector:didSelect];
-        if (calledDelegate) {
-            ((void (*)(id, SEL, UITabBar *, UITabBarItem *))objc_msgSend)(
-                delegate, didSelect, bar, item);
-        }
-        NSString *result = [initialLog stringByAppendingFormat:
-            @"result=deferred-standalone delegateCallback=%d selectedAfter=%p\n",
-            calledDelegate, bar.selectedItem];
-        LGPersistTabBarDump(result, @"interaction-release");
+        BOOL calledDelegate = [delegate respondsToSelector:@selector(tabBar:didSelectItem:)];
+        if (calledDelegate) [(id<UITabBarDelegate>)delegate tabBar:bar didSelectItem:item];
+        report([NSString stringWithFormat:@"deferred-standalone delegateCallback=%d selectedAfter=%p",
+            calledDelegate, bar.selectedItem]);
     });
 }
 
 static void LGFinalizeTabBarSelection(UITabBar *bar,
-                                      LGLiveBackdropView *lens,
+                                      LGSelectionLensView *lens,
                                       LGTabBarMotionState *state) {
     if (!bar || !lens || lens.hidden) return;
-    UIView *blueOverlay = LGTabBarBlueOverlay(bar, NO);
-    UIView *highlight =
-        objc_getAssociatedObject(bar, kLGTabBarSelectedHighlightKey);
+    UIView *blueOverlay = LGTab(bar).overlay;
+    UIView *highlight = LGTab(bar).highlight;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    lens.alpha = 0.0;
-    lens.hidden = YES;
-    lens.backgroundColor = UIColor.clearColor;
-    highlight.alpha = 1.0;
-    highlight.hidden = NO;
-    if (blueOverlay) {
+    [UIView performWithoutAnimation:^{
+        id originalTint = LGTab(bar).originalTint;
+        bar.tintColor = originalTint == NSNull.null ? nil : originalTint;
+        LGTab(bar).originalTint = nil;
+        LGTab(bar).accentColor = nil;
+        [state stop];
+        LGStyleStockTabBar(bar);
+        LGApplyTabBarGlyphColor(bar, LGTabBarAppearanceGlyphColor(bar));
+        lens.alpha = 0.0;
+        lens.hidden = YES;
+        lens.backgroundColor = UIColor.clearColor;
+        highlight.alpha = 1.0;
+        highlight.hidden = NO;
         blueOverlay.hidden = YES;
         blueOverlay.alpha = 0.0;
-    }
+    }];
     [CATransaction commit];
-    id originalTint =
-        objc_getAssociatedObject(bar, kLGTabBarOriginalTintKey);
-    bar.tintColor = originalTint == NSNull.null ? nil : originalTint;
-    objc_setAssociatedObject(bar, kLGTabBarOriginalTintKey, nil,
-                             OBJC_ASSOCIATION_ASSIGN);
-    objc_setAssociatedObject(bar, kLGTabBarAccentColorKey, nil,
-                             OBJC_ASSOCIATION_ASSIGN);
-    [state stop];
-    LGStyleStockTabBar(bar);
 }
 
 static void LGHideTabBarSelectionLens(UITabBarButton *button) {
     UITabBar *bar = LGTabBarForButton(button);
-    if (bar) {
-        LGTabBarMotionState *motion = LGTabBarMotionStateForBar(bar, NO);
-        motion.barTargetX = 0.0;
-        motion.barPressed = NO;
-        LGVibranceGlowView *glow = LGTabBarInnerGlow(bar, NO);
-        if (glow && !glow.hidden) {
-            [glow hideGlow];
+    LGTabBarState *tab = LGTab(bar);
+    LGTabBarMotionState *state = tab.motion;
+    LGApplyTabBarNudge(bar, 0, 1);
+    state.releaseHoldAmount = state.holdAmount;
+    state.releaseTime = CACurrentMediaTime();
+    state.barPressed = NO;
+    if (!tab.glow.hidden) [tab.glow hideGlow];
+    if (!tab.lens || tab.lens.hidden) return;
+    [tab.animator stopAnimation:YES];
+    tab.animator = nil;
+    if (!state) return;
+
+    BOOL isTap = !state.dragged;
+    CGFloat lensCenter = LGTabBarLensPillCenter(tab.lens).x;
+    UITabBarButton *nearest = isTap ? button : LGNearestTabBarButton(bar, lensCenter);
+    CGRect frame = [nearest.superview convertRect:nearest.frame toView:bar];
+    state.active = state.awaitingTapDestination = isTap;
+    state.awaitingRestingShape = !isTap;
+    state.targetCenterX = nearest ? CGRectGetMidX(frame) : lensCenter;
+    state.restingTargetWidth = nearest ? CGRectGetWidth(frame) : state.renderedWidth;
+    state.targetWidth = isTap ? LGTabBarLensWidth(bar) : state.restingTargetWidth;
+    state.targetHeight = isTap ? LGTabBarLensHeight(bar) : LGTabBarHighlightHeight(bar);
+    if (isTap) state.tapCollapseTime = MAX(state.tapCollapseTime, CACurrentMediaTime());
+    else state.collapseStartDistance = hypot(state.renderedWidth - state.targetWidth,
+                                             state.renderedHeight - state.targetHeight);
+    state.destinationStartTime = CACurrentMediaTime();
+    [state start];
+}
+
+static BOOL LGAnimateTabBarRelease(UITabBarButton *button) {
+    UITabBar *bar = LGTabBarForButton(button);
+    LGTabBarMotionState *state = LGTab(bar).motion;
+    LGSelectionLensView *lens = state.lens;
+    if (!lens || lens.hidden || state.dragged || UIAccessibilityIsReduceMotionEnabled()) return NO;
+
+    CGRect start = LGTabBarLensPillRect(lens);
+    UIView *highlight = LGTab(bar).highlight;
+    if (!highlight) return NO;
+    CGRect destination = [button.superview convertRect:button.frame toView:bar];
+    CGFloat width = CGRectGetWidth(destination), height = LGTabBarHighlightHeight(bar);
+    if (width <= 0 || CGRectIsEmpty(start)) return NO;
+    CFTimeInterval profileStart = LGDebugLoggingEnabled() ? CACurrentMediaTime() : 0;
+    CFTimeInterval now = CACurrentMediaTime();
+    CGFloat center = CGRectGetMidX(start), velocity = state.centerVelocity;
+    CGFloat target = CGRectGetMidX(destination);
+    CGFloat strength = MIN(fabs(state.tapTravel) / MAX(width * 3.6, 1.0), 1.0);
+    CGFloat elapsed = MIN(now - state.gestureStartTime, 0.28);
+    CGFloat shape[4];
+    LGLiquidTapShape(elapsed, strength, shape);
+    const int along = state.tapTravel >= 0 ? 0 : 1;
+    CGFloat initialW = (width + 16 * shape[2]) * shape[along];
+    CGFloat initialH = (height + 16 * shape[2]) * shape[1 - along];
+    NSMutableArray *transforms = [NSMutableArray array];
+    NSMutableArray *opacities = [NSMutableArray array];
+    for (NSUInteger i = 0; i <= 96; i++) {
+        CGFloat t = i / 120.0;
+        if (i) center = LGLiquidSpringStep(center, target, &velocity, 0.38, 0.87, 1.0 / 120.0);
+        LGLiquidTapShape(elapsed + t, strength, shape);
+        CGFloat amount = state.stationaryHold
+            ? state.holdAmount * (1 - LGLiquidBoundsProgress(t, 1.0 / 60.0)) : shape[2];
+        CGFloat w = (width + 16 * amount) * (state.stationaryHold ? 1 : shape[along]);
+        CGFloat h = (height + 16 * amount) * (state.stationaryHold ? 1 : shape[1 - along]);
+        CGFloat blend = 1 - LGLiquidBoundsProgress(t, 0);
+        if (!state.stationaryHold) {
+            w += (CGRectGetWidth(start) - initialW) * blend;
+            h += (CGRectGetHeight(start) - initialH) * blend;
+        }
+        CGAffineTransform transform = CGAffineTransformMakeTranslation(center - target, 0);
+        transform = CGAffineTransformScale(transform, w / width, h / height);
+        if (i == 96) transform = CGAffineTransformIdentity;
+        [transforms addObject:[NSValue valueWithCATransform3D:CATransform3DMakeAffineTransform(transform)]];
+        [opacities addObject:@(i == 96 ? 1 : state.stationaryHold ? 1 - amount : shape[3])];
+    }
+    [state.displayLink invalidate];
+    state.displayLink = nil;
+    state.barPressed = state.active = NO;
+    state.awaitingTapDestination = NO;
+    state.awaitingRestingShape = YES;
+    NSUInteger generation = ++state.generation;
+    [LGTab(bar).animator stopAnimation:YES];
+    LGTab(bar).animator = nil;
+    LGApplyTabBarNudge(bar, 0, 1);
+    [LGTab(bar).glow hideGlow];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    LGSetTabBarLensPill(bar, lens, CGRectMake(target - width / 2, CGRectGetMidY(start) - height / 2, width, height));
+    LGPlaceTabBarHighlight(highlight, CGPointMake(target, CGRectGetMidY(start)), CGSizeMake(width, height));
+    LGPositionTabBarBlueOverlay(bar, lens);
+    LGTabBarGlyphOverlay *overlay = LGTab(bar).overlay;
+    overlay.alpha = 1;
+    NSMutableArray *lensTransforms = [NSMutableArray arrayWithCapacity:transforms.count];
+    for (NSValue *value in transforms) {
+        CATransform3D transform = value.CATransform3DValue;
+        transform.m41 += (1.0 - transform.m11) * (target - lens.center.x);
+        transform.m42 += (1.0 - transform.m22) * (CGRectGetMidY(start) - lens.center.y);
+        [lensTransforms addObject:[NSValue valueWithCATransform3D:transform]];
+    }
+    [CATransaction setCompletionBlock:^{
+        if (state.generation != generation) return;
+        state.awaitingRestingShape = NO;
+        LGFinalizeTabBarSelection(bar, lens, state);
+    }];
+    for (UIView *view in @[lens, lens.zoomView, highlight]) {
+        CAKeyframeAnimation *motion = [CAKeyframeAnimation animationWithKeyPath:@"transform"];
+        motion.values = view == highlight ? transforms : lensTransforms;
+        motion.duration = 0.8;
+        [view.layer addAnimation:motion forKey:@"lg.tabRelease.transform"];
+        CAKeyframeAnimation *fade = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
+        fade.values = opacities;
+        if (view != highlight) {
+            NSMutableArray *inverse = [NSMutableArray array];
+            for (NSNumber *value in opacities) [inverse addObject:@(1 - value.doubleValue)];
+            fade.values = inverse;
+        }
+        fade.duration = 0.8;
+        view.layer.opacity = view == highlight ? 1 : 0;
+        [view.layer addAnimation:fade forKey:@"lg.tabRelease.opacity"];
+    }
+    CGRect shapeRect = CGRectIsNull(lens.lgShapeRect) ? lens.bounds : lens.lgShapeRect;
+    CGPathRef pill = CGPathCreateWithRoundedRect(shapeRect, CGRectGetHeight(shapeRect) / 2,
+                                                CGRectGetHeight(shapeRect) / 2, NULL);
+    for (LGTabBarGlyphCopy *record in overlay.glyphs.objectEnumerator) {
+        UIView *source = record.source;
+        if (!source) continue;
+        CGAffineTransform toSource = LGLensToSourceTransform(lens.layer, source.layer, source.bounds.origin);
+        NSMutableArray *insidePaths = [NSMutableArray array];
+        NSMutableArray *outsidePaths = [NSMutableArray array];
+        CGPoint anchor = CGPointMake(CGRectGetMidX(lens.bounds), CGRectGetMidY(lens.bounds));
+        for (NSValue *value in transforms) {
+            CGAffineTransform motion = CATransform3DGetAffineTransform(value.CATransform3DValue);
+            CGAffineTransform local = CGAffineTransformMakeTranslation(-anchor.x, -anchor.y);
+            local = CGAffineTransformConcat(local, motion);
+            local = CGAffineTransformConcat(local, CGAffineTransformMakeTranslation(anchor.x, anchor.y));
+            local = CGAffineTransformConcat(local, toSource);
+            CGPathRef inside = CGPathCreateCopyByTransformingPath(pill, &local);
+            CGMutablePathRef outside = CGPathCreateMutable();
+            CGPathAddRect(outside, NULL, CGRectMake(0, 0, CGRectGetWidth(source.bounds), CGRectGetHeight(source.bounds)));
+            CGPathAddPath(outside, NULL, inside);
+            [insidePaths addObject:(__bridge id)inside];
+            [outsidePaths addObject:(__bridge id)outside];
+            CGPathRelease(inside);
+            CGPathRelease(outside);
+        }
+        CAShapeLayer *insideMask = (CAShapeLayer *)record.view.layer.mask;
+        insideMask.path = (__bridge CGPathRef)insidePaths.lastObject;
+        record.inverseMask.path = (__bridge CGPathRef)outsidePaths.lastObject;
+        for (CAShapeLayer *mask in @[insideMask, record.inverseMask]) {
+            CAKeyframeAnimation *clip = [CAKeyframeAnimation animationWithKeyPath:@"path"];
+            clip.values = mask == insideMask ? insidePaths : outsidePaths;
+            clip.duration = 0.8;
+            [mask addAnimation:clip forKey:@"lg.tabRelease.path"];
         }
     }
-    LGLiveBackdropView *lens =
-        objc_getAssociatedObject(bar, kLGTabBarSelectionGlassKey);
-    if (!lens || lens.hidden) return;
-    LGStopTabBarSelectionAnimation(lens);
-    LGTabBarMotionState *state = LGTabBarMotionStateForBar(bar, NO);
-    BOOL isTap = state && !state.dragged;
-    UITabBarButton *nearest = isTap
-        ? button : LGNearestTabBarButton(bar, LGTabBarLensPillCenter(lens).x);
-    CGRect frame = nearest
-        ? [nearest.superview convertRect:nearest.frame toView:bar]
-        : CGRectZero;
-    if (state) {
-
-        state.active = isTap;
-        state.targetCenterX = nearest ? CGRectGetMidX(frame)
-                                      : LGTabBarLensPillCenter(lens).x;
-        state.targetWidth = isTap ? LGTabBarLensWidth(bar)
-                                  : (nearest ? CGRectGetWidth(frame)
-                                             : state.renderedWidth);
-        state.targetHeight = isTap ? LGTabBarLensHeight(bar)
-                                   : LGTabBarHighlightHeight(bar);
-        state.awaitingTapDestination = isTap;
-        if (isTap) state.tapCollapseTime = MAX(state.tapCollapseTime, CACurrentMediaTime());
-        state.awaitingRestingShape = !isTap;
-        state.restingTargetWidth = nearest ? CGRectGetWidth(frame)
-                                           : state.renderedWidth;
-        if (!isTap) {
-            state.collapseStartDistance =
-                hypot(state.renderedWidth - state.targetWidth,
-                      state.renderedHeight - state.targetHeight);
-        }
-        state.destinationStartTime = CACurrentMediaTime();
-        [state start];
+    CGPathRelease(pill);
+    [CATransaction commit];
+    [CATransaction flush];
+    if (profileStart) {
+        static unsigned reports;
+        if (reports++ < 100) LGLog(@"[TABBAR-RELEASE] prepareSubmitMs=%.3f glyphs=%lu samples=%lu barSubviews=%lu generation=%lu",
+            (CACurrentMediaTime() - profileStart) * 1000, (unsigned long)overlay.glyphs.count,
+            (unsigned long)transforms.count, (unsigned long)bar.subviews.count, (unsigned long)generation);
     }
-
-}
-
-static void LGPersistTabBarDump(NSString *dump, NSString *reason) {
-    if (!dump.length) return;
-    NSString *path = [NSTemporaryDirectory()
-        stringByAppendingPathComponent:@"liquidass-tabbar.plist"];
-    NSArray *existing = [NSArray arrayWithContentsOfFile:path];
-    NSMutableArray *entries = [existing isKindOfClass:[NSArray class]]
-        ? [existing mutableCopy] : [NSMutableArray array];
-    [entries addObject:@{
-        @"timestamp": @([[NSDate date] timeIntervalSince1970]),
-        @"bundle": NSBundle.mainBundle.bundleIdentifier ?: @"unknown",
-        @"pid": @(getpid()),
-        @"reason": reason ?: @"unknown",
-        @"dump": dump,
-    }];
-    while (entries.count > 12) [entries removeObjectAtIndex:0];
-    [entries writeToFile:path atomically:YES];
-}
-
-static NSString *LGTabBarColorDescription(UIColor *color) {
-    if (!color) return @"nil";
-    CGFloat r = 0.0, g = 0.0, b = 0.0, a = 0.0;
-    if ([color getRed:&r green:&g blue:&b alpha:&a]) {
-        return [NSString stringWithFormat:@"rgba(%.3f,%.3f,%.3f,%.3f)", r, g, b, a];
-    }
-    CGFloat white = 0.0;
-    if ([color getWhite:&white alpha:&a]) {
-        return [NSString stringWithFormat:@"white(%.3f,%.3f)", white, a];
-    }
-    return color.description ?: @"unknown";
-}
-
-static void LGAppendTabBarViewTree(NSMutableString *output, UIView *view,
-                                   NSUInteger depth, NSUInteger *visited) {
-    if (!view || depth > 5 || *visited >= 120) return;
-    (*visited)++;
-
-    NSMutableString *indent = [NSMutableString string];
-    for (NSUInteger index = 0; index < depth; index++) [indent appendString:@"  "];
-
-    CGRect windowFrame = CGRectNull;
-    if (view.window) {
-        @try {
-            windowFrame = [view convertRect:view.bounds toView:view.window];
-        } @catch (__unused NSException *exception) {}
-    }
-
-    CALayer *layer = view.layer;
-    NSString *maskClass = layer.mask ? NSStringFromClass(layer.mask.class) : @"nil";
-    [output appendFormat:
-        @"%@[%lu] %@ %p frame=%@ bounds=%@ window=%@ alpha=%.3f hidden=%d "
-         "opaque=%d user=%d bg=%@ layer=%@ radius=%.2f curve=%@ masks=%d "
-         "mask=%@ subviews=%lu constraints=%lu autoresize=0x%lx\n",
-        indent, (unsigned long)depth, NSStringFromClass(view.class), view,
-        NSStringFromCGRect(view.frame), NSStringFromCGRect(view.bounds),
-        NSStringFromCGRect(windowFrame), view.alpha, view.hidden, view.opaque,
-        view.userInteractionEnabled, LGTabBarColorDescription(view.backgroundColor),
-        NSStringFromClass(layer.class), layer.cornerRadius,
-        layer.cornerCurve ?: @"nil", layer.masksToBounds, maskClass,
-        (unsigned long)view.subviews.count, (unsigned long)view.constraints.count,
-        (unsigned long)view.autoresizingMask];
-
-    if ([view isKindOfClass:[UIControl class]]) {
-        UIControl *control = (UIControl *)view;
-        [output appendFormat:@"%@  control state=0x%lx enabled=%d selected=%d "
-                              "highlighted=%d label=%@\n",
-            indent, (unsigned long)control.state, control.enabled, control.selected,
-            control.highlighted, control.accessibilityLabel ?: @"nil"];
-    }
-
-    for (UIView *subview in view.subviews) {
-        LGAppendTabBarViewTree(output, subview, depth + 1, visited);
-        if (*visited >= 120) break;
-    }
-}
-
-static NSString *LGTabBarSignature(UITabBar *bar) {
-    NSMutableString *signature = [NSMutableString stringWithFormat:
-        @"%@|%@|%@|%.3f|%lu|",
-        NSStringFromCGRect(bar.frame), NSStringFromCGRect(bar.bounds),
-        NSStringFromUIEdgeInsets(bar.safeAreaInsets), bar.alpha,
-        (unsigned long)bar.items.count];
-    for (UITabBarItem *item in bar.items) {
-        [signature appendFormat:@"%p:%ld:%d:%@|", item, (long)item.tag,
-         item.enabled, item == bar.selectedItem ? @"selected" : @"normal"];
-    }
-    for (UIView *subview in bar.subviews) {
-        [signature appendFormat:@"%@:%@:%d:%.2f|", NSStringFromClass(subview.class),
-         NSStringFromCGRect(subview.frame), subview.hidden, subview.alpha];
-    }
-    return signature;
-}
-
-static void LGDumpTabBar(UITabBar *bar, NSString *reason) {
-    if (!bar.window) return;
-
-    NSString *signature = LGTabBarSignature(bar);
-    NSString *previous = objc_getAssociatedObject(bar, kLGTabBarLastSignatureKey);
-    if ([previous isEqualToString:signature]) return;
-    objc_setAssociatedObject(bar, kLGTabBarLastSignatureKey, signature,
-                             OBJC_ASSOCIATION_COPY_NONATOMIC);
-
-    UIWindow *window = bar.window;
-    id scrollEdgeAppearance = nil;
-    if ([bar respondsToSelector:NSSelectorFromString(@"scrollEdgeAppearance")]) {
-        @try { scrollEdgeAppearance = [bar valueForKey:@"scrollEdgeAppearance"]; }
-        @catch (__unused NSException *exception) {}
-    }
-    NSMutableString *dump = [NSMutableString stringWithFormat:
-        @"[TABBAR] reason=%@ process=%@ os=%@ bar=%p class=%@ window=%p/%@ "
-         "windowBounds=%@ screenScale=%.2f frame=%@ bounds=%@ safe=%@ "
-         "layoutMargins=%@ intrinsic=%@ standardAppearance=%p scrollEdgeAppearance=%p "
-         "items=%lu selected=%p\n",
-        reason ?: @"unknown", NSBundle.mainBundle.bundleIdentifier ?: @"unknown",
-        UIDevice.currentDevice.systemVersion, bar, NSStringFromClass(bar.class),
-        window, NSStringFromClass(window.class), NSStringFromCGRect(window.bounds),
-        window.screen.scale, NSStringFromCGRect(bar.frame), NSStringFromCGRect(bar.bounds),
-        NSStringFromUIEdgeInsets(bar.safeAreaInsets),
-        NSStringFromUIEdgeInsets(bar.layoutMargins),
-        NSStringFromCGSize(bar.intrinsicContentSize), bar.standardAppearance,
-        scrollEdgeAppearance, (unsigned long)bar.items.count, bar.selectedItem];
-
-    [bar.items enumerateObjectsUsingBlock:^(UITabBarItem *item, NSUInteger index,
-                                            __unused BOOL *stop) {
-        [dump appendFormat:
-            @"  item[%lu]=%p title=%@ tag=%ld enabled=%d selected=%d badge=%@ "
-             "image=%@ selectedImage=%@ accessibility=%@\n",
-            (unsigned long)index, item, item.title ?: @"nil", (long)item.tag,
-            item.enabled, item == bar.selectedItem, item.badgeValue ?: @"nil",
-            item.image.description ?: @"nil", item.selectedImage.description ?: @"nil",
-            item.accessibilityLabel ?: @"nil"];
-    }];
-
-    NSUInteger visited = 0;
-    LGAppendTabBarViewTree(dump, bar, 0, &visited);
-    if (visited >= 120) [dump appendString:@"  ... hierarchy truncated at 120 views\n"];
-    LGLog(@"%@", dump);
-    LGPersistTabBarDump(dump, reason);
-}
-
-static void LGScheduleTabBarDump(UITabBar *bar, NSString *reason) {
-
-    (void)bar;
-    (void)reason;
-    return;
-
-    if (!bar.window || [objc_getAssociatedObject(bar, kLGTabBarPendingDumpKey) boolValue])
-        return;
-    objc_setAssociatedObject(bar, kLGTabBarPendingDumpKey, @YES,
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    __weak UITabBar *weakBar = bar;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        UITabBar *strongBar = weakBar;
-        if (!strongBar) return;
-        objc_setAssociatedObject(strongBar, kLGTabBarPendingDumpKey, nil,
-                                 OBJC_ASSOCIATION_ASSIGN);
-        LGDumpTabBar(strongBar, reason);
-    });
+    return YES;
 }
 
 %group LGTabBarHooks
@@ -1956,42 +1530,30 @@ static void LGScheduleTabBarDump(UITabBar *bar, NSString *reason) {
 
 - (void)didMoveToWindow {
     %orig;
-    if (self.window) {
-        LGHookTabBarHostControllers();
-        if (!LGIsCarPlayView(self)) {
-            LGConfigureTabBarAppearance(self);
-        }
-        LGStyleStockTabBar(self);
-        LGScheduleTabBarDump(self, @"didMoveToWindow");
-    }
+    if (!self.window) return;
+    LGHookTabBarHostControllers();
+    LGStyleStockTabBar(self);
 }
 
 - (void)layoutSubviews {
-    BOOL remap = LGTabBarAllowed() && LGIsStockTabBar(self) &&
-                 !LGIsCarPlayView(self) && self.window &&
-                 objc_getAssociatedObject(self, kLGTabBarGlassKey);
-    BOOL wasLayingOut = [objc_getAssociatedObject(self, kLGTabBarNativeLayoutKey) boolValue];
-    if (remap && !wasLayingOut)
-        objc_setAssociatedObject(self, kLGTabBarNativeLayoutKey, @YES,
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    LGTabBarState *tab = LGTab(self);
+    BOOL remap = !tab.nativeLayout && tab.glass && self.window && LGTabBarAllowed() && !LGViewIsCarPlay(self);
+    if (remap) tab.nativeLayout = YES;
     %orig;
-    if (remap && !wasLayingOut) {
-        objc_setAssociatedObject(self, kLGTabBarNativeLayoutKey, nil,
-                                 OBJC_ASSOCIATION_ASSIGN);
+    if (remap) {
+        tab.nativeLayout = NO;
         for (UIView *button in LGStockTabBarButtons(self)) {
             NSValue *original = objc_getAssociatedObject(button, kLGTabBarOriginalButtonFrameKey);
-            if (original) {
-                button.frame = original.CGRectValue;
-                LGCenterStockTabBarButtonContent(button);
-            }
+            if (!original) continue;
+            button.frame = original.CGRectValue;
+            LGCenterStockTabBarButtonContent(button);
         }
     }
     LGStyleStockTabBar(self);
-    LGScheduleTabBarDump(self, @"layoutSubviews");
 }
 
 - (void)setFrame:(CGRect)frame {
-    NSValue *original = objc_getAssociatedObject(self, kLGTabBarOriginalSublayerTransformKey);
+    NSValue *original = LGTab(self).originalTransform;
     if (original) {
         CGAffineTransform motion = self.transform;
         [CATransaction begin];
@@ -2009,11 +1571,10 @@ static void LGScheduleTabBarDump(UITabBar *bar, NSString *reason) {
 
 - (CGSize)sizeThatFits:(CGSize)size {
     CGSize fitted = %orig;
-    if (!LGTabBarAllowed() || !LGIsStockTabBar(self) || LGIsCarPlayView(self)) return fitted;
+    if (!LGTabBarAllowed() || LGViewIsCarPlay(self)) return fitted;
     CGFloat content = fitted.height - self.safeAreaInsets.bottom;
     CGFloat overhang = MAX(0.0, LGTabBarRequiredContentHeight(self) - content);
-    objc_setAssociatedObject(self, kLGTabBarAppliedOverhangKey, @(overhang),
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    LGTab(self).appliedOverhang = overhang;
     fitted.height += overhang;
     return fitted;
 }
@@ -2022,27 +1583,52 @@ static void LGScheduleTabBarDump(UITabBar *bar, NSString *reason) {
     %orig(items, animated);
     [self setNeedsLayout];
     LGStyleStockTabBar(self);
-    LGScheduleTabBarDump(self, @"setItems");
 }
 
 - (void)setSelectedItem:(UITabBarItem *)item {
+    NSUInteger request = LGDebugLoggingEnabled() ? LGTabSwitchRequest(self) : 0;
+    LGTraceTabSwitch(self, nil, @"set-item-begin", [self.items indexOfObjectIdenticalTo:item], request, 0);
     %orig(item);
+    LGTraceTabSwitch(self, nil, @"set-item-end", [self.items indexOfObjectIdenticalTo:item], request, 0);
     LGStyleStockTabBar(self);
-    LGScheduleTabBarDump(self, @"setSelectedItem");
 }
 
 - (void)traitCollectionDidChange:(UITraitCollection *)previous {
     %orig;
     if (!previous || previous.userInterfaceStyle != self.traitCollection.userInterfaceStyle) {
-        objc_setAssociatedObject(self, kLGTabBarAppearanceConfiguredKey, nil,
-                                 OBJC_ASSOCIATION_ASSIGN);
+        LGTab(self).appearanceConfigured = NO;
         LGStyleStockTabBar(self);
     }
 }
 
 %end
 
+static void LGTraceAround(UITabBarController *controller, NSString *phase, NSUInteger target, void (^original)(void)) {
+    if (!LGDebugLoggingEnabled() || !LGTabBarAllowed() || LGIsCarPlayController(controller) || !controller.isViewLoaded)
+        return original();
+    UITabBar *bar = controller.tabBar;
+    NSUInteger request = LGTabSwitchRequest(bar);
+    LGTraceTabSwitch(bar, controller, [phase stringByAppendingString:@"-begin"], target, request, 0);
+    CFTimeInterval start = CACurrentMediaTime();
+    original();
+    LGTraceTabSwitch(bar, controller, [phase stringByAppendingString:@"-end"],
+        [phase isEqualToString:@"replace-pages"] ? controller.selectedIndex : target,
+        request, (CACurrentMediaTime() - start) * 1000);
+}
+
 %hook UITabBarController
+
+- (void)setViewControllers:(NSArray<UIViewController *> *)controllers animated:(BOOL)animated {
+    LGTraceAround(self, @"replace-pages", self.selectedIndex, ^{ %orig; });
+}
+
+- (void)setSelectedIndex:(NSUInteger)index {
+    LGTraceAround(self, @"set-index", index, ^{ %orig; });
+}
+
+- (void)setSelectedViewController:(UIViewController *)controller {
+    LGTraceAround(self, @"set-controller", [self.viewControllers indexOfObjectIdenticalTo:controller], ^{ %orig; });
+}
 
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
@@ -2054,10 +1640,15 @@ static void LGScheduleTabBarDump(UITabBar *bar, NSString *reason) {
     for (NSUInteger i = 0; i < vcs.count; i++) {
         UIViewController *vc = vcs[i];
         if (!vc.isViewLoaded) {
+            NSUInteger preloadRequest = LGTabSwitchRequest(self.tabBar);
+            LGTraceTabSwitch(self.tabBar, self, @"preload-queued", i, preloadRequest, 0);
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((0.4 * (i + 1)) * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{
                 if (!vc.isViewLoaded) {
+                    LGTraceTabSwitch(self.tabBar, self, @"preload-begin", i, preloadRequest, 0);
+                    CFTimeInterval start = LGDebugLoggingEnabled() ? CACurrentMediaTime() : 0;
                     (void)vc.view;
+                    if (start) LGTraceTabSwitch(self.tabBar, self, @"preload-end", i, preloadRequest, (CACurrentMediaTime()-start)*1000);
                 }
             });
         }
@@ -2065,7 +1656,7 @@ static void LGScheduleTabBarDump(UITabBar *bar, NSString *reason) {
 }
 
 - (void)tabBar:(UITabBar *)tabBar didSelectItem:(UITabBarItem *)item {
-    if (!LGTabBarAllowed() || !LGIsStockTabBar(tabBar) || LGIsCarPlayView(tabBar) || LGIsCarPlayController(self)) {
+    if (!LGTabBarAllowed() || !tabBar || LGViewIsCarPlay(tabBar) || LGIsCarPlayController(self)) {
         %orig;
         return;
     }
@@ -2076,6 +1667,8 @@ static void LGScheduleTabBarDump(UITabBar *bar, NSString *reason) {
         return;
     }
 
+    NSUInteger request = LGTabSwitchRequest(tabBar);
+    LGTraceTabSwitch(tabBar, self, @"delegate-selection", index, request, 0);
     if (index == self.selectedIndex) {
         %orig;
         return;
@@ -2084,38 +1677,46 @@ static void LGScheduleTabBarDump(UITabBar *bar, NSString *reason) {
     UIViewController *targetVC = self.viewControllers[index];
     if (targetVC.isViewLoaded) {
 
+        LGTraceTabSwitch(tabBar, self, @"loaded-selection-queued", index, request, 0);
         dispatch_async(dispatch_get_main_queue(), ^{
+            LGTraceTabSwitch(tabBar, self, @"loaded-selection-run", index, request, 0);
             self.selectedIndex = index;
         });
         return;
     }
 
     __weak UITabBarController *weakSelf = self;
-    LGTabBarMotionState *state = LGTabBarMotionStateForBar(tabBar, YES);
+    LGTabBarMotionState *state = LGTabBarMotion(tabBar);
     state.onArrival = ^{
         UITabBarController *strongSelf = weakSelf;
         if (strongSelf) {
+            LGTraceTabSwitch(tabBar, strongSelf, @"unloaded-selection-run", index, request, 0);
             strongSelf.selectedIndex = index;
         }
     };
 
+    LGTraceTabSwitch(tabBar, self, @"unloaded-selection-queued", index, request, 0);
+    void (^pending)(void) = state.onArrival;
+    NSUInteger generation = state.generation;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.22 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
-        if (state.onArrival) {
-            void (^pending)(void) = state.onArrival;
-            state.onArrival = nil;
-            pending();
+        if (state.generation != generation || state.onArrival != pending) {
+            LGTraceTabSwitch(tabBar, self, @"unloaded-fallback-drop", index, request, 0);
+            return;
         }
+        LGTraceTabSwitch(tabBar, self, @"unloaded-fallback-fire", index, request, 0);
+        state.onArrival = nil;
+        pending();
     });
 }
 
 %end
 
-static void LGRefreshTabBarsInView(UIView *view) {
-    if ([view isKindOfClass:UITabBar.class]) {
-        LGStyleStockTabBar((UITabBar *)view);
-    }
-    for (UIView *subview in view.subviews) LGRefreshTabBarsInView(subview);
+static void LGRefreshTabBarsInView(UIView *root) {
+    LGFindDescendant(root, ^BOOL(UIView *view) {
+        if ([view isKindOfClass:UITabBar.class]) LGStyleStockTabBar((UITabBar *)view);
+        return NO;
+    });
 }
 
 static NSMutableDictionary<NSString *, NSValue *> *g_tabBarHostOrigs;
@@ -2193,50 +1794,47 @@ static void LGHookTabBarHostControllers(void) {
 - (void)layoutSubviews {
     %orig;
     UITabBar *bar = LGTabBarForButton(self);
-    if (LGTabBarAllowed() && LGIsStockTabBar(bar) && !LGIsCarPlayView(self) && !LGIsCarPlayView(bar))
+    if (LGTabBarAllowed() && bar && !LGViewIsCarPlay(self) && !LGViewIsCarPlay(bar))
         LGCenterStockTabBarButtonContent(self);
 }
 
 - (BOOL)beginTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
     BOOL tracking = %orig;
-    if (tracking && LGTabBarAllowed() && !LGIsCarPlayView(self))
+    if (tracking && LGTabBarAllowed() && !LGViewIsCarPlay(self))
         LGShowTabBarSelectionLens(self, touch);
     return tracking;
 }
 
 - (BOOL)continueTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
     BOOL tracking = %orig;
-    if (!LGTabBarAllowed() || LGIsCarPlayView(self)) return tracking;
+    if (!LGTabBarAllowed() || LGViewIsCarPlay(self)) return tracking;
     LGTabBarMotionState *state =
-        LGTabBarMotionStateForBar(LGTabBarForButton(self), NO);
+        LGTab(LGTabBarForButton(self)).motion;
     if (tracking || state.active) LGMoveTabBarSelectionLens(self, touch);
     return tracking || state.active;
 }
 
 - (void)endTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
+    BOOL animated = LGTabBarAllowed() && !LGViewIsCarPlay(self) && LGAnimateTabBarRelease(self);
+    UITabBar *traceBar = LGDebugLoggingEnabled() ? LGTabBarForButton(self) : nil;
+    NSUInteger request = LGTabSwitchRequest(traceBar);
+    LGTraceTabSwitch(traceBar, nil, @"native-release-begin", NSNotFound, request, 0);
+    CFTimeInterval start = traceBar ? CACurrentMediaTime() : 0;
     %orig;
-    if (!LGTabBarAllowed() || LGIsCarPlayView(self)) return;
+    if (traceBar) LGTraceTabSwitch(traceBar, nil, @"native-release-end", NSNotFound, request, (CACurrentMediaTime()-start)*1000);
+    if (!LGTabBarAllowed() || LGViewIsCarPlay(self)) return;
     LGCommitTabBarSelectionAtLens(self, touch);
-    LGHideTabBarSelectionLens(self);
+    if (!animated) LGHideTabBarSelectionLens(self);
 }
 
 - (void)cancelTrackingWithEvent:(UIEvent *)event {
     %orig;
-    if (LGTabBarAllowed() && !LGIsCarPlayView(self)) LGHideTabBarSelectionLens(self);
+    if (LGTabBarAllowed() && !LGViewIsCarPlay(self)) LGHideTabBarSelectionLens(self);
 }
 
 %end
 
 static const CGFloat kLGZoomControlTabBarGap = 5.0;
-
-static UITabBar *LGFindTabBarInView(UIView *view) {
-    if ([view isKindOfClass:UITabBar.class]) return (UITabBar *)view;
-    for (UIView *subview in view.subviews) {
-        UITabBar *found = LGFindTabBarInView(subview);
-        if (found) return found;
-    }
-    return nil;
-}
 
 @interface PXCuratedLibraryZoomLevelControl : UIView
 @end
@@ -2248,8 +1846,10 @@ static UITabBar *LGFindTabBarInView(UIView *view) {
     if (!LGTabBarAllowed()) return;
     UIView *host = self.superview;
     if (!host || !self.window) return;
-    UITabBar *bar = LGFindTabBarInView(self.window);
-    if (!bar || bar.hidden || !LGIsStockTabBar(bar)) return;
+    UITabBar *bar = (UITabBar *)LGFindDescendant(self.window, ^BOOL(UIView *view) {
+        return [view isKindOfClass:UITabBar.class];
+    });
+    if (!bar || bar.hidden || !bar) return;
 
     CGFloat lift = 0.0;
     for (UIView *sub in bar.subviews)
@@ -2273,7 +1873,6 @@ static UITabBar *LGFindTabBarInView(UIView *view) {
 %end
 
 %ctor {
-    if (LGIsExcludedSystemProcess()) return;
     %init(LGTabBarHooks);
     LGHookTabBarHostControllers();
     lgObservePreferenceReload(^{

@@ -1,8 +1,7 @@
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
-#import "../Shared/LGLiveBackdropView.h"
-#import "../Shared/LGGlassKit.h"
-#import "../Shared/LGSharedSupport.h"
+#import "../Shared/LGSharedUI.h"
+#import "../Shared/LGSharedDefs.h"
 #import <objc/runtime.h>
 #import <objc/message.h>
 
@@ -15,6 +14,12 @@ static void *kWidgetGlassKey = &kWidgetGlassKey;
 
 @interface CHUISWidgetHostViewController : UIViewController
 @property (nonatomic, copy) CHSWidget *widget;
+@property (nonatomic) unsigned long long backgroundViewPolicy;
+@property (nonatomic, readonly) BOOL canAppearInSecureEnvironment;
+@end
+
+@interface UIViewController (LGWidgets)
++ (UIViewController *)viewControllerForView:(UIView *)view;
 @end
 
 @interface CHUISAvocadoHostViewController : UIViewController
@@ -30,26 +35,9 @@ static UIViewController *widgetNearestStackController(UIView *view) {
 }
 
 static BOOL widgetHasAncestorNamedWithinDepth(UIView *view, NSString *name, NSInteger maxDepth) {
-    NSInteger depth = 0;
-    for (UIView *a = view.superview; a && depth < maxDepth; a = a.superview, depth++)
-        if ([NSStringFromClass(a.class) isEqualToString:name]) return YES;
+    for (UIView *a = view.superview; a && maxDepth-- > 0; a = a.superview)
+        if (isExactClass(a, name)) return YES;
     return NO;
-}
-
-static BOOL widgetSubtreeContainsClass(UIView *view, NSString *name) {
-    if ([NSStringFromClass(view.class) isEqualToString:name]) return YES;
-    for (UIView *sub in view.subviews)
-        if (widgetSubtreeContainsClass(sub, name)) return YES;
-    return NO;
-}
-
-static UIView *widgetFindDescendantNamed(UIView *view, NSString *name) {
-    for (UIView *sub in view.subviews) {
-        if ([NSStringFromClass(sub.class) isEqualToString:name]) return sub;
-        UIView *found = widgetFindDescendantNamed(sub, name);
-        if (found) return found;
-    }
-    return nil;
 }
 
 static BOOL isWidgetGlassHostContainer(UIView *view) {
@@ -57,13 +45,15 @@ static BOOL isWidgetGlassHostContainer(UIView *view) {
     if (!isExactClass(view, @"UIView")) return NO;
     if (view.bounds.size.width < 120.0 || view.bounds.size.height < 120.0) return NO;
     if (!widgetNearestStackController(view)) return NO;
-    if (!widgetHasAncestorNamedWithinDepth(view, @"SBFTouchPassThroughView", 8)) return NO;
+    // iOS 18 renamed the wrapper to SBHTouchPassThroughView
+    if (!widgetHasAncestorNamedWithinDepth(view, @"SBFTouchPassThroughView", 8) &&
+        !widgetHasAncestorNamedWithinDepth(view, @"SBHTouchPassThroughView", 8)) return NO;
     if (!widgetHasAncestorNamedWithinDepth(view, @"SBIconView", 10)) return NO;
     for (UIView *sub in view.subviews) {
         if (!isExactClass(sub, @"UIView") && !isExactClass(sub, @"BSUIScrollView")) continue;
         UIView *scroll = isExactClass(sub, @"BSUIScrollView") ? sub
-                       : widgetFindDescendantNamed(sub, @"BSUIScrollView");
-        if (scroll && widgetSubtreeContainsClass(scroll, @"SBHWidgetContainerView")) return YES;
+                       : LGFindDescendantNamed(sub, @"BSUIScrollView");
+        if (LGFindDescendantNamed(scroll, @"SBHWidgetContainerView")) return YES;
     }
     return NO;
 }
@@ -92,28 +82,31 @@ static void removeWidgetGlass(UIView *container) {
     objc_setAssociatedObject(container, kWidgetGlassKey, nil, OBJC_ASSOCIATION_ASSIGN);
 }
 
-static void injectWidgetGlass(UIView *container) {
-    if (!lgHostEnabled(@"Widgets")) { removeWidgetGlass(container); return; }
+static LGLiveBackdropView *widgetInstallGlass(UIView *container, CGFloat radius) {
     LGLiveBackdropView *glass = objc_getAssociatedObject(container, kWidgetGlassKey);
     if (!glass) {
         glass = LGCreateRegisteredGlass(container.bounds, nil, @"Widgets");
-        if (!glass) return;
+        if (!glass) return nil;
+        glass.userInteractionEnabled = NO;
         glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        [container insertSubview:glass atIndex:0];
         objc_setAssociatedObject(container, kWidgetGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    if (glass.superview != container) [container insertSubview:glass atIndex:0];
-    else if (container.subviews.firstObject != glass) [container sendSubviewToBack:glass];
+    if (container.subviews.firstObject != glass) [container insertSubview:glass atIndex:0];
     glass.frame = container.bounds;
-    glass.layer.cornerRadius  = kWidgetCornerRadius;
-    glass.layer.cornerCurve   = kCACornerCurveContinuous;
+    glass.layer.cornerRadius = radius;
+    glass.layer.cornerCurve = kCACornerCurveContinuous;
     glass.layer.masksToBounds = YES;
     [glass applyFilters];
-    container.layer.cornerRadius  = kWidgetCornerRadius;
-    container.layer.cornerCurve   = kCACornerCurveContinuous;
-    container.layer.masksToBounds = YES;
-    container.clipsToBounds       = YES;
     lgTrackGlass(glass, @"Widgets", nil);
+    return glass;
+}
+
+static void injectWidgetGlass(UIView *container) {
+    if (!lgHostEnabled(@"Widgets")) { removeWidgetGlass(container); return; }
+    if (!widgetInstallGlass(container, kWidgetCornerRadius)) return;
+    container.layer.cornerRadius = kWidgetCornerRadius;
+    container.layer.cornerCurve = kCACornerCurveContinuous;
+    container.clipsToBounds = YES;
 }
 
 static void *kLegacyWidgetMaterialStateKey = &kLegacyWidgetMaterialStateKey;
@@ -147,7 +140,7 @@ static void legacyWidgetSetPlatterMaterials(UIView *root, UIView *content, BOOL 
     Class materialClass = NSClassFromString(@"MTMaterialView");
     for (UIView *view in root.subviews) {
         if (view == content || [view isKindOfClass:LGLiveBackdropView.class]) continue;
-        if (materialClass && [view isKindOfClass:materialClass])
+        if ([view isKindOfClass:materialClass])
             legacyWidgetSetMaterialHidden(view, hidden);
         else if (depth < 2)
             legacyWidgetSetPlatterMaterials(view, content, hidden, depth + 1);
@@ -165,35 +158,16 @@ static void legacyWidgetUpdatePlatter(UIView *platter) {
         return;
     }
     if (platter.bounds.size.width < 40.0 || platter.bounds.size.height < 20.0) return;
-    LGLiveBackdropView *glass = objc_getAssociatedObject(platter, kWidgetGlassKey);
-    if (!glass) {
-        glass = LGCreateRegisteredGlass(platter.bounds, nil, @"Widgets");
-        if (!glass) return;
-        glass.userInteractionEnabled = NO;
-        objc_setAssociatedObject(platter, kWidgetGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    if (glass.superview != platter) [platter insertSubview:glass atIndex:0];
-    else if (platter.subviews.firstObject != glass) [platter sendSubviewToBack:glass];
-    legacyWidgetSetPlatterMaterials(platter, content, YES, 0);
-    for (UIView *ancestor = platter.superview; ancestor; ancestor = ancestor.superview) {
-        if (!isExactClass(ancestor, @"_WGWidgetListScrollView")) continue;
-        Class materialClass = NSClassFromString(@"MTMaterialView");
-        for (UIView *view in ancestor.superview.subviews)
-            if (materialClass && [view isKindOfClass:materialClass]) legacyWidgetSetMaterialHidden(view, YES);
-        break;
-    }
     CGFloat radius = 13.0;
     SEL radiusGetter = NSSelectorFromString(@"_continuousCornerRadius");
     if ([platter respondsToSelector:radiusGetter]) {
         CGFloat nativeRadius = ((CGFloat (*)(id, SEL))objc_msgSend)(platter, radiusGetter);
         if (nativeRadius > 0.0) radius = nativeRadius;
     }
-    glass.frame = platter.bounds;
-    glass.layer.cornerRadius = radius;
-    glass.layer.cornerCurve = kCACornerCurveContinuous;
-    glass.layer.masksToBounds = YES;
-    [glass applyFilters];
-    lgTrackGlass(glass, @"Widgets", nil);
+    if (!widgetInstallGlass(platter, radius)) return;
+    legacyWidgetSetPlatterMaterials(platter, content, YES, 0);
+    for (UIView *view in [LGAncestorOfClass(platter, NSClassFromString(@"_WGWidgetListScrollView")) superview].subviews)
+        if ([view isKindOfClass:NSClassFromString(@"MTMaterialView")]) legacyWidgetSetMaterialHidden(view, YES);
 }
 
 %group LGLegacyTodayWidgetHooks
@@ -217,51 +191,43 @@ static BOOL widgetIsOnWidgetPage(UIView *content) {
     Class listClass = NSClassFromString(@"SBIconListView");
     NSUInteger depth = 0;
     for (UIView *view = content.superview; view && depth < 24; view = view.superview, depth++)
-        if (listClass && [view isKindOfClass:listClass])
+        if ([view isKindOfClass:listClass])
             return isExactClass(view.superview, @"UIStackView");
     return NO;
 }
 
+static BOOL widgetWantsClearBackground(UIView *content, CHUISWidgetHostViewController *controller) {
+    return lgHostEnabled(@"Widgets") && content.window &&
+        (widgetIsOnWidgetPage(content) || controller.canAppearInSecureEnvironment);
+}
+
+// 2 = no widget background, only touch the ones on 0
 static void widgetUpdateBackgroundPolicy(UIView *content) {
-    SEL controllerGetter = NSSelectorFromString(@"viewControllerForView:");
-    SEL policyGetter = NSSelectorFromString(@"backgroundViewPolicy");
-    SEL policySetter = NSSelectorFromString(@"setBackgroundViewPolicy:");
-    SEL secureGetter = NSSelectorFromString(@"canAppearInSecureEnvironment");
     @try {
-        if (![UIViewController.class respondsToSelector:controllerGetter]) return;
-        id controller = ((id (*)(id, SEL, id))objc_msgSend)(UIViewController.class, controllerGetter, content);
-        if (![controller respondsToSelector:policyGetter] || ![controller respondsToSelector:policySetter] ||
-            ![controller respondsToSelector:secureGetter]) return;
-        BOOL want = lgHostEnabled(@"Widgets") && content.window &&
-            (widgetIsOnWidgetPage(content) || ((BOOL (*)(id, SEL))objc_msgSend)(controller, secureGetter));
-        unsigned long long policy = ((unsigned long long (*)(id, SEL))objc_msgSend)(controller, policyGetter);
-        NSNumber *original = objc_getAssociatedObject(controller, kWidgetBackgroundPolicyKey);
-        if (want ? (policy == 2 || (policy != 0 && !original)) : !original) return;
-        if ([objc_getAssociatedObject(controller, kWidgetBackgroundPolicyPendingKey) boolValue]) return;
+        if (![UIViewController respondsToSelector:@selector(viewControllerForView:)]) return;
+        CHUISWidgetHostViewController *controller = (id)[UIViewController viewControllerForView:content];
+        if (![controller respondsToSelector:@selector(backgroundViewPolicy)] ||
+            ![controller respondsToSelector:@selector(setBackgroundViewPolicy:)] ||
+            ![controller respondsToSelector:@selector(canAppearInSecureEnvironment)]) return;
+        BOOL want = widgetWantsClearBackground(content, controller);
+        BOOL changed = objc_getAssociatedObject(controller, kWidgetBackgroundPolicyKey) != nil;
+        unsigned long long policy = controller.backgroundViewPolicy;
+        if (want ? (policy == 2 || (policy != 0 && !changed)) : !changed) return;
+        if (objc_getAssociatedObject(controller, kWidgetBackgroundPolicyPendingKey)) return;
         objc_setAssociatedObject(controller, kWidgetBackgroundPolicyPendingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        __weak id weakController = controller;
+        __weak CHUISWidgetHostViewController *weakController = controller;
         __weak UIView *weakContent = content;
         dispatch_async(dispatch_get_main_queue(), ^{
-            id current = weakController;
+            CHUISWidgetHostViewController *current = weakController;
             if (!current) return;
             objc_setAssociatedObject(current, kWidgetBackgroundPolicyPendingKey, nil, OBJC_ASSOCIATION_ASSIGN);
             @try {
-                BOOL currentWant = lgHostEnabled(@"Widgets") && weakContent.window &&
-                    (widgetIsOnWidgetPage(weakContent) || ((BOOL (*)(id, SEL))objc_msgSend)(current, secureGetter));
-                if (currentWant != want) return;
-                unsigned long long currentPolicy = ((unsigned long long (*)(id, SEL))objc_msgSend)(current, policyGetter);
-                NSNumber *saved = objc_getAssociatedObject(current, kWidgetBackgroundPolicyKey);
-                if (want) {
-                    if (currentPolicy != 0 && !saved) return;
-                    if (!saved)
-                        objc_setAssociatedObject(current, kWidgetBackgroundPolicyKey, @(currentPolicy),
-                                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                    ((void (*)(id, SEL, unsigned long long))objc_msgSend)(current, policySetter, 2);
-                } else {
-                    if (saved && currentPolicy == 2)
-                        ((void (*)(id, SEL, unsigned long long))objc_msgSend)(current, policySetter, saved.unsignedLongLongValue);
-                    objc_setAssociatedObject(current, kWidgetBackgroundPolicyKey, nil, OBJC_ASSOCIATION_ASSIGN);
-                }
+                if (widgetWantsClearBackground(weakContent, current) != want) return;
+                unsigned long long currentPolicy = current.backgroundViewPolicy;
+                BOOL currentChanged = objc_getAssociatedObject(current, kWidgetBackgroundPolicyKey) != nil;
+                if (want ? (currentPolicy != 0 && !currentChanged) : !currentChanged) return;
+                if (want || currentPolicy == 2) current.backgroundViewPolicy = want ? 2 : 0;
+                objc_setAssociatedObject(current, kWidgetBackgroundPolicyKey, want ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             } @catch (__unused NSException *exception) {}
         });
     } @catch (__unused NSException *exception) {}
@@ -273,9 +239,8 @@ static NSHashTable<UIView *> *sWidgetFillViews;
 static NSMapTable<UIView *, UIView *> *sWidgetFillSlots;
 
 static void widgetRestoreFill(UIView *slot) {
-    NSValue *original = objc_getAssociatedObject(slot, kWidgetFillTransformKey);
-    if (!original) return;
-    slot.layer.sublayerTransform = original.CATransform3DValue;
+    if (!objc_getAssociatedObject(slot, kWidgetFillTransformKey)) return;
+    slot.layer.sublayerTransform = CATransform3DIdentity;
     objc_setAssociatedObject(slot, kWidgetFillTransformKey, nil, OBJC_ASSOCIATION_ASSIGN);
 }
 
@@ -295,16 +260,14 @@ static void widgetUpdateFill(UIView *content) {
         scale > 1.02 && scale < 1.5 && fabs(outer.height / own.height - scale) < 0.03 &&
         CGAffineTransformIsIdentity(content.transform) &&
         fabs(content.frame.origin.x) < 0.5 && fabs(content.frame.origin.y) < 0.5;
-    NSValue *original = objc_getAssociatedObject(slot, kWidgetFillTransformKey);
     if (!fill) {
         widgetRestoreFill(slot);
         [sWidgetFillSlots removeObjectForKey:content];
         return;
     }
-    if (!original) {
+    if (!objc_getAssociatedObject(slot, kWidgetFillTransformKey)) {
         if (!CATransform3DIsIdentity(slot.layer.sublayerTransform)) return;
-        objc_setAssociatedObject(slot, kWidgetFillTransformKey,
-            [NSValue valueWithCATransform3D:slot.layer.sublayerTransform], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(slot, kWidgetFillTransformKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     CATransform3D transform = CATransform3DMakeScale(scale, scale, 1.0);
     transform.m41 = (scale - 1.0) * outer.width * 0.5;
@@ -314,15 +277,14 @@ static void widgetUpdateFill(UIView *content) {
     [sWidgetFillSlots setObject:slot forKey:content];
 }
 
-static void widgetRefreshFillInTree(UIView *view, NSUInteger depth) {
-    if (depth > 40) return;
-    Class contentClass = NSClassFromString(@"CHUISWidgetHostViewControllerView");
-    if (contentClass && [view isKindOfClass:contentClass]) {
-        [sWidgetFillViews addObject:view];
-        widgetUpdateFill(view);
-        return;
-    }
-    for (UIView *child in view.subviews) widgetRefreshFillInTree(child, depth + 1);
+static void widgetRefreshFillInTree(UIView *root) {
+    LGFindDescendant(root, ^BOOL(UIView *view) {
+        if ([view isKindOfClass:NSClassFromString(@"CHUISWidgetHostViewControllerView")]) {
+            [sWidgetFillViews addObject:view];
+            widgetUpdateFill(view);
+        }
+        return NO;
+    });
 }
 
 %group LGWidgetPageFillHooks
@@ -349,7 +311,7 @@ static void widgetRefreshFillInTree(UIView *view, NSUInteger depth) {
         UIView *list = weakList;
         if (!list) return;
         objc_setAssociatedObject(list, kWidgetFillPendingKey, nil, OBJC_ASSOCIATION_ASSIGN);
-        if (list.window) widgetRefreshFillInTree(list, 0);
+        if (list.window) widgetRefreshFillInTree(list);
     });
 }
 %end
@@ -428,7 +390,7 @@ static void widgetRefreshFillInTree(UIView *view, NSUInteger depth) {
 %ctor {
     %init;
     if (!LGIsSpringBoardProcess()) return;
-    NSInteger version = NSProcessInfo.processInfo.operatingSystemVersion.majorVersion;
+    NSInteger version = LGOSMajorVersion();
     if (version == 13) {
         sLegacyWidgetPlatters = [NSHashTable weakObjectsHashTable];
         sLegacyWidgetMaterials = [NSHashTable weakObjectsHashTable];
@@ -446,7 +408,7 @@ static void widgetRefreshFillInTree(UIView *view, NSUInteger depth) {
     %init(LGWidgetPageFillHooks);
     dispatch_async(dispatch_get_main_queue(), ^{
         for (UIWindow *window in UIApplication.sharedApplication.windows)
-            if (isExactClass(window, @"SBHomeScreenWindow")) widgetRefreshFillInTree(window, 0);
+            if (isExactClass(window, @"SBHomeScreenWindow")) widgetRefreshFillInTree(window);
     });
     lgObservePreferenceReload(^{
         for (UIView *content in sWidgetFillViews.allObjects) widgetUpdateFill(content);

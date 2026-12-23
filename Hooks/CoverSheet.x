@@ -1,11 +1,9 @@
+#import "../Shared/LGSharedDefs.h"
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
-#import "../Shared/LGLiveBackdropView.h"
-#import "../Shared/LGGlassKit.h"
-#import "../Shared/LGSharedSupport.h"
-#import "../Shared/LGCoverSheetState.h"
+#import "../Shared/LGSharedUI.h"
 
 typedef NS_ENUM(NSInteger, LGCoverSheetMode) {
     LGCoverSheetModeIdle,
@@ -16,206 +14,92 @@ typedef NS_ENUM(NSInteger, LGCoverSheetMode) {
 static LGCoverSheetMode sLGCoverSheetMode = LGCoverSheetModeIdle;
 static NSHashTable<UIView *> *sLGCoverSheetPanels;
 static NSHashTable<UIViewController *> *sLGCoverSheetWallpaperControllers;
+#if !TARGET_OS_SIMULATOR
 static CADisplayLink *sLGCoverSheetDisplayLink;
+#endif
 static const void *kLGCoverSheetGlassKey = &kLGCoverSheetGlassKey;
 static const void *kLGCoverSheetWallpaperSnapshotKey =
     &kLGCoverSheetWallpaperSnapshotKey;
-static const void *kLGCoverSheetOriginalHiddenKey =
-    &kLGCoverSheetOriginalHiddenKey;
-static const void *kLGCoverSheetOriginalAlphaKey =
-    &kLGCoverSheetOriginalAlphaKey;
+static const void *kLGCoverSheetOriginalStateKey = &kLGCoverSheetOriginalStateKey; // panel -> [hidden, alpha]
 static const void *kLGCoverSheetFadeKey = &kLGCoverSheetFadeKey;
-static const void *kLGCoverSheetMaskKey = &kLGCoverSheetMaskKey;
 static const void *kLGCoverSheetBorderKey = &kLGCoverSheetBorderKey;
-static const void *kLGCoverSheetMaskRadiusKey = &kLGCoverSheetMaskRadiusKey;
-static const void *kLGCoverSheetMaskOrientationKey =
-    &kLGCoverSheetMaskOrientationKey;
-static const CGFloat kLGCoverSheetDefaultCornerRadiusPoints = 64.0;
 static BOOL sLGCoverSheetCommitEndPresented;
+static BOOL sLGCoverSheetCancellingPresentation;
+static BOOL sLGCoverSheetCancellingDismissal;
 static BOOL sLGCoverSheetLockedPasscodeTriggered;
 static BOOL sLGCoverSheetLockedHandoffActive;
 static BOOL sLGCoverSheetLockedRollbackCommitted;
 static BOOL sLGCoverSheetLockedFirstRollbackDidEnd;
 static __weak id sLGCoverSheetLockedHandoffManager;
-static BOOL sLGCoverSheetLockedVisualPinActive;
-static __weak UIView *sLGCoverSheetLockedVisualPinView;
+static __weak UIView *sLGCoverSheetLockedVisualPinView; // only set while pinned
 static CATransform3D sLGCoverSheetLockedVisualPinBaseTransform;
 static CGPoint sLGCoverSheetLockedVisualPinOrigin;
 static CGPoint sLGCoverSheetLockedVisualPinOffset;
-static NSMutableArray<UIView *> *sLGCoverSheetLockedBranchPinViews;
-static NSMutableArray<NSValue *> *sLGCoverSheetLockedBranchPinTransforms;
+static NSMutableArray<NSArray *> *sLGCoverSheetLockedBranchPins; // [view, original transform]
 static BOOL sLGCoverSheetLockedBranchPinSawPasscodeVisible;
 static BOOL sLGCoverSheetLastKnownLocked;
-static BOOL sLGCoverSheetPerformingFade;
-static BOOL sLGCoverSheetFadeToHome;
-static BOOL sLGCoverSheetBeginDismissalFadeIn;
 static dispatch_block_t sLGCoverSheetDeferredDismissalCommit;
 static const CFTimeInterval kLGCoverSheetHandoffDuration = 0.20;
+
 static UIDeviceOrientation sLGCoverSheetLastLandscapeOrientation =
     UIDeviceOrientationLandscapeLeft;
 static UIDeviceOrientation sLGCoverSheetLastPortraitOrientation =
     UIDeviceOrientationPortrait;
 
-typedef struct {
-    NSUInteger ticks;
-    NSUInteger syncs;
-    CFTimeInterval geometry;
-    CFTimeInterval tick;
-    CFTimeInterval peak;
-    CFTimeInterval started;
-} LGCoverSheetProfile;
-
-static LGCoverSheetProfile sLGCoverSheetProfile;
-
-static void LGCoverSheetProfileSample(CFTimeInterval geometry,
-                                      CFTimeInterval tick, BOOL ticked) {
-    if (!LGDebugLoggingEnabled()) return;
-    CFTimeInterval now = CACurrentMediaTime();
-    if (sLGCoverSheetProfile.started == 0.0) sLGCoverSheetProfile.started = now;
-    if (geometry > 0.0) {
-        sLGCoverSheetProfile.syncs++;
-        sLGCoverSheetProfile.geometry += geometry;
-        sLGCoverSheetProfile.peak = MAX(sLGCoverSheetProfile.peak, geometry);
-    }
-    if (ticked) {
-        sLGCoverSheetProfile.ticks++;
-        sLGCoverSheetProfile.tick += tick;
-    }
-    if (now - sLGCoverSheetProfile.started < 1.0) return;
-    LGLog(@"[CSPROF] ticks=%lu syncs=%lu geometryAvg=%.3fms geometryTotal=%.3fms tickAvg=%.3fms peak=%.3fms",
-          (unsigned long)sLGCoverSheetProfile.ticks,
-          (unsigned long)sLGCoverSheetProfile.syncs,
-          sLGCoverSheetProfile.geometry * 1000.0 / MAX((NSUInteger)1, sLGCoverSheetProfile.syncs),
-          sLGCoverSheetProfile.geometry * 1000.0,
-          sLGCoverSheetProfile.tick * 1000.0 / MAX((NSUInteger)1, sLGCoverSheetProfile.ticks),
-          sLGCoverSheetProfile.peak * 1000.0);
-    sLGCoverSheetProfile = (LGCoverSheetProfile){ .started = now };
-}
-
-static void LGCoverSheetLogOrientation(UIView *view,
-                                       UIDeviceOrientation resolved,
-                                       NSString *source,
-                                       CGPoint xAxis,
-                                       CGPoint yAxis) {
-    static UIDeviceOrientation lastResolved = UIDeviceOrientationUnknown;
-    static UIDeviceOrientation lastDevice = UIDeviceOrientationUnknown;
-    static UIInterfaceOrientation lastInterface = UIInterfaceOrientationUnknown;
-    static NSString *lastSource;
-    UIDeviceOrientation device = UIDevice.currentDevice.orientation;
-    UIInterfaceOrientation interfaceOrientation =
-        view.window.windowScene.interfaceOrientation;
-    if (resolved == lastResolved && device == lastDevice &&
-        interfaceOrientation == lastInterface &&
-        [source isEqualToString:lastSource]) {
-        return;
-    }
-    lastResolved = resolved;
-    lastDevice = device;
-    lastInterface = interfaceOrientation;
-    lastSource = [source copy];
-    LGLog(@"[coversheet-orientation] source=%@ resolved=%ld device=%ld scene=%ld "
-           "xAxis={%.2f,%.2f} yAxis={%.2f,%.2f} bounds=%@ window=%@",
-          source, (long)resolved, (long)device, (long)interfaceOrientation,
-          xAxis.x, xAxis.y, yAxis.x, yAxis.y,
-          NSStringFromCGRect(view.bounds), NSStringFromCGRect(view.window.bounds));
-}
-
 static UIDeviceOrientation LGCoverSheetDeviceOrientation(UIView *view) {
-
+    UIDeviceOrientation device = UIDevice.currentDevice.orientation;
+    UIInterfaceOrientation scene = view.window.windowScene.interfaceOrientation;
+    CGRect bounds = view.bounds;
+    BOOL wide = CGRectGetWidth(bounds) > CGRectGetHeight(bounds);
+    UIDeviceOrientation resolved = UIDeviceOrientationUnknown;
+    NSString *source = @"fixed-space";
     if (view.window) {
-        id<UICoordinateSpace> fixedSpace =
-            view.window.screen.fixedCoordinateSpace;
-        CGRect bounds = view.bounds;
-        CGPoint p0 = [view convertPoint:bounds.origin
-                      toCoordinateSpace:fixedSpace];
-        CGPoint px = [view convertPoint:
-            CGPointMake(CGRectGetMaxX(bounds), CGRectGetMinY(bounds))
-                      toCoordinateSpace:fixedSpace];
-        CGPoint py = [view convertPoint:
-            CGPointMake(CGRectGetMinX(bounds), CGRectGetMaxY(bounds))
-                      toCoordinateSpace:fixedSpace];
-        CGPoint xAxis = CGPointMake(px.x - p0.x, px.y - p0.y);
-        CGPoint yAxis = CGPointMake(py.x - p0.x, py.y - p0.y);
-        BOOL portraitBasis = fabs(xAxis.x) > fabs(xAxis.y) &&
-                             fabs(yAxis.y) > fabs(yAxis.x);
-        if (portraitBasis && xAxis.x < 0.0 && yAxis.y < 0.0) {
-            sLGCoverSheetLastPortraitOrientation =
-                UIDeviceOrientationPortraitUpsideDown;
-            LGCoverSheetLogOrientation(
-                view, UIDeviceOrientationPortraitUpsideDown,
-                @"fixed-space-upside-down", xAxis, yAxis);
-            return UIDeviceOrientationPortraitUpsideDown;
-        }
-        if (portraitBasis && xAxis.x > 0.0 && yAxis.y > 0.0) {
-            sLGCoverSheetLastPortraitOrientation = UIDeviceOrientationPortrait;
-            LGCoverSheetLogOrientation(view, UIDeviceOrientationPortrait,
-                                       @"fixed-space-portrait", xAxis, yAxis);
-            return UIDeviceOrientationPortrait;
+        id<UICoordinateSpace> fixed = view.window.screen.fixedCoordinateSpace;
+        CGPoint origin = [view convertPoint:bounds.origin toCoordinateSpace:fixed];
+        CGPoint right = [view convertPoint:CGPointMake(CGRectGetMaxX(bounds), CGRectGetMinY(bounds)) toCoordinateSpace:fixed];
+        CGPoint down = [view convertPoint:CGPointMake(CGRectGetMinX(bounds), CGRectGetMaxY(bounds)) toCoordinateSpace:fixed];
+        CGPoint x = CGPointMake(right.x - origin.x, right.y - origin.y), y = CGPointMake(down.x - origin.x, down.y - origin.y);
+        if (fabs(x.x) > fabs(x.y) && fabs(y.y) > fabs(y.x)) {
+            if (x.x < 0.0 && y.y < 0.0) resolved = UIDeviceOrientationPortraitUpsideDown;
+            else if (x.x > 0.0 && y.y > 0.0) resolved = UIDeviceOrientationPortrait;
         }
     }
+    if (!resolved && wide && UIDeviceOrientationIsLandscape(device)) { resolved = device; source = @"landscape-bounds-device"; }
+    if (!resolved && UIInterfaceOrientationIsPortrait(scene)) {
+        resolved = scene == UIInterfaceOrientationPortrait ? UIDeviceOrientationPortrait : UIDeviceOrientationPortraitUpsideDown;
+        source = @"window-scene";
+    }
+    if (!resolved && UIDeviceOrientationIsValidInterfaceOrientation(device)) { resolved = device; source = @"device"; }
+    if (!resolved) {
+        resolved = wide ? sLGCoverSheetLastLandscapeOrientation : sLGCoverSheetLastPortraitOrientation;
+        source = @"remembered-fallback";
+    }
+    if (UIDeviceOrientationIsLandscape(resolved)) sLGCoverSheetLastLandscapeOrientation = resolved;
+    else sLGCoverSheetLastPortraitOrientation = resolved;
 
-    UIDeviceOrientation deviceOrientation =
-        UIDevice.currentDevice.orientation;
-    if (CGRectGetWidth(view.bounds) > CGRectGetHeight(view.bounds) &&
-        UIDeviceOrientationIsLandscape(deviceOrientation)) {
-        sLGCoverSheetLastLandscapeOrientation = deviceOrientation;
-        LGCoverSheetLogOrientation(view, deviceOrientation,
-                                   @"landscape-bounds-device",
-                                   CGPointZero, CGPointZero);
-        return deviceOrientation;
+    static NSArray *logged;
+    NSArray *now = @[ source, @(resolved), @(device), @(scene) ];
+    if (![now isEqual:logged]) {
+        logged = now;
+        LGLog(@"[coversheet-orientation] source=%@ resolved=%ld device=%ld scene=%ld bounds=%@ window=%@", source, (long)resolved,
+              (long)device, (long)scene, NSStringFromCGRect(bounds), NSStringFromCGRect(view.window.bounds));
     }
+    return resolved;
+}
 
-    UIInterfaceOrientation interfaceOrientation =
-        view.window.windowScene.interfaceOrientation;
-    if (interfaceOrientation == UIInterfaceOrientationPortraitUpsideDown) {
-        sLGCoverSheetLastPortraitOrientation =
-            UIDeviceOrientationPortraitUpsideDown;
-        LGCoverSheetLogOrientation(
-            view, UIDeviceOrientationPortraitUpsideDown,
-            @"window-scene-upside-down", CGPointZero, CGPointZero);
-        return UIDeviceOrientationPortraitUpsideDown;
-    }
-    if (interfaceOrientation == UIInterfaceOrientationPortrait) {
-        sLGCoverSheetLastPortraitOrientation = UIDeviceOrientationPortrait;
-        LGCoverSheetLogOrientation(view, UIDeviceOrientationPortrait,
-                                   @"window-scene-portrait",
-                                   CGPointZero, CGPointZero);
-        return UIDeviceOrientationPortrait;
-    }
-
-    UIDeviceOrientation orientation = deviceOrientation;
-    if (UIDeviceOrientationIsPortrait(orientation)) {
-        sLGCoverSheetLastPortraitOrientation = orientation;
-        LGCoverSheetLogOrientation(view, orientation, @"device-portrait",
-                                   CGPointZero, CGPointZero);
-        return orientation;
-    }
-    if (UIDeviceOrientationIsLandscape(orientation)) {
-        sLGCoverSheetLastLandscapeOrientation = orientation;
-        LGCoverSheetLogOrientation(view, orientation, @"device-landscape",
-                                   CGPointZero, CGPointZero);
-        return orientation;
-    }
-    UIDeviceOrientation fallback =
-        CGRectGetWidth(view.bounds) > CGRectGetHeight(view.bounds)
-        ? sLGCoverSheetLastLandscapeOrientation
-        : sLGCoverSheetLastPortraitOrientation;
-    LGCoverSheetLogOrientation(view, fallback, @"remembered-fallback",
-                               CGPointZero, CGPointZero);
-    return fallback;
+// NO off the main thread, `again` runs on main instead
+static BOOL LGCoverSheetOnMain(dispatch_block_t again) {
+    if (NSThread.isMainThread) return YES;
+    dispatch_async(dispatch_get_main_queue(), again);
+    return NO;
 }
 
 static BOOL LGCoverSheetEnabled(void) {
     return lgHostEnabled(@"CoverSheet");
 }
 
-static CGFloat LGCoverSheetCornerRadiusPoints(void) {
-    return MAX(0.0, LG_prefFloat(@"CoverSheet.CornerRadius",
-                                 kLGCoverSheetDefaultCornerRadiusPoints));
-}
-
 static BOOL LGCoverSheetUsesLegacyLockedDismissal(void) {
-    return NSProcessInfo.processInfo.operatingSystemVersion.majorVersion < 26;
+    return LGOSMajorVersion() < 26;
 }
 
 static BOOL LGCoverSheetIsEffectivelyLocked(id manager) {
@@ -236,334 +120,140 @@ static BOOL LGCoverSheetShouldRelaxLockedGate(id manager) {
            LGCoverSheetIsEffectivelyLocked(manager);
 }
 
-static UIView *LGCoverSheetSlidingControllerView(id controller) {
-    if (!controller || ![controller respondsToSelector:@selector(view)]) {
-        return nil;
-    }
-    id view = ((id (*)(id, SEL))objc_msgSend)(controller, @selector(view));
-    return [view isKindOfClass:UIView.class] ? (UIView *)view : nil;
-}
-
-static void LGCoverSheetReleaseLockedVisualPin(void) {
-    if (![NSThread isMainThread]) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            LGCoverSheetReleaseLockedVisualPin();
-        });
-        return;
-    }
-    UIView *view = sLGCoverSheetLockedVisualPinView;
-    if (view && sLGCoverSheetLockedVisualPinActive) {
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        view.layer.sublayerTransform = sLGCoverSheetLockedVisualPinBaseTransform;
-        [CATransaction commit];
-    }
-    sLGCoverSheetLockedVisualPinActive = NO;
-    sLGCoverSheetLockedVisualPinView = nil;
-    sLGCoverSheetLockedVisualPinBaseTransform = CATransform3DIdentity;
-    sLGCoverSheetLockedVisualPinOrigin = CGPointZero;
-    sLGCoverSheetLockedVisualPinOffset = CGPointZero;
-}
-
-static void LGCoverSheetBeginLockedVisualPin(id controller,
-                                              CGRect coverSheetFrame) {
-    if (![NSThread isMainThread]) {
-        id controllerCopy = controller;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            LGCoverSheetBeginLockedVisualPin(controllerCopy, coverSheetFrame);
-        });
-        return;
-    }
-    if (sLGCoverSheetLockedVisualPinActive) return;
-    UIView *view = LGCoverSheetSlidingControllerView(controller);
-    if (!view) {
-        LGLog(@"[coversheet-unlock] visual pin unavailable controller=%@",
-              NSStringFromClass([controller class]));
-        return;
-    }
-    sLGCoverSheetLockedVisualPinView = view;
-    sLGCoverSheetLockedVisualPinBaseTransform = view.layer.sublayerTransform;
-    sLGCoverSheetLockedVisualPinOrigin = coverSheetFrame.origin;
-    sLGCoverSheetLockedVisualPinOffset = CGPointZero;
-    sLGCoverSheetLockedVisualPinActive = YES;
-}
-
-static void LGCoverSheetUpdateLockedVisualPin(CGRect coverSheetFrame) {
-    if (![NSThread isMainThread]) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            LGCoverSheetUpdateLockedVisualPin(coverSheetFrame);
-        });
-        return;
-    }
-    UIView *view = sLGCoverSheetLockedVisualPinView;
-    if (!sLGCoverSheetLockedVisualPinActive || !view) return;
-
-    CGFloat dx = sLGCoverSheetLockedVisualPinOrigin.x - coverSheetFrame.origin.x;
-    CGFloat dy = sLGCoverSheetLockedVisualPinOrigin.y - coverSheetFrame.origin.y;
-    sLGCoverSheetLockedVisualPinOffset = CGPointMake(dx, dy);
-    CATransform3D transform = CATransform3DTranslate(
-        sLGCoverSheetLockedVisualPinBaseTransform, dx, dy, 0.0);
-
+static void LGCoverSheetSetPinTransform(UIView *view, CATransform3D transform) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     view.layer.sublayerTransform = transform;
     [CATransaction commit];
 }
 
-static BOOL LGCoverSheetViewClassContains(UIView *view,
-                                          NSString *needle) {
-    if (!view || needle.length == 0) return NO;
-    return [NSStringFromClass(view.class)
-               rangeOfString:needle
-                     options:NSCaseInsensitiveSearch].location
-           != NSNotFound;
+static void LGCoverSheetReleaseLockedVisualPin(void) {
+    if (!LGCoverSheetOnMain(^{ LGCoverSheetReleaseLockedVisualPin(); })) return;
+    if (sLGCoverSheetLockedVisualPinView)
+        LGCoverSheetSetPinTransform(sLGCoverSheetLockedVisualPinView, sLGCoverSheetLockedVisualPinBaseTransform);
+    sLGCoverSheetLockedVisualPinView = nil;
 }
 
-static BOOL LGCoverSheetSubtreeContainsPasscode(UIView *root) {
-    if (!root) return NO;
-
-    NSMutableArray<UIView *> *stack =
-        [NSMutableArray arrayWithObject:root];
-    while (stack.count) {
-        UIView *view = stack.lastObject;
-        [stack removeLastObject];
-
-        if (LGCoverSheetViewClassContains(view, @"Passcode")) {
-            return YES;
-        }
-
-        if (view.subviews.count) {
-            [stack addObjectsFromArray:view.subviews];
-        }
-    }
-    return NO;
+static UIView *LGCoverSheetSlidingControllerView(id controller) {
+    return [controller isKindOfClass:UIViewController.class] ? ((UIViewController *)controller).view : nil;
 }
 
-static UIView *LGCoverSheetFindViewByExactClass(id controller,
-                                                 NSString *className) {
-    UIView *root = LGCoverSheetSlidingControllerView(controller);
-    if (!root || className.length == 0) return nil;
-
-    NSMutableArray<UIView *> *stack =
-        [NSMutableArray arrayWithObject:root];
-    while (stack.count) {
-        UIView *view = stack.lastObject;
-        [stack removeLastObject];
-
-        if ([NSStringFromClass(view.class) isEqualToString:className]) {
-            return view;
-        }
-
-        if (view.subviews.count) {
-            [stack addObjectsFromArray:view.subviews];
-        }
+static void LGCoverSheetBeginLockedVisualPin(id controller, CGRect coverSheetFrame) {
+    if (!LGCoverSheetOnMain(^{ LGCoverSheetBeginLockedVisualPin(controller, coverSheetFrame); })) return;
+    if (sLGCoverSheetLockedVisualPinView) return;
+    UIView *view = LGCoverSheetSlidingControllerView(controller);
+    if (!view) {
+        LGLog(@"[coversheet-unlock] visual pin unavailable controller=%@", NSStringFromClass([controller class]));
+        return;
     }
-    return nil;
+    sLGCoverSheetLockedVisualPinView = view;
+    sLGCoverSheetLockedVisualPinBaseTransform = view.layer.sublayerTransform;
+    sLGCoverSheetLockedVisualPinOrigin = coverSheetFrame.origin;
+    sLGCoverSheetLockedVisualPinOffset = CGPointZero;
+}
+
+static void LGCoverSheetUpdateLockedVisualPin(CGRect coverSheetFrame) {
+    if (!LGCoverSheetOnMain(^{ LGCoverSheetUpdateLockedVisualPin(coverSheetFrame); })) return;
+    if (!sLGCoverSheetLockedVisualPinView) return;
+    CGPoint offset = CGPointMake(sLGCoverSheetLockedVisualPinOrigin.x - coverSheetFrame.origin.x,
+                                 sLGCoverSheetLockedVisualPinOrigin.y - coverSheetFrame.origin.y);
+    sLGCoverSheetLockedVisualPinOffset = offset;
+    LGCoverSheetSetPinTransform(sLGCoverSheetLockedVisualPinView,
+        CATransform3DTranslate(sLGCoverSheetLockedVisualPinBaseTransform, offset.x, offset.y, 0.0));
 }
 
 static void LGCoverSheetReleaseLockedBranchPins(void) {
-    if (![NSThread isMainThread]) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            LGCoverSheetReleaseLockedBranchPins();
-        });
-        return;
-    }
-
-    NSUInteger count = MIN(sLGCoverSheetLockedBranchPinViews.count,
-                           sLGCoverSheetLockedBranchPinTransforms.count);
-    if (count == 0) {
-        sLGCoverSheetLockedBranchPinViews = nil;
-        sLGCoverSheetLockedBranchPinTransforms = nil;
-        sLGCoverSheetLockedBranchPinSawPasscodeVisible = NO;
-        return;
-    }
-
+    if (!LGCoverSheetOnMain(^{ LGCoverSheetReleaseLockedBranchPins(); })) return;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-
-    for (NSUInteger index = 0; index < count; index++) {
-        UIView *view = sLGCoverSheetLockedBranchPinViews[index];
-        NSValue *value = sLGCoverSheetLockedBranchPinTransforms[index];
-        if (!view || !value) continue;
-
-        CATransform3D transform = CATransform3DIdentity;
-        [value getValue:&transform];
-        view.layer.transform = transform;
-    }
-
+    for (NSArray *pin in sLGCoverSheetLockedBranchPins) ((UIView *)pin[0]).layer.transform = [pin[1] CATransform3DValue];
     [CATransaction commit];
-
-    sLGCoverSheetLockedBranchPinViews = nil;
-    sLGCoverSheetLockedBranchPinTransforms = nil;
+    sLGCoverSheetLockedBranchPins = nil;
     sLGCoverSheetLockedBranchPinSawPasscodeVisible = NO;
 }
 
-static void LGCoverSheetPinBranch(UIView *branch,
-                                  CGPoint offset,
-                                  NSUInteger *pinnedCount) {
-    if (!branch) return;
-
-    CATransform3D original = branch.layer.transform;
-    NSValue *saved =
-        [NSValue valueWithBytes:&original
-                       objCType:@encode(CATransform3D)];
-
-    [branch.layer removeAnimationForKey:@"transform"];
-    branch.layer.transform =
-        CATransform3DTranslate(original, offset.x, offset.y, 0.0);
-
-    [sLGCoverSheetLockedBranchPinViews addObject:branch];
-    [sLGCoverSheetLockedBranchPinTransforms addObject:saved];
-
-    if (pinnedCount) (*pinnedCount)++;
-}
-
-static void LGCoverSheetPinEverythingExceptPasscodePath(
-    UIView *root,
-    CGPoint offset,
-    NSUInteger *pinnedCount) {
-    if (!root) return;
-
+static void LGCoverSheetPinEverythingExceptPasscodePath(UIView *root, CGPoint offset) {
+    BOOL (^isPasscode)(UIView *) = ^BOOL(UIView *view) {
+        return [NSStringFromClass(view.class) rangeOfString:@"Passcode" options:NSCaseInsensitiveSearch].location != NSNotFound;
+    };
     for (UIView *child in root.subviews) {
-        if (!child) continue;
-
-        if (LGCoverSheetViewClassContains(child, @"Passcode")) {
+        if (isPasscode(child)) continue;
+        if (LGFindDescendant(child, isPasscode)) {
+            LGCoverSheetPinEverythingExceptPasscodePath(child, offset);
             continue;
         }
-        if (LGCoverSheetSubtreeContainsPasscode(child)) {
-            LGCoverSheetPinEverythingExceptPasscodePath(
-                child, offset, pinnedCount);
-            continue;
-        }
-        LGCoverSheetPinBranch(child, offset, pinnedCount);
+        CATransform3D original = child.layer.transform;
+        [sLGCoverSheetLockedBranchPins addObject:@[ child, [NSValue valueWithCATransform3D:original] ]];
+        [child.layer removeAnimationForKey:@"transform"];
+        child.layer.transform = CATransform3DTranslate(original, offset.x, offset.y, 0.0);
     }
 }
 
-static NSUInteger LGCoverSheetTransferRootPinToNonPasscodeBranches(
-    id controller) {
-    if (![NSThread isMainThread] ||
-        !sLGCoverSheetLockedVisualPinActive) {
-        return 0;
-    }
-
-    UIView *coverSheet =
-        LGCoverSheetFindViewByExactClass(controller, @"CSCoverSheetView");
-    if (!coverSheet) {
-        LGLog(@"[coversheet-unlock] branch pin unavailable: "
-              "CSCoverSheetView not found");
-        return 0;
-    }
-
+static NSUInteger LGCoverSheetTransferRootPinToNonPasscodeBranches(id controller) {
+    if (!sLGCoverSheetLockedVisualPinView) return 0;
+    UIView *root = LGCoverSheetSlidingControllerView(controller);
+    UIView *coverSheet = isExactClass(root, @"CSCoverSheetView") ? root : LGFindDescendantNamed(root, @"CSCoverSheetView");
     CGPoint offset = sLGCoverSheetLockedVisualPinOffset;
-    if (fabs(offset.x) < 0.5 && fabs(offset.y) < 0.5) {
-        LGLog(@"[coversheet-unlock] branch pin unavailable: "
-              "root offset={%.1f, %.1f}",
-              offset.x, offset.y);
+    if (!coverSheet || (fabs(offset.x) < 0.5 && fabs(offset.y) < 0.5)) {
+        LGLog(@"[coversheet-unlock] branch pin unavailable: view=%@ offset=%@", coverSheet, NSStringFromCGPoint(offset));
         return 0;
     }
-
     LGCoverSheetReleaseLockedBranchPins();
-    sLGCoverSheetLockedBranchPinViews = [NSMutableArray array];
-    sLGCoverSheetLockedBranchPinTransforms = [NSMutableArray array];
-    sLGCoverSheetLockedBranchPinSawPasscodeVisible = NO;
-
-    NSUInteger pinnedCount = 0;
-
+    sLGCoverSheetLockedBranchPins = [NSMutableArray array];
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-
-    LGCoverSheetPinEverythingExceptPasscodePath(
-        coverSheet, offset, &pinnedCount);
-
+    LGCoverSheetPinEverythingExceptPasscodePath(coverSheet, offset);
     [CATransaction commit];
-
-    return pinnedCount;
+    return sLGCoverSheetLockedBranchPins.count;
 }
 
 static BOOL LGCoverSheetViewEffectivelyVisible(UIView *view) {
-    if (!view || !view.window) return NO;
-
-    for (UIView *cursor = view; cursor; cursor = cursor.superview) {
-        if (cursor.hidden || cursor.alpha <= 0.01) return NO;
-    }
+    if (!view.window) return NO;
+    for (; view; view = view.superview)
+        if (view.hidden || view.alpha <= 0.01) return NO;
     return YES;
 }
 
 static BOOL LGCoverSheetPasscodeModelVisible(void) {
-    for (UIWindow *window in UIApplication.sharedApplication.windows) {
-        if (!window || window.hidden || window.alpha <= 0.01) continue;
-
-        NSMutableArray<UIView *> *stack =
-            [NSMutableArray arrayWithObject:window];
-        while (stack.count) {
-            UIView *view = stack.lastObject;
-            [stack removeLastObject];
-
-            NSString *className = NSStringFromClass(view.class);
-            BOOL passcodeSentinel =
-                [className isEqualToString:@"CSPasscodeBackgroundView"] ||
-                [className isEqualToString:
-                    @"SBUIPasscodeLockViewSimpleFixedDigitKeypad"];
-
-            if (passcodeSentinel &&
-                LGCoverSheetViewEffectivelyVisible(view)) {
-                return YES;
-            }
-
-            if (view.subviews.count) {
-                [stack addObjectsFromArray:view.subviews];
-            }
-        }
-    }
+    for (UIWindow *window in UIApplication.sharedApplication.windows)
+        if (LGFindDescendant(window, ^BOOL(UIView *view) {
+            return (isExactClass(view, @"CSPasscodeBackgroundView") || isExactClass(view, @"SBUIPasscodeLockViewSimpleFixedDigitKeypad")) &&
+                   LGCoverSheetViewEffectivelyVisible(view);
+        })) return YES;
     return NO;
 }
 
 static void LGCoverSheetWatchBranchPinsForPasscodeDismissal(void) {
-    if (![NSThread isMainThread]) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            LGCoverSheetWatchBranchPinsForPasscodeDismissal();
-        });
-        return;
-    }
-
-    if (sLGCoverSheetLockedBranchPinViews.count == 0) return;
-
-    BOOL visible = LGCoverSheetPasscodeModelVisible();
-    if (visible) {
-        if (!sLGCoverSheetLockedBranchPinSawPasscodeVisible) {
-            sLGCoverSheetLockedBranchPinSawPasscodeVisible = YES;
-        }
-    } else if (sLGCoverSheetLockedBranchPinSawPasscodeVisible) {
+    if (!sLGCoverSheetLockedBranchPins.count) return;
+    if (LGCoverSheetPasscodeModelVisible()) sLGCoverSheetLockedBranchPinSawPasscodeVisible = YES;
+    else if (sLGCoverSheetLockedBranchPinSawPasscodeVisible) {
         LGCoverSheetReleaseLockedBranchPins();
         return;
     }
-    dispatch_after(
-        dispatch_time(DISPATCH_TIME_NOW,
-                      (int64_t)(0.25 * NSEC_PER_SEC)),
-        dispatch_get_main_queue(), ^{
-            LGCoverSheetWatchBranchPinsForPasscodeDismissal();
-        });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        LGCoverSheetWatchBranchPinsForPasscodeDismissal();
+    });
 }
 
-static void LGCoverSheetResetLockedHandoff(BOOL resetTriggered) {
-    LGCoverSheetReleaseLockedBranchPins();
-    LGCoverSheetReleaseLockedVisualPin();
-    if (resetTriggered) {
-        sLGCoverSheetLockedPasscodeTriggered = NO;
-    }
+static void LGCoverSheetEndLockedHandoff(void) {
     sLGCoverSheetLockedHandoffActive = NO;
     sLGCoverSheetLockedRollbackCommitted = NO;
     sLGCoverSheetLockedFirstRollbackDidEnd = NO;
     sLGCoverSheetLockedHandoffManager = nil;
 }
 
-static BOOL LGCoverSheetRequestLockedPasscode(id manager, id controller) {
-    if (!LGCoverSheetShouldRelaxLockedGate(manager) ||
-        sLGCoverSheetLockedPasscodeTriggered) {
-        LGLog(@"[coversheet-unlock] skipped relax=%d alreadyTriggered=%d",
-              LGCoverSheetShouldRelaxLockedGate(manager),
-              sLGCoverSheetLockedPasscodeTriggered);
-        return NO;
+static void LGCoverSheetResetLockedHandoff(void) {
+    LGCoverSheetReleaseLockedBranchPins();
+    LGCoverSheetReleaseLockedVisualPin();
+    sLGCoverSheetLockedPasscodeTriggered = NO;
+    LGCoverSheetEndLockedHandoff();
+}
+
+static void LGCoverSheetRequestLockedPasscode(id manager) {
+    BOOL relax = LGCoverSheetShouldRelaxLockedGate(manager);
+    if (!relax || sLGCoverSheetLockedPasscodeTriggered) {
+        LGLog(@"[coversheet-unlock] skipped relax=%d alreadyTriggered=%d", relax, sLGCoverSheetLockedPasscodeTriggered);
+        return;
     }
 
     SEL selector = NULL;
@@ -578,24 +268,25 @@ static BOOL LGCoverSheetRequestLockedPasscode(id manager, id controller) {
         LGLog(@"[coversheet-unlock] passcode request unavailable manager=%@ (%@)",
               NSStringFromClass([manager class]),
               UIDevice.currentDevice.systemVersion);
-        return NO;
+        return;
     }
     LGLog(@"[coversheet-unlock] requesting passcode via %@", NSStringFromSelector(selector));
 
     sLGCoverSheetLockedPasscodeTriggered = YES;
     sLGCoverSheetLockedHandoffActive = NO;
     sLGCoverSheetLockedRollbackCommitted = NO;
-    (void)controller;
     if ([NSStringFromSelector(selector) hasSuffix:@":"])
         ((void (*)(id, SEL, NSInteger))objc_msgSend)(manager, selector, 0);
     else
         ((void (*)(id, SEL))objc_msgSend)(manager, selector);
-    return YES;
 }
 
-static BOOL LGCoverSheetModeUsesGlass(LGCoverSheetMode mode) {
-    return mode == LGCoverSheetModePresentingGlass ||
-           mode == LGCoverSheetModeDismissing;
+static BOOL LGCoverSheetUsesGlass(void) {
+    return sLGCoverSheetMode != LGCoverSheetModeIdle;
+}
+
+static LGLiveBackdropView *LGCoverSheetGlass(UIView *panel) {
+    return objc_getAssociatedObject(panel, kLGCoverSheetGlassKey);
 }
 
 static void LGCoverSheetConsumeDeferredDismissalCommit(void) {
@@ -605,468 +296,270 @@ static void LGCoverSheetConsumeDeferredDismissalCommit(void) {
 }
 
 static UIView *LGCoverSheetWallpaperSnapshot(UIView *panel) {
-    return objc_getAssociatedObject(panel,
-                                    kLGCoverSheetWallpaperSnapshotKey);
+    return objc_getAssociatedObject(panel, kLGCoverSheetWallpaperSnapshotKey);
 }
 
 static void LGCoverSheetRemoveWallpaperSnapshot(UIView *panel) {
-    UIView *snapshot = LGCoverSheetWallpaperSnapshot(panel);
-    [snapshot removeFromSuperview];
-    objc_setAssociatedObject(panel, kLGCoverSheetWallpaperSnapshotKey, nil,
-                             OBJC_ASSOCIATION_ASSIGN);
+    [LGCoverSheetWallpaperSnapshot(panel) removeFromSuperview];
+    objc_setAssociatedObject(panel, kLGCoverSheetWallpaperSnapshotKey, nil, OBJC_ASSOCIATION_ASSIGN);
 }
 
-static void LGCoverSheetMatchViewGeometry(UIView *destination,
-                                           UIView *source,
-                                           UIView *container) {
-    if (!destination || !source || !container || CGRectIsEmpty(source.bounds)) {
-        return;
-    }
+static void LGCoverSheetRemoveGlass(UIView *panel) {
+    [LGCoverSheetGlass(panel) removeFromSuperview];
+    objc_setAssociatedObject(panel, kLGCoverSheetGlassKey, nil, OBJC_ASSOCIATION_ASSIGN);
+}
 
+static void LGCoverSheetMatchViewGeometry(UIView *destination, UIView *source, UIView *container) {
     CGRect bounds = source.bounds;
-    CGPoint origin = [source convertPoint:bounds.origin toView:container];
-    CGPoint xEdge = [source convertPoint:
-        CGPointMake(CGRectGetMaxX(bounds), CGRectGetMinY(bounds))
-                                  toView:container];
-    CGPoint yEdge = [source convertPoint:
-        CGPointMake(CGRectGetMinX(bounds), CGRectGetMaxY(bounds))
-                                  toView:container];
-    CGPoint center = [source convertPoint:
-        CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds))
-                                   toView:container];
-    CGFloat width = CGRectGetWidth(bounds);
-    CGFloat height = CGRectGetHeight(bounds);
+    CGFloat width = CGRectGetWidth(bounds), height = CGRectGetHeight(bounds);
     if (width <= 0.0 || height <= 0.0) return;
-
-    CGAffineTransform transform = CGAffineTransformMake(
-        (xEdge.x - origin.x) / width,
-        (xEdge.y - origin.y) / width,
-        (yEdge.x - origin.x) / height,
-        (yEdge.y - origin.y) / height,
-        0.0, 0.0);
+    CGPoint origin = [source convertPoint:bounds.origin toView:container];
+    CGPoint right = [source convertPoint:CGPointMake(CGRectGetMaxX(bounds), CGRectGetMinY(bounds)) toView:container];
+    CGPoint down = [source convertPoint:CGPointMake(CGRectGetMinX(bounds), CGRectGetMaxY(bounds)) toView:container];
     destination.bounds = bounds;
-    destination.center = center;
-    destination.transform = transform;
+    destination.center = [source convertPoint:CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds)) toView:container];
+    destination.transform = CGAffineTransformMake((right.x - origin.x) / width, (right.y - origin.y) / width,
+                                                  (down.x - origin.x) / height, (down.y - origin.y) / height, 0.0, 0.0);
 }
 
 static void LGCoverSheetCaptureWallpaperSnapshots(void) {
+    // topmost visible wallpaper, or the panel
+    UIView *wallpaper = nil;
+    for (UIViewController *controller in sLGCoverSheetWallpaperControllers.allObjects) {
+        UIView *view = controller.viewIfLoaded;
+        if (!view.window || view.hidden || view.alpha <= 0.001) continue;
+        if (!wallpaper || view.window.windowLevel > wallpaper.window.windowLevel) wallpaper = view;
+    }
     for (UIView *panel in sLGCoverSheetPanels.allObjects) {
         UIView *parent = panel.superview;
         if (!parent || !panel.window) continue;
-
         LGCoverSheetRemoveWallpaperSnapshot(panel);
-
-        UIView *source = nil;
-        CGFloat sourceWindowLevel = -CGFLOAT_MAX;
-        for (UIViewController *controller in
-                 sLGCoverSheetWallpaperControllers.allObjects) {
-            UIView *candidate = controller.viewIfLoaded;
-            if (!candidate.window || candidate.hidden ||
-                candidate.alpha <= 0.001) {
-                continue;
-            }
-            CGFloat level = candidate.window.windowLevel;
-            if (!source || level > sourceWindowLevel) {
-                source = candidate;
-                sourceWindowLevel = level;
-            }
-        }
-        if (!source) source = panel;
-
+        UIView *source = wallpaper ?: panel;
         UIView *snapshot = [source snapshotViewAfterScreenUpdates:NO];
         if (!snapshot) continue;
         LGCoverSheetMatchViewGeometry(snapshot, source, parent);
         snapshot.autoresizingMask = UIViewAutoresizingNone;
         snapshot.userInteractionEnabled = NO;
         [parent insertSubview:snapshot belowSubview:panel];
-        objc_setAssociatedObject(panel, kLGCoverSheetWallpaperSnapshotKey,
-                                 snapshot,
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(panel, kLGCoverSheetWallpaperSnapshotKey, snapshot, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 }
 
-static void LGCoverSheetAddOpacityFade(UIView *view, CGFloat targetAlpha) {
-    if (!view) return;
+static void LGCoverSheetFade(UIView *view, CGFloat from, CGFloat to, NSString *key) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    view.alpha = targetAlpha;
-    [CATransaction commit];
-
+    view.alpha = to;
     CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
-    fade.fromValue = @0.0;
-    fade.toValue = @(targetAlpha);
+    fade.fromValue = @(from);
+    fade.toValue = @(to);
     fade.duration = kLGCoverSheetHandoffDuration;
-    fade.timingFunction = [CAMediaTimingFunction
-        functionWithName:kCAMediaTimingFunctionEaseOut];
-    [view.layer addAnimation:fade forKey:@"dylv.coversheet.fadeIn"];
+    fade.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+    [view.layer addAnimation:fade forKey:key];
+    [CATransaction commit];
 }
 
-static void LGCoverSheetRegisterWallpaperController(UIViewController *controller) {
-    if (!controller) return;
-    if (!sLGCoverSheetWallpaperControllers) {
-        sLGCoverSheetWallpaperControllers = [NSHashTable weakObjectsHashTable];
-    }
-    [sLGCoverSheetWallpaperControllers addObject:controller];
-}
-
-static void LGCoverSheetUpdateBottomCornerMask(LGLiveBackdropView *glass) {
-    if (!glass || CGRectIsEmpty(glass.bounds)) return;
+static BOOL LGCoverSheetUpdateBottomCornerMask(LGLiveBackdropView *glass) {
+    CGRect bounds = glass.bounds;
+    if (CGRectIsEmpty(bounds)) return NO;
     // the layer transform rotates this local bottom edge into place
-    CAShapeLayer *mask =
-        objc_getAssociatedObject(glass, kLGCoverSheetMaskKey);
-    if (!mask) {
-        mask = [CAShapeLayer layer];
-        mask.fillColor = UIColor.blackColor.CGColor;
-        objc_setAssociatedObject(glass, kLGCoverSheetMaskKey, mask,
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        glass.layer.mask = mask;
-    }
-    CAShapeLayer *border =
-        objc_getAssociatedObject(glass, kLGCoverSheetBorderKey);
+    CAShapeLayer *mask = (CAShapeLayer *)glass.layer.mask;
+    CAShapeLayer *border = objc_getAssociatedObject(glass, kLGCoverSheetBorderKey);
     if (!border) {
+        glass.layer.mask = mask = [CAShapeLayer layer];
         border = [CAShapeLayer layer];
         border.fillColor = UIColor.clearColor.CGColor;
         border.strokeColor = [UIColor colorWithWhite:1.0 alpha:0.42].CGColor;
-        objc_setAssociatedObject(glass, kLGCoverSheetBorderKey, border,
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(glass, kLGCoverSheetBorderKey, border, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [glass.layer addSublayer:border];
     }
-    UIDeviceOrientation orientation = LGCoverSheetDeviceOrientation(glass);
-    NSNumber *maskedOrientation =
-        objc_getAssociatedObject(glass, kLGCoverSheetMaskOrientationKey);
-    CGFloat cornerRadius = LGCoverSheetCornerRadiusPoints();
-    NSNumber *maskedRadius =
-        objc_getAssociatedObject(glass, kLGCoverSheetMaskRadiusKey);
-    if (CGRectEqualToRect(mask.frame, glass.bounds) && mask.path &&
-        CGRectEqualToRect(border.frame, glass.bounds) && border.path &&
-        maskedOrientation.unsignedIntegerValue == (NSUInteger)orientation &&
-        fabs(maskedRadius.doubleValue - cornerRadius) < 0.01) {
-        border.hidden = LGGlassRimModeForFilterType(glass.lgFilterType) !=
-                        LGGlassRimModeBorder;
-        return;
-    }
+    CGFloat radius = MAX(0.0, LG_prefFloat(@"CoverSheet.CornerRadius", LGDefaultDisplayCornerRadius()));
+    CGPathRef path = [UIBezierPath bezierPathWithRoundedRect:bounds byRoundingCorners:UIRectCornerBottomLeft | UIRectCornerBottomRight
+                                                 cornerRadii:CGSizeMake(radius, radius)].CGPath;
+    BOOL hideBorder = LGGlassRimModeForFilterType(glass.lgFilterType) != LGGlassRimModeBorder;
+    if (border.hidden == hideBorder && CGRectEqualToRect(mask.frame, bounds) && mask.path && CGPathEqualToPath(mask.path, path)) return NO;
 
-    CGFloat scale = glass.window.screen.scale;
-    if (scale <= 0.0) scale = UIScreen.mainScreen.scale;
-    CGFloat lineWidth = 1.0 / MAX(scale, 1.0);
-
-    UIRectCorner roundedCorners =
-        UIRectCornerBottomLeft | UIRectCornerBottomRight;
-    UIBezierPath *maskPath = [UIBezierPath
-        bezierPathWithRoundedRect:glass.bounds
-               byRoundingCorners:roundedCorners
-                     cornerRadii:CGSizeMake(cornerRadius, cornerRadius)];
+    CGFloat scale = glass.window.screen.scale ?: LGMainScreen().scale;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    mask.frame = glass.bounds;
-    mask.path = maskPath.CGPath;
-    border.frame = glass.bounds;
+    mask.frame = border.frame = bounds;
+    mask.path = border.path = path;
     border.contentsScale = scale;
-    border.lineWidth = lineWidth;
-    border.path = maskPath.CGPath;
-    border.hidden = LGGlassRimModeForFilterType(glass.lgFilterType) !=
-                    LGGlassRimModeBorder;
+    border.lineWidth = 1.0 / MAX(scale, 1.0);
+    border.hidden = hideBorder;
     [CATransaction commit];
-    objc_setAssociatedObject(glass, kLGCoverSheetMaskOrientationKey,
-                             @((NSUInteger)orientation),
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(glass, kLGCoverSheetMaskRadiusKey,
-                             @(cornerRadius),
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return YES;
 }
 
+static BOOL LGCoverSheetIsWide(CGRect rect) { return CGRectGetWidth(rect) > CGRectGetHeight(rect); }
+
 static LGLiveBackdropView *LGCoverSheetEnsureGlass(UIView *panel) {
-    UIView *parent = panel.superview;
-    if (!parent) return nil;
-
-    LGLiveBackdropView *glass =
-        objc_getAssociatedObject(panel, kLGCoverSheetGlassKey);
-    if (glass && !CGRectIsEmpty(glass.bounds) && !CGRectIsEmpty(panel.bounds)) {
-        BOOL glassLandscape = CGRectGetWidth(glass.bounds) >
-                              CGRectGetHeight(glass.bounds);
-        BOOL panelLandscape = CGRectGetWidth(panel.bounds) >
-                              CGRectGetHeight(panel.bounds);
-        if (glassLandscape != panelLandscape) {
-
-            [glass removeFromSuperview];
-            objc_setAssociatedObject(panel, kLGCoverSheetGlassKey, nil,
-                                     OBJC_ASSOCIATION_ASSIGN);
-            glass = nil;
-        }
+    if (!panel.superview) return nil;
+    LGLiveBackdropView *glass = LGCoverSheetGlass(panel);
+    if (glass && !CGRectIsEmpty(glass.bounds) && !CGRectIsEmpty(panel.bounds) &&
+        LGCoverSheetIsWide(glass.bounds) != LGCoverSheetIsWide(panel.bounds)) {
+        LGCoverSheetRemoveGlass(panel);
+        glass = nil;
     }
     if (!glass) {
         glass = LGCreateRegisteredGlass(panel.frame, nil, @"CoverSheet");
         if (!glass) return nil;
         glass.autoresizingMask = UIViewAutoresizingNone;
-        glass.userInteractionEnabled = NO;
-        glass.backgroundColor = UIColor.clearColor;
         glass.layer.cornerRadius = 0.0;
         glass.layer.masksToBounds = NO;
         glass.hidden = YES;
-        objc_setAssociatedObject(panel, kLGCoverSheetGlassKey, glass,
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(panel, kLGCoverSheetGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    if (glass.superview != parent) {
-        [glass removeFromSuperview];
-    }
-
-    [parent insertSubview:glass belowSubview:panel];
+    [panel.superview insertSubview:glass belowSubview:panel];
     return glass;
 }
 
-static void LGCoverSheetSyncGlassGeometry(UIView *panel,
-                                          LGLiveBackdropView *glass) {
-    if (!panel || !glass || glass.superview != panel.superview) return;
-    CFTimeInterval profileStart = CACurrentMediaTime();
+static void LGCoverSheetSyncGlassGeometry(UIView *panel, LGLiveBackdropView *glass, BOOL fromMotionTick, BOOL useModelGeometry) {
+    if (glass.superview != panel.superview) return;
 
     // presentation geometry keeps the glass attached during interactive pulls
-    CALayer *modelLayer = panel.layer;
-    CALayer *sourceLayer = modelLayer.presentationLayer ?: modelLayer;
-    BOOL modelLandscape = CGRectGetWidth(modelLayer.bounds) >
-                          CGRectGetHeight(modelLayer.bounds);
-    BOOL presentationLandscape = CGRectGetWidth(sourceLayer.bounds) >
-                                 CGRectGetHeight(sourceLayer.bounds);
-    if (modelLandscape != presentationLandscape) {
-
-        sourceLayer = modelLayer;
+    CALayer *source = useModelGeometry ? panel.layer : (panel.layer.presentationLayer ?: panel.layer);
+    if (LGCoverSheetIsWide(panel.layer.bounds) != LGCoverSheetIsWide(source.bounds)) source = panel.layer;
+    CALayer *layer = glass.layer;
+    BOOL changed = !CGPointEqualToPoint(layer.anchorPoint, source.anchorPoint) || !CGRectEqualToRect(layer.bounds, source.bounds) ||
+                   !CGPointEqualToPoint(layer.position, source.position) || !CATransform3DEqualToTransform(layer.transform, source.transform);
+    if (changed) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        layer.anchorPoint = source.anchorPoint;
+        layer.bounds = source.bounds;
+        layer.position = source.position;
+        layer.transform = source.transform;
+        [CATransaction commit];
     }
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    glass.layer.anchorPoint = sourceLayer.anchorPoint;
-    glass.layer.bounds = sourceLayer.bounds;
-    glass.layer.position = sourceLayer.position;
-    glass.layer.transform = sourceLayer.transform;
-    [CATransaction commit];
-    if (LGCoverSheetModeUsesGlass(sLGCoverSheetMode) &&
-        [NSThread isMainThread]) {
-        [CATransaction flush];
+    changed |= LGCoverSheetUpdateBottomCornerMask(glass);
+    if (!LGCoverSheetUsesGlass()) return;
+#if !TARGET_OS_SIMULATOR
+    if ((changed || !fromMotionTick) && NSThread.isMainThread) [CATransaction flush];
+#endif
+
+    CGPoint origin = glass.frame.origin;
+    if (glass.window) {
+        CGPoint windowOrigin = [glass convertPoint:glass.window.bounds.origin fromView:glass.window];
+        origin = CGPointMake(-windowOrigin.x, -windowOrigin.y);
     }
-
-    LGCoverSheetUpdateBottomCornerMask(glass);
-
-    if (LGCoverSheetModeUsesGlass(sLGCoverSheetMode)) {
-
-        CGPoint captureOrigin = glass.frame.origin;
-        if (glass.window) {
-            CGPoint windowOriginInGlass =
-                [glass convertPoint:glass.window.bounds.origin
-                           fromView:glass.window];
-            captureOrigin = CGPointMake(-windowOriginInGlass.x,
-                                        -windowOriginInGlass.y);
-        }
-        CGFloat width = CGRectGetWidth(glass.bounds);
-        CGFloat height = CGRectGetHeight(glass.bounds);
-        CGFloat scale = glass.window.screen.scale;
-        if (scale <= 0.0) scale = UIScreen.mainScreen.scale;
-        UIDeviceOrientation deviceOrientation =
-            LGCoverSheetDeviceOrientation(glass);
-        if (width > height && !UIDeviceOrientationIsLandscape(deviceOrientation)) {
-
-            deviceOrientation = sLGCoverSheetLastLandscapeOrientation;
-        } else if (UIDeviceOrientationIsLandscape(deviceOrientation)) {
-            sLGCoverSheetLastLandscapeOrientation = deviceOrientation;
-        }
-        LGCoverSheetWriteSharedState(
-            true,
-            width > 0.0 ? captureOrigin.x / width : 0.0,
-            height > 0.0 ? captureOrigin.y / height : 0.0,
-            scale, (uint32_t)deviceOrientation);
-    }
-    LGCoverSheetProfileSample(CACurrentMediaTime() - profileStart, 0.0, NO);
+    CGFloat width = CGRectGetWidth(glass.bounds), height = CGRectGetHeight(glass.bounds);
+    UIDeviceOrientation orientation = LGCoverSheetDeviceOrientation(glass);
+    if (width > height && !UIDeviceOrientationIsLandscape(orientation)) orientation = sLGCoverSheetLastLandscapeOrientation;
+    LGCoverSheetWriteSharedState(true, width > 0.0 ? origin.x / width : 0.0, height > 0.0 ? origin.y / height : 0.0,
+                                 glass.window.screen.scale ?: LGMainScreen().scale, (uint32_t)orientation);
 }
 
-@interface LGCoverSheetDisplayLinkTarget : NSObject
-- (void)lg_coverSheetDisplayLinkTick:(CADisplayLink *)displayLink;
-@end
-
-@implementation LGCoverSheetDisplayLinkTarget
-- (void)lg_coverSheetDisplayLinkTick:(CADisplayLink *)displayLink {
-    (void)displayLink;
-    if (!LGCoverSheetModeUsesGlass(sLGCoverSheetMode)) return;
-    CFTimeInterval start = CACurrentMediaTime();
+static void LGCoverSheetSyncVisibleGlass(BOOL useModelGeometry) {
+    if (!LGCoverSheetUsesGlass()) return;
     for (UIView *panel in sLGCoverSheetPanels.allObjects) {
-        LGLiveBackdropView *glass =
-            objc_getAssociatedObject(panel, kLGCoverSheetGlassKey);
-        if (glass && !glass.hidden) {
-            LGCoverSheetSyncGlassGeometry(panel, glass);
-        }
+        LGLiveBackdropView *glass = LGCoverSheetGlass(panel);
+        if (glass && !glass.hidden) LGCoverSheetSyncGlassGeometry(panel, glass, YES, useModelGeometry);
     }
-    LGCoverSheetProfileSample(0.0, CACurrentMediaTime() - start, YES);
 }
-@end
 
-static LGCoverSheetDisplayLinkTarget *sLGCoverSheetDisplayLinkTarget;
+#if !TARGET_OS_SIMULATOR
+@interface LGCoverSheetDisplayLinkTarget : NSObject
+@end
+@implementation LGCoverSheetDisplayLinkTarget
++ (void)tick:(CADisplayLink *)displayLink { LGCoverSheetSyncVisibleGlass(NO); }
+@end
 
 static void LGCoverSheetSetDisplayLinkActive(BOOL active) {
-    if (active) {
-        if (sLGCoverSheetDisplayLink) return;
-        if (!sLGCoverSheetDisplayLinkTarget) {
-            sLGCoverSheetDisplayLinkTarget =
-                [LGCoverSheetDisplayLinkTarget new];
-        }
-        sLGCoverSheetDisplayLink =
-            [CADisplayLink displayLinkWithTarget:sLGCoverSheetDisplayLinkTarget
-                                         selector:@selector(lg_coverSheetDisplayLinkTick:)];
-        [sLGCoverSheetDisplayLink addToRunLoop:NSRunLoop.mainRunLoop
-                                       forMode:NSRunLoopCommonModes];
-    } else {
+    if (!active) {
         [sLGCoverSheetDisplayLink invalidate];
         sLGCoverSheetDisplayLink = nil;
+    } else if (!sLGCoverSheetDisplayLink) {
+        sLGCoverSheetDisplayLink = [CADisplayLink displayLinkWithTarget:LGCoverSheetDisplayLinkTarget.class selector:@selector(tick:)];
+        [sLGCoverSheetDisplayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     }
 }
+#endif
 
+// returns the alpha it had before
 static CGFloat LGCoverSheetRestorePanelVisibility(UIView *panel) {
-    NSNumber *originalHidden =
-        objc_getAssociatedObject(panel, kLGCoverSheetOriginalHiddenKey);
-    NSNumber *originalAlpha =
-        objc_getAssociatedObject(panel, kLGCoverSheetOriginalAlphaKey);
-    CGFloat alpha = originalAlpha ? originalAlpha.doubleValue : panel.alpha;
-    if (originalHidden) panel.hidden = originalHidden.boolValue;
-    objc_setAssociatedObject(panel, kLGCoverSheetOriginalHiddenKey, nil,
-                             OBJC_ASSOCIATION_ASSIGN);
-    objc_setAssociatedObject(panel, kLGCoverSheetOriginalAlphaKey, nil,
-                             OBJC_ASSOCIATION_ASSIGN);
-    return alpha;
+    NSArray<NSNumber *> *original = objc_getAssociatedObject(panel, kLGCoverSheetOriginalStateKey);
+    if (!original) return panel.alpha;
+    panel.hidden = original[0].boolValue;
+    objc_setAssociatedObject(panel, kLGCoverSheetOriginalStateKey, nil, OBJC_ASSOCIATION_ASSIGN);
+    return original[1].doubleValue;
 }
 
-static void LGCoverSheetCrossfadeToLockscreen(UIView *panel,
-                                               LGLiveBackdropView *glass) {
-    if (objc_getAssociatedObject(panel, kLGCoverSheetFadeKey)) {
-        return;
-    }
-    CGFloat targetAlpha = LGCoverSheetRestorePanelVisibility(panel);
+static void LGCoverSheetFadeOutGlass(UIView *panel, LGLiveBackdropView *glass, UIView *snapshot, dispatch_block_t completion) {
+    objc_setAssociatedObject(panel, kLGCoverSheetFadeKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     glass.hidden = NO;
     glass.alpha = 1.0;
-    LGCoverSheetAddOpacityFade(panel, targetAlpha);
-    NSArray<UIViewController *> *wallpaperControllers =
-        sLGCoverSheetWallpaperControllers.allObjects;
-    for (UIViewController *controller in wallpaperControllers) {
-        UIView *wallpaperView = controller.view;
-        if (!wallpaperView.window || wallpaperView.hidden) continue;
-        LGCoverSheetAddOpacityFade(wallpaperView, wallpaperView.alpha);
-    }
-    objc_setAssociatedObject(panel, kLGCoverSheetFadeKey, @YES,
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    [UIView animateWithDuration:kLGCoverSheetHandoffDuration
-                          delay:0.0
-                        options:(UIViewAnimationOptionBeginFromCurrentState |
-                                 UIViewAnimationOptionCurveEaseOut |
-                                 UIViewAnimationOptionAllowUserInteraction)
-                     animations:^{
-        glass.alpha = 0.0;
-    } completion:^(__unused BOOL finished) {
-        glass.hidden = YES;
-        glass.alpha = 1.0;
-        objc_setAssociatedObject(panel, kLGCoverSheetFadeKey, nil,
-                                 OBJC_ASSOCIATION_ASSIGN);
-    }];
+    [UIView animateWithDuration:kLGCoverSheetHandoffDuration delay:0.0
+        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction
+        animations:^{
+            glass.alpha = 0.0;
+            snapshot.alpha = 0.0;
+        } completion:^(__unused BOOL finished) {
+            glass.hidden = YES;
+            glass.alpha = 1.0;
+            objc_setAssociatedObject(panel, kLGCoverSheetFadeKey, nil, OBJC_ASSOCIATION_ASSIGN);
+            if (completion) completion();
+        }];
 }
 
-static void LGCoverSheetCrossfadeToHome(UIView *panel,
-                                        LGLiveBackdropView *glass) {
-    if (objc_getAssociatedObject(panel, kLGCoverSheetFadeKey)) {
-        return;
+static void LGCoverSheetCrossfadeToLockscreen(UIView *panel, LGLiveBackdropView *glass) {
+    LGCoverSheetFade(panel, 0.0, LGCoverSheetRestorePanelVisibility(panel), @"dylv.coversheet.fadeIn");
+    for (UIViewController *controller in sLGCoverSheetWallpaperControllers.allObjects) {
+        UIView *wallpaper = controller.view;
+        if (wallpaper.window && !wallpaper.hidden) LGCoverSheetFade(wallpaper, 0.0, wallpaper.alpha, @"dylv.coversheet.fadeIn");
     }
+    LGCoverSheetFadeOutGlass(panel, glass, nil, nil);
+}
 
-    objc_setAssociatedObject(panel, kLGCoverSheetFadeKey, @YES,
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+static void LGCoverSheetCrossfadeToHome(UIView *panel, LGLiveBackdropView *glass) {
     panel.hidden = YES;
-    glass.hidden = NO;
-    glass.alpha = 1.0;
     UIView *snapshot = LGCoverSheetWallpaperSnapshot(panel);
     snapshot.hidden = NO;
     snapshot.alpha = 1.0;
-    [UIView animateWithDuration:kLGCoverSheetHandoffDuration
-                          delay:0.0
-                        options:(UIViewAnimationOptionBeginFromCurrentState |
-                                 UIViewAnimationOptionCurveEaseOut |
-                                 UIViewAnimationOptionAllowUserInteraction)
-                     animations:^{
-        glass.alpha = 0.0;
-        snapshot.alpha = 0.0;
-    } completion:^(__unused BOOL finished) {
-        CGFloat alpha = LGCoverSheetRestorePanelVisibility(panel);
-        panel.alpha = alpha;
-        glass.hidden = YES;
-        glass.alpha = 1.0;
+    LGCoverSheetFadeOutGlass(panel, glass, snapshot, ^{
+        panel.alpha = LGCoverSheetRestorePanelVisibility(panel);
         LGCoverSheetRemoveWallpaperSnapshot(panel);
-        objc_setAssociatedObject(panel, kLGCoverSheetFadeKey, nil,
-                                 OBJC_ASSOCIATION_ASSIGN);
         LGCoverSheetConsumeDeferredDismissalCommit();
-    }];
+    });
 }
 
-static void LGCoverSheetSyncPanel(UIView *panel) {
-    if (!panel) return;
+typedef NS_ENUM(NSInteger, LGCoverSheetFadeStyle) {
+    LGCoverSheetFadeNone,
+    LGCoverSheetFadeGlassIn,
+    LGCoverSheetFadeToHome,
+    LGCoverSheetFadeToLockscreen,
+};
+
+static void LGCoverSheetSyncPanel(UIView *panel, LGCoverSheetFadeStyle fade) {
     if (!LGCoverSheetEnabled()) {
         [panel.layer removeAllAnimations];
-        CGFloat alpha = LGCoverSheetRestorePanelVisibility(panel);
-        panel.alpha = alpha;
-        LGLiveBackdropView *glass =
-            objc_getAssociatedObject(panel, kLGCoverSheetGlassKey);
-        [glass removeFromSuperview];
+        panel.alpha = LGCoverSheetRestorePanelVisibility(panel);
+        LGCoverSheetRemoveGlass(panel);
         LGCoverSheetRemoveWallpaperSnapshot(panel);
-        objc_setAssociatedObject(panel, kLGCoverSheetGlassKey, nil,
-                                 OBJC_ASSOCIATION_ASSIGN);
-        objc_setAssociatedObject(panel, kLGCoverSheetFadeKey, nil,
-                                 OBJC_ASSOCIATION_ASSIGN);
+        objc_setAssociatedObject(panel, kLGCoverSheetFadeKey, nil, OBJC_ASSOCIATION_ASSIGN);
         return;
     }
     LGLiveBackdropView *glass = LGCoverSheetEnsureGlass(panel);
     if (!glass) return;
-    LGCoverSheetSyncGlassGeometry(panel, glass);
-    BOOL beginDismissalFadeIn =
-        sLGCoverSheetBeginDismissalFadeIn &&
-        sLGCoverSheetMode == LGCoverSheetModeDismissing;
+    LGCoverSheetSyncGlassGeometry(panel, glass, NO, NO);
+    if (!sLGCoverSheetCancellingDismissal) [glass.layer removeAnimationForKey:@"dylv.coversheet.cancelFadeOut"];
+    BOOL fading = objc_getAssociatedObject(panel, kLGCoverSheetFadeKey) != nil;
+    if (!LGCoverSheetUsesGlass() && (fading || fade == LGCoverSheetFadeToHome || fade == LGCoverSheetFadeToLockscreen)) {
+        if (!fading) (fade == LGCoverSheetFadeToHome ? LGCoverSheetCrossfadeToHome : LGCoverSheetCrossfadeToLockscreen)(panel, glass);
+        return;
+    }
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    if (LGCoverSheetModeUsesGlass(sLGCoverSheetMode)) {
-        if (!objc_getAssociatedObject(panel,
-                                      kLGCoverSheetOriginalHiddenKey)) {
-            objc_setAssociatedObject(
-                panel, kLGCoverSheetOriginalHiddenKey, @(panel.hidden),
-                OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            objc_setAssociatedObject(
-                panel, kLGCoverSheetOriginalAlphaKey, @(panel.alpha),
-                OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
+    if (LGCoverSheetUsesGlass()) {
+        if (!objc_getAssociatedObject(panel, kLGCoverSheetOriginalStateKey))
+            objc_setAssociatedObject(panel, kLGCoverSheetOriginalStateKey, @[ @(panel.hidden), @(panel.alpha) ], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         panel.hidden = YES;
-        glass.alpha = 1.0;
-        if (beginDismissalFadeIn) {
-            [glass.layer removeAnimationForKey:
-                @"dylv.coversheet.dismissalFadeIn"];
-            CABasicAnimation *fadeIn =
-                [CABasicAnimation animationWithKeyPath:@"opacity"];
-            fadeIn.fromValue = @0.0;
-            fadeIn.toValue = @1.0;
-            fadeIn.duration = kLGCoverSheetHandoffDuration;
-            fadeIn.timingFunction = [CAMediaTimingFunction
-                functionWithName:kCAMediaTimingFunctionEaseOut];
-            [glass.layer addAnimation:fadeIn
-                               forKey:@"dylv.coversheet.dismissalFadeIn"];
-        }
-
+        glass.alpha = sLGCoverSheetCancellingDismissal ? 0.0 : 1.0;
+        if (fade == LGCoverSheetFadeGlassIn) LGCoverSheetFade(glass, 0.0, 1.0, @"dylv.coversheet.dismissalFadeIn");
         glass.hidden = NO;
-        UIView *snapshot = LGCoverSheetWallpaperSnapshot(panel);
-        snapshot.hidden =
-            sLGCoverSheetMode != LGCoverSheetModeDismissing;
+        LGCoverSheetWallpaperSnapshot(panel).hidden = sLGCoverSheetMode != LGCoverSheetModeDismissing;
     } else {
-        if (sLGCoverSheetPerformingFade) {
-            [CATransaction commit];
-            if (sLGCoverSheetFadeToHome) {
-                LGCoverSheetCrossfadeToHome(panel, glass);
-            } else {
-                LGCoverSheetCrossfadeToLockscreen(panel, glass);
-            }
-            return;
-        }
-        if (objc_getAssociatedObject(panel, kLGCoverSheetFadeKey)) {
-            [CATransaction commit];
-            return;
-        }
-        CGFloat alpha = LGCoverSheetRestorePanelVisibility(panel);
-        panel.alpha = alpha;
+        panel.alpha = LGCoverSheetRestorePanelVisibility(panel);
         glass.hidden = YES;
         glass.alpha = 1.0;
         LGCoverSheetRemoveWallpaperSnapshot(panel);
@@ -1076,34 +569,27 @@ static void LGCoverSheetSyncPanel(UIView *panel) {
 
 static void LGCoverSheetSetMode(LGCoverSheetMode mode) {
     if (!LGCoverSheetEnabled()) mode = LGCoverSheetModeIdle;
-    LGCoverSheetMode previousMode = sLGCoverSheetMode;
+    LGCoverSheetMode previous = sLGCoverSheetMode;
     sLGCoverSheetMode = mode;
-    sLGCoverSheetBeginDismissalFadeIn =
-        mode == LGCoverSheetModeDismissing &&
-        previousMode != LGCoverSheetModeDismissing;
-    BOOL enteringIdle = mode == LGCoverSheetModeIdle;
-    BOOL fadeToLockscreen =
-        enteringIdle &&
-        previousMode == LGCoverSheetModePresentingGlass &&
-        sLGCoverSheetCommitEndPresented;
-    sLGCoverSheetFadeToHome =
-        enteringIdle &&
-        previousMode == LGCoverSheetModeDismissing &&
-        !sLGCoverSheetCommitEndPresented;
-    sLGCoverSheetPerformingFade =
-        fadeToLockscreen || sLGCoverSheetFadeToHome;
+    LGCoverSheetFadeStyle fade = LGCoverSheetFadeNone;
+    if (mode == LGCoverSheetModeDismissing && previous != LGCoverSheetModeDismissing) fade = LGCoverSheetFadeGlassIn;
+    else if (mode == LGCoverSheetModeIdle && previous == LGCoverSheetModeDismissing && !sLGCoverSheetCommitEndPresented) fade = LGCoverSheetFadeToHome;
+    else if (mode == LGCoverSheetModeIdle && previous == LGCoverSheetModePresentingGlass && sLGCoverSheetCommitEndPresented) fade = LGCoverSheetFadeToLockscreen;
     sLGCoverSheetCommitEndPresented = NO;
-    if (!LGCoverSheetModeUsesGlass(mode)) {
-        LGCoverSheetWriteSharedState(false, 0.0f, 0.0f, 0.0f, 0u);
-    }
-    LGCoverSheetSetDisplayLinkActive(
-        LGCoverSheetModeUsesGlass(mode));
-    for (UIView *panel in sLGCoverSheetPanels.allObjects) {
-        LGCoverSheetSyncPanel(panel);
-    }
-    sLGCoverSheetBeginDismissalFadeIn = NO;
-    sLGCoverSheetPerformingFade = NO;
-    sLGCoverSheetFadeToHome = NO;
+    if (mode == LGCoverSheetModeIdle) LGCoverSheetWriteSharedState(false, 0.0f, 0.0f, 0.0f, 0u);
+#if !TARGET_OS_SIMULATOR
+    LGCoverSheetSetDisplayLinkActive(LGCoverSheetUsesGlass());
+#endif
+    for (UIView *panel in sLGCoverSheetPanels.allObjects) LGCoverSheetSyncPanel(panel, fade);
+}
+
+static void LGCoverSheetFinishCancelledPresentation(void) {
+    if (!LGCoverSheetOnMain(^{ LGCoverSheetFinishCancelledPresentation(); })) return;
+    if (!sLGCoverSheetCancellingPresentation && !sLGCoverSheetCancellingDismissal) return;
+    sLGCoverSheetCommitEndPresented = sLGCoverSheetCancellingDismissal;
+    sLGCoverSheetCancellingPresentation = NO;
+    sLGCoverSheetCancellingDismissal = NO;
+    LGCoverSheetSetMode(LGCoverSheetModeIdle);
 }
 
 %hook SBCoverSheetPanelBackgroundContainerView
@@ -1111,26 +597,19 @@ static void LGCoverSheetSetMode(LGCoverSheetMode mode) {
 - (void)didMoveToWindow {
     %orig;
     UIView *panel = (UIView *)self;
-    if (!sLGCoverSheetPanels) {
-        sLGCoverSheetPanels = [NSHashTable weakObjectsHashTable];
-    }
     if (panel.window) {
         [sLGCoverSheetPanels addObject:panel];
-        LGCoverSheetSyncPanel(panel);
+        LGCoverSheetSyncPanel(panel, LGCoverSheetFadeNone);
     } else {
-        LGLiveBackdropView *glass =
-            objc_getAssociatedObject(panel, kLGCoverSheetGlassKey);
-        [glass removeFromSuperview];
+        LGCoverSheetRemoveGlass(panel);
         LGCoverSheetRemoveWallpaperSnapshot(panel);
-        objc_setAssociatedObject(panel, kLGCoverSheetGlassKey, nil,
-                                 OBJC_ASSOCIATION_ASSIGN);
         [sLGCoverSheetPanels removeObject:panel];
     }
 }
 
 - (void)layoutSubviews {
     %orig;
-    LGCoverSheetSyncPanel((UIView *)self);
+    LGCoverSheetSyncPanel((UIView *)self, LGCoverSheetFadeNone);
 }
 
 %end
@@ -1139,79 +618,15 @@ static void LGCoverSheetSetMode(LGCoverSheetMode mode) {
 
 - (void)viewDidLoad {
     %orig;
-    if (LGCoverSheetEnabled())
-        LGCoverSheetRegisterWallpaperController((UIViewController *)self);
+    if (LGCoverSheetEnabled()) [sLGCoverSheetWallpaperControllers addObject:(UIViewController *)self];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
     %orig;
-    if (LGCoverSheetEnabled())
-        LGCoverSheetRegisterWallpaperController((UIViewController *)self);
+    if (LGCoverSheetEnabled()) [sLGCoverSheetWallpaperControllers addObject:(UIViewController *)self];
 }
 
 %end
-
-
-static void LGCoverSheetProbeCapabilities(id manager) {
-    if (!LGDebugLoggingEnabled()) return;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        NSArray<NSString *> *selectors = @[
-            @"_isEffectivelyLocked",
-            @"coverSheetSlidingViewControllerShouldAllowDismissal:",
-            @"coverSheetSlidingViewControllerDidPassRubberBandThreshold:",
-            @"_prepareForRubberBandDismissalTransitionForSlidingViewController:",
-            @"coverSheetSlidingViewController:committingToEndPresented:",
-            @"coverSheetSlidingViewController:prepareForPresentationTransitionForUserGesture:",
-            @"coverSheetSlidingViewController:animationTickedWithProgress:velocity:coverSheetFrame:gestureActive:forPresentationValue:",
-            @"coverSheetSlidingViewController:animationTickedWithProgress:coverSheetFrame:gestureActive:forPresentationValue:",
-            @"_notifyDelegateRequestsUnlock",
-        ];
-        NSMutableString *out = [NSMutableString stringWithFormat:
-            @"[CSSWIPE] probe ios=%@ manager=%@ legacyPath=%d enabled=%d",
-            UIDevice.currentDevice.systemVersion,
-            manager ? NSStringFromClass([manager class]) : @"nil",
-            LGCoverSheetUsesLegacyLockedDismissal(), LGCoverSheetEnabled()];
-        for (NSString *name in selectors) {
-            [out appendFormat:@"\n  %@ = %d", name,
-                [manager respondsToSelector:NSSelectorFromString(name)]];
-        }
-
-        [out appendString:@"\n  --- actual delegate selectors ---"];
-        for (Class cls = [manager class]; cls && cls != NSObject.class;
-             cls = class_getSuperclass(cls)) {
-            unsigned int count = 0;
-            Method *methods = class_copyMethodList(cls, &count);
-            for (unsigned int i = 0; i < count; i++) {
-                NSString *name = NSStringFromSelector(method_getName(methods[i]));
-                if ([name containsString:@"animationTicked"] ||
-                    [name containsString:@"coverSheetSlidingViewController"] ||
-                    [name containsString:@"RubberBand"] ||
-                    [name containsString:@"Unlock"] ||
-                    [name containsString:@"unlock"] ||
-                    [name containsString:@"asscode"] ||
-                    [name containsString:@"uthenticat"]) {
-                    [out appendFormat:@"\n    %@ %@", NSStringFromClass(cls), name];
-                }
-            }
-            free(methods);
-        }
-        LGLog(@"%@", out);
-    });
-}
-
-static void LGCoverSheetTrace(id manager, NSString *event, NSString *detail) {
-    if (!LGDebugLoggingEnabled()) return;
-    LGCoverSheetProbeCapabilities(manager);
-    LGLog(@"[CSSWIPE] %@ relax=%d locked=%d mode=%d handoff=%d rollback=%d "
-          @"firstRollbackEnded=%d pin=%d passcode=%d%@%@",
-          event, LGCoverSheetShouldRelaxLockedGate(manager),
-          LGCoverSheetIsEffectivelyLocked(manager), (int)sLGCoverSheetMode,
-          sLGCoverSheetLockedHandoffActive, sLGCoverSheetLockedRollbackCommitted,
-          sLGCoverSheetLockedFirstRollbackDidEnd,
-          sLGCoverSheetLockedVisualPinActive, sLGCoverSheetLockedPasscodeTriggered,
-          detail.length ? @" " : @"", detail ?: @"");
-}
 
 static void LGCoverSheetHandleAnimationTick(id self, id controller, double progress,
                                             CGRect coverSheetFrame,
@@ -1224,32 +639,12 @@ static void LGCoverSheetHandleAnimationTick(id self, id controller, double progr
     BOOL shouldBeginLogicalRollback =
         terminalModelTick && !sLGCoverSheetLockedRollbackCommitted;
     BOOL shouldBeginVisualPin =
-        terminalModelTick && !sLGCoverSheetLockedVisualPinActive;
+        terminalModelTick && !sLGCoverSheetLockedVisualPinView;
 
     if (sLGCoverSheetLockedHandoffActive &&
         sLGCoverSheetLockedRollbackCommitted &&
         forPresentationValue && !gestureActive) {
         return;
-    }
-
-    if (LGDebugLoggingEnabled()) {
-        static BOOL lastHandoff, lastRollback, lastPin;
-        static BOOL seenFirstTick;
-        if (!seenFirstTick || lastHandoff != sLGCoverSheetLockedHandoffActive ||
-            lastRollback != sLGCoverSheetLockedRollbackCommitted ||
-            lastPin != sLGCoverSheetLockedVisualPinActive) {
-            seenFirstTick = YES;
-            lastHandoff = sLGCoverSheetLockedHandoffActive;
-            lastRollback = sLGCoverSheetLockedRollbackCommitted;
-            lastPin = sLGCoverSheetLockedVisualPinActive;
-            LGCoverSheetTrace(self, @"tick",
-                [NSString stringWithFormat:
-                    @"progress=%.3f gesture=%d forPresentation=%d "
-                    @"frame=%@ terminal=%d beginRollback=%d beginPin=%d",
-                    progress, gestureActive, forPresentationValue,
-                    NSStringFromCGRect(coverSheetFrame), terminalModelTick,
-                    shouldBeginLogicalRollback, shouldBeginVisualPin]);
-        }
     }
 
     if (shouldBeginVisualPin) {
@@ -1258,9 +653,18 @@ static void LGCoverSheetHandleAnimationTick(id self, id controller, double progr
 
     callOrig();
 
-    if (sLGCoverSheetLockedVisualPinActive) {
-        LGCoverSheetUpdateLockedVisualPin(coverSheetFrame);
+#if TARGET_OS_SIMULATOR
+    dispatch_block_t sync = ^{ LGCoverSheetSyncVisibleGlass(!forPresentationValue); };
+    if (LGCoverSheetOnMain(sync)) sync();
+#endif
+
+    if (forPresentationValue && !gestureActive &&
+        ((sLGCoverSheetCancellingPresentation && progress >= 0.999) ||
+         (sLGCoverSheetCancellingDismissal && progress <= 0.001))) {
+        LGCoverSheetFinishCancelledPresentation();
     }
+
+    if (sLGCoverSheetLockedVisualPinView) LGCoverSheetUpdateLockedVisualPin(coverSheetFrame);
 
     if (shouldBeginLogicalRollback &&
         !sLGCoverSheetLockedRollbackCommitted) {
@@ -1271,90 +675,81 @@ static void LGCoverSheetHandleAnimationTick(id self, id controller, double progr
                 self, commitSelector, controller, YES);
         } else {
             LGLog(@"[coversheet-unlock] logical rollback selector unavailable");
-            LGCoverSheetResetLockedHandoff(YES);
+            LGCoverSheetResetLockedHandoff();
         }
     }
 
-    
 }
 
-static void LGCoverSheetHandleTransitionEnd(id self, id controller,
-                                            NSString *source,
-                                            void (^callOrig)(void)) {
-    LGCoverSheetTrace(self, @"transitionEnd", source);
+static void LGCoverSheetHandleTransitionEnd(id self, id controller, BOOL cleanup, void (^callOrig)(void)) {
     BOOL trackingRollback =
         sLGCoverSheetLockedHandoffActive &&
         sLGCoverSheetLockedRollbackCommitted;
 
     if (!trackingRollback) {
         callOrig();
+        if (sLGCoverSheetCancellingPresentation || sLGCoverSheetCancellingDismissal) {
+            LGCoverSheetFinishCancelledPresentation();
+        }
         return;
     }
 
-    BOOL singlePhase = [source isEqualToString:@"cleanupPresentation"];
-    if (!singlePhase && !sLGCoverSheetLockedFirstRollbackDidEnd) {
-        sLGCoverSheetLockedFirstRollbackDidEnd = YES;
-        callOrig();
-        return;
-    }
     callOrig();
-
-    sLGCoverSheetLockedHandoffActive = NO;
-    sLGCoverSheetLockedRollbackCommitted = NO;
-    sLGCoverSheetLockedFirstRollbackDidEnd = NO;
-    sLGCoverSheetLockedHandoffManager = nil;
+    if (!cleanup && !sLGCoverSheetLockedFirstRollbackDidEnd) {
+        sLGCoverSheetLockedFirstRollbackDidEnd = YES;
+        return;
+    }
+    LGCoverSheetEndLockedHandoff();
     sLGCoverSheetCommitEndPresented = YES;
     LGCoverSheetSetMode(LGCoverSheetModeIdle);
     id managerCopy = (id)self;
     id controllerCopy = controller;
     dispatch_async(dispatch_get_main_queue(), ^{
-        LGCoverSheetRequestLockedPasscode(managerCopy, controllerCopy);
-
-        NSUInteger transferred =
-            LGCoverSheetTransferRootPinToNonPasscodeBranches(controllerCopy);
+        LGCoverSheetRequestLockedPasscode(managerCopy);
+        NSUInteger pinned = LGCoverSheetTransferRootPinToNonPasscodeBranches(controllerCopy);
         LGCoverSheetReleaseLockedVisualPin();
-
-        if (transferred > 0) {
-            LGCoverSheetWatchBranchPinsForPasscodeDismissal();
-        }
+        if (pinned) LGCoverSheetWatchBranchPinsForPasscodeDismissal();
     });
 }
 
 %hook SBCoverSheetPresentationManager
 
+- (void)_notifyDelegateWillDismiss {
+    if (!LGCoverSheetShouldRelaxLockedGate(self)) %orig;
+}
+
 - (BOOL)coverSheetSlidingViewControllerShouldAllowDismissal:(id)controller {
     BOOL original = %orig;
-    LGCoverSheetTrace(self, @"shouldAllowDismissal",
-                      [NSString stringWithFormat:@"orig=%d", original]);
-    if (LGCoverSheetShouldRelaxLockedGate(self)) {
-        return YES;
-    }
-    return original;
+    return original || LGCoverSheetShouldRelaxLockedGate(self);
 }
 
 - (void)coverSheetSlidingViewControllerDidPassRubberBandThreshold:(id)controller {
-    LGCoverSheetTrace(self, @"didPassRubberBandThreshold", nil);
-    if (LGCoverSheetShouldRelaxLockedGate(self)) {
-        return;
-    }
-    %orig;
+    if (!LGCoverSheetShouldRelaxLockedGate(self)) %orig;
 }
 
 - (void)_prepareForRubberBandDismissalTransitionForSlidingViewController:(id)controller {
-    LGCoverSheetTrace(self, @"prepareForRubberBandDismissal", nil);
-    if (LGCoverSheetShouldRelaxLockedGate(self)) {
-        return;
-    }
-    %orig;
+    if (!LGCoverSheetShouldRelaxLockedGate(self)) %orig;
 }
 
 - (void)coverSheetSlidingViewController:(id)controller
 prepareForPresentationTransitionForUserGesture:(BOOL)userGesture {
+    if (LGCoverSheetEnabled() && userGesture &&
+        sLGCoverSheetMode == LGCoverSheetModeDismissing) {
+        sLGCoverSheetCancellingDismissal = YES;
+        for (UIView *panel in sLGCoverSheetPanels.allObjects) {
+            LGLiveBackdropView *glass = LGCoverSheetGlass(panel);
+            if (!glass || glass.hidden) continue;
+            CGFloat alpha = (glass.layer.presentationLayer ?: glass.layer).opacity;
+            [glass.layer removeAnimationForKey:@"dylv.coversheet.dismissalFadeIn"];
+            LGCoverSheetFade(glass, alpha, 0.0, @"dylv.coversheet.cancelFadeOut");
+        }
+        %orig;
+        return;
+    }
     %orig;
-    (void)controller;
-    LGCoverSheetTrace(self, @"prepareForPresentation",
-                      [NSString stringWithFormat:@"userGesture=%d", userGesture]);
     if (LGCoverSheetEnabled() && userGesture) {
+        sLGCoverSheetCancellingPresentation = NO;
+        sLGCoverSheetCancellingDismissal = NO;
         LGCoverSheetSetMode(LGCoverSheetModePresentingGlass);
     }
 }
@@ -1362,19 +757,21 @@ prepareForPresentationTransitionForUserGesture:(BOOL)userGesture {
 - (void)coverSheetSlidingViewController:(id)controller
 prepareForDismissalTransitionForReversingTransition:(BOOL)reversing
                          forUserGesture:(BOOL)userGesture {
+    if (LGCoverSheetEnabled() && reversing &&
+        sLGCoverSheetMode == LGCoverSheetModePresentingGlass) {
+        sLGCoverSheetCancellingPresentation = YES;
+        %orig;
+        return;
+    }
     BOOL relaxed = LGCoverSheetShouldRelaxLockedGate(self);
-    LGCoverSheetTrace(self, @"prepareForDismissal",
-                      [NSString stringWithFormat:@"userGesture=%d reversing=%d relaxed=%d",
-                                                 userGesture, reversing, relaxed]);
+    sLGCoverSheetCancellingDismissal = NO;
     if (relaxed) {
-        LGCoverSheetResetLockedHandoff(YES);
+        LGCoverSheetResetLockedHandoff();
     } else if (LGCoverSheetEnabled() && userGesture) {
         LGCoverSheetCaptureWallpaperSnapshots();
     }
 
     %orig;
-    (void)controller;
-    (void)reversing;
 
     if (LGCoverSheetEnabled() && userGesture) {
         LGCoverSheetSetMode(LGCoverSheetModeDismissing);
@@ -1387,7 +784,6 @@ prepareForDismissalTransitionForReversingTransition:(BOOL)reversing
                         coverSheetFrame:(CGRect)coverSheetFrame
                            gestureActive:(BOOL)gestureActive
                  forPresentationValue:(BOOL)forPresentationValue {
-    (void)velocity;
     LGCoverSheetHandleAnimationTick(self, controller, progress, coverSheetFrame,
                                     gestureActive, forPresentationValue, ^{
         %orig;
@@ -1406,27 +802,30 @@ prepareForDismissalTransitionForReversingTransition:(BOOL)reversing
 }
 
 - (void)coverSheetSlidingViewControllerDidEndTransition:(id)controller {
-    LGCoverSheetHandleTransitionEnd(self, controller, @"didEndTransition", ^{
+    LGCoverSheetHandleTransitionEnd(self, controller, NO, ^{
         %orig;
     });
 }
 
 - (void)coverSheetSlidingViewControllerCleanupPresentationTransition:(id)controller {
-    LGCoverSheetHandleTransitionEnd(self, controller, @"cleanupPresentation", ^{
+    LGCoverSheetHandleTransitionEnd(self, controller, YES, ^{
         %orig;
     });
 }
 
 - (void)willUIUnlockWithPendingUnlockRequest:(BOOL)pending {
     if (!LGCoverSheetIsEffectivelyLocked(self)) {
-        LGCoverSheetResetLockedHandoff(YES);
+        LGCoverSheetResetLockedHandoff();
     }
     %orig;
-    (void)pending;
 }
 
 - (void)coverSheetSlidingViewController:(id)controller
                committingToEndPresented:(BOOL)endPresented {
+    if (endPresented ? sLGCoverSheetCancellingDismissal : sLGCoverSheetCancellingPresentation) {
+        %orig;
+        return;
+    }
     if (!LGCoverSheetEnabled()) {
         %orig;
         sLGCoverSheetCommitEndPresented = NO;
@@ -1447,10 +846,7 @@ prepareForDismissalTransitionForReversingTransition:(BOOL)reversing
     }
 
     if (sLGCoverSheetLockedHandoffActive && endPresented) {
-        if (sLGCoverSheetLockedRollbackCommitted) {
-            return;
-        }
-
+        if (sLGCoverSheetLockedRollbackCommitted) return;
         sLGCoverSheetLockedRollbackCommitted = YES;
         %orig;
         sLGCoverSheetCommitEndPresented = YES;
@@ -1458,14 +854,7 @@ prepareForDismissalTransitionForReversingTransition:(BOOL)reversing
     }
 
     BOOL hasFrozenWallpaper = NO;
-    if (completedDismissal) {
-        for (UIView *panel in sLGCoverSheetPanels.allObjects) {
-            if (LGCoverSheetWallpaperSnapshot(panel)) {
-                hasFrozenWallpaper = YES;
-                break;
-            }
-        }
-    }
+    for (UIView *panel in sLGCoverSheetPanels.allObjects) hasFrozenWallpaper |= LGCoverSheetWallpaperSnapshot(panel) != nil;
 
     if (completedDismissal && hasFrozenWallpaper) {
         id manager = self;
@@ -1488,27 +877,18 @@ prepareForDismissalTransitionForReversingTransition:(BOOL)reversing
     }
 
     %orig;
-    (void)controller;
     sLGCoverSheetCommitEndPresented = endPresented;
     LGCoverSheetSetMode(LGCoverSheetModeIdle);
 }
-
 
 - (void)_setCoverSheetPresented:(BOOL)presented
                  forcePresented:(BOOL)forcePresented
                        animated:(BOOL)animated
                  withCompletion:(id)completion {
-    BOOL fastTerminal =
-        sLGCoverSheetLockedHandoffActive &&
-        sLGCoverSheetLockedRollbackCommitted &&
-        presented && forcePresented && animated;
-
-    if (fastTerminal) {
+    // already looks presented so finish now
+    if (sLGCoverSheetLockedHandoffActive && sLGCoverSheetLockedRollbackCommitted && presented && forcePresented)
         %orig(presented, forcePresented, NO, completion);
-        return;
-    }
-
-    %orig;
+    else %orig;
 }
 
 - (void)_setCoverSheetPresented:(BOOL)presented
@@ -1516,17 +896,10 @@ prepareForDismissalTransitionForReversingTransition:(BOOL)reversing
                        animated:(BOOL)animated
                         options:(NSUInteger)options
                  withCompletion:(id)completion {
-    BOOL fastTerminal =
-        sLGCoverSheetLockedHandoffActive &&
-        sLGCoverSheetLockedRollbackCommitted &&
-        presented && forcePresented && animated;
-
-    if (fastTerminal) {
+    // already looks presented so finish now
+    if (sLGCoverSheetLockedHandoffActive && sLGCoverSheetLockedRollbackCommitted && presented && forcePresented)
         %orig(presented, forcePresented, NO, options, completion);
-        return;
-    }
-
-    %orig;
+    else %orig;
 }
 
 %end
@@ -1574,18 +947,17 @@ prepareForDismissalTransitionForReversingTransition:(BOOL)reversing
     sLGCoverSheetWallpaperControllers = [NSHashTable weakObjectsHashTable];
     lgObservePreferenceReload(^{
         if (!LGCoverSheetEnabled()) {
+            sLGCoverSheetCancellingPresentation = NO;
+            sLGCoverSheetCancellingDismissal = NO;
             sLGCoverSheetMode = LGCoverSheetModeIdle;
             sLGCoverSheetCommitEndPresented = NO;
-            LGCoverSheetResetLockedHandoff(YES);
-            sLGCoverSheetPerformingFade = NO;
-            sLGCoverSheetFadeToHome = NO;
-            sLGCoverSheetBeginDismissalFadeIn = NO;
+            LGCoverSheetResetLockedHandoff();
+#if !TARGET_OS_SIMULATOR
             LGCoverSheetSetDisplayLinkActive(NO);
+#endif
             LGCoverSheetWriteSharedState(false, 0.0f, 0.0f, 0.0f, 0u);
             LGCoverSheetConsumeDeferredDismissalCommit();
         }
-        for (UIView *panel in sLGCoverSheetPanels.allObjects) {
-            LGCoverSheetSyncPanel(panel);
-        }
+        for (UIView *panel in sLGCoverSheetPanels.allObjects) LGCoverSheetSyncPanel(panel, LGCoverSheetFadeNone);
     });
 }

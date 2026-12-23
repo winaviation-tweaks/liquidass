@@ -1,7 +1,6 @@
 #import <UIKit/UIKit.h>
-#import "../Shared/LGLiveBackdropView.h"
-#import "../Shared/LGGlassKit.h"
-#import "../Shared/LGFramework.h"
+#import "../Shared/LGSharedUI.h"
+#import "../Shared/LGSharedDefs.h"
 #import <objc/runtime.h>
 
 static void *kLGAppLibrarySearchGlowKey = &kLGAppLibrarySearchGlowKey;
@@ -21,10 +20,7 @@ static void updateAppLibrarySearchMotion(UIView *view) {
         glow.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         objc_setAssociatedObject(view, kLGAppLibrarySearchGlowKey, glow, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    if (glow.superview != glass.superview) {
-        [glow removeFromSuperview];
-        [glass.superview insertSubview:glow aboveSubview:glass];
-    }
+    if (glow.superview != glass.superview) [glass.superview insertSubview:glow aboveSubview:glass];
     glow.frame = glass.frame;
     glow.layer.cornerRadius = glass.layer.cornerRadius;
     glow.layer.cornerCurve = glass.layer.cornerCurve;
@@ -32,24 +28,28 @@ static void updateAppLibrarySearchMotion(UIView *view) {
 }
 
 static BOOL isAppLibrarySearchMaterial(UIView *material) {
-    if (!hasAncestorOfClassName(material, @"SBHSearchTextField")) return NO;
-    Class materialClass = NSClassFromString(@"MTMaterialView");
-    Class searchClass = NSClassFromString(@"SBHSearchTextField");
-    for (UIView *view = material.superview; view; view = view.superview) {
-        if (searchClass && [view isKindOfClass:searchClass]) return YES;
-        if (materialClass && [view isKindOfClass:materialClass]) return NO;
+    Class materialClass = NSClassFromString(@"MTMaterialView"), searchClass = NSClassFromString(@"SBHSearchTextField");
+    UIView *view = material.superview;
+    while (view && ![view isKindOfClass:searchClass] && ![view isKindOfClass:materialClass]) view = view.superview;
+    return [view isKindOfClass:searchClass];
+}
+
+static void *kLGAppLibraryHiddenMaterialKey = &kLGAppLibraryHiddenMaterialKey;
+
+static void setAppLibraryPodSiblingMaterialHidden(UIView *pod, BOOL hide) {
+    if (LGOSMajorVersion() < 18) return;
+    for (UIView *sibling in pod.superview.subviews) {
+        if (sibling == pod || ![sibling isKindOfClass:NSClassFromString(@"MTMaterialView")]) continue;
+        if (hide ? sibling.hidden : !objc_getAssociatedObject(sibling, kLGAppLibraryHiddenMaterialKey)) continue;
+        sibling.hidden = hide;
+        objc_setAssociatedObject(sibling, kLGAppLibraryHiddenMaterialKey, hide ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    return YES;
 }
 
 static void injectAppLibraryPod(UIView *pod) {
-    CGRect bounds = pod.bounds;
-    if (CGRectGetWidth(bounds) < 2.0 || CGRectGetHeight(bounds) < 2.0) return;
-    CGFloat radius = pod.layer.cornerRadius > 0.0
-        ? pod.layer.cornerRadius
-        : 20.0;
-    LGInstallRegisteredGlassInMaterial(pod, kGlassKey, @"AppLibrary",
-                                       UIEdgeInsetsZero, radius, nil);
+    if (CGRectGetWidth(pod.bounds) < 2.0 || CGRectGetHeight(pod.bounds) < 2.0) return;
+    LGInstallRegisteredGlassInMaterial(pod, kGlassKey, @"AppLibrary", UIEdgeInsetsZero, pod.layer.cornerRadius ?: 20.0, nil);
+    setAppLibraryPodSiblingMaterialHidden(pod, LGMaterialHasGlass(pod, kGlassKey));
 }
 
 %hook SBHLibraryCategoryPodBackgroundView
@@ -57,6 +57,7 @@ static void injectAppLibraryPod(UIView *pod) {
     %orig;
     UIView *view = (UIView *)self;
     if (!view.window) {
+        setAppLibraryPodSiblingMaterialHidden(view, NO);
         LGRemoveGlassFromMaterial(view, kGlassKey);
         return;
     }
@@ -67,8 +68,7 @@ static void injectAppLibraryPod(UIView *pod) {
     injectAppLibraryPod((UIView *)self);
 }
 - (void)setHidden:(BOOL)hidden {
-    if (LGMaterialHasGlass((UIView *)self, kGlassKey)) hidden = YES;
-    %orig(hidden);
+    %orig(hidden || LGMaterialHasGlass((UIView *)self, kGlassKey));
 }
 %end
 

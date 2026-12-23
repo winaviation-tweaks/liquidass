@@ -10,7 +10,6 @@
 "prefs.control.refraction" = "Załamanie";
 "prefs.control.chromatic_dispersion" = "Dyspersja chromatyczna";
 "prefs.control.specular" = "Odbicie spekularne";
-"prefs.control.quality" = "Jakość";
 "prefs.control.motion_highlights" = "Podświetlenia ruchu";
 "prefs.control.motion_highlights_sensitivity" = "Czułość ruchu";
 
@@ -24,7 +23,6 @@
 "prefs.subtitle.refraction" = "Wygięcie tła przez widok szkła.";
 "prefs.subtitle.chromatic_dispersion" = "Rozdziel załamane światło na subtelne efekty czerwone, zielone i niebieskie na tej powierzchni.";
 "prefs.subtitle.specular" = "Pokaż adaptacyjne podświetlenia krawędzi na tej szklanej powierzchni.";
-"prefs.subtitle.quality" = "Pomniejszenie tekstury widoku szkła. Niższe wartości poprawiają wydajność, ale obniżają jakość wizualną.";
 "prefs.subtitle.motion_highlights" = "Obracaj krawędź szkła z kompasem urządzenia.";
 "prefs.subtitle.motion_highlights_sensitivity" = "Jak silnie kompas urządzenia kieruje podświetleniem.";
 "prefs.subtitle.global_enabled" = "Główny przełącznik dla każdej powierzchni.";
@@ -52,7 +50,6 @@
 "prefs.app_icons_warning.title" = "Włączyć ikony aplikacji?";
 "prefs.app_icons_warning.body" = "Pamiętaj, że włączenie ikon aplikacji może powodować znaczne spowolnienia. NIE narzekaj na problemy z wydajnością, jeśli masz włączoną tę powierzchnię, dziękuję.";
 "prefs.app_icons_warning.confirm" = "Włącz";
-"prefs.button.more" = "Więcej";
 "prefs.button.respring" = "Respring";
 "prefs.button.later" = "Później";
 "prefs.button.reopen_settings" = "Otwórz ponownie";
@@ -65,7 +62,7 @@
 "prefs.reset_confirm.surface_body_format" = "To zresetuje wszystkie ustawienia %@ do wartości domyślnych. Czy chcesz kontynuować?";
 "prefs.respring_confirm.title" = "Potwierdź respring";
 "prefs.respring_confirm.body" = "Czy chcesz wykonać resping teraz? Wszelkie uruchomione aplikacje w tle lub procesy mogą zostać zamknięte.";
-"prefs.import_prefs.error_invalid" = "Schowek nie zawiera prawidłowego blobu preferencji LiquidAss.";
+"prefs.import_prefs.error_invalid" = "Schowek nie zawiera prawidłowego blobu preferencji Liquid (Gl)ass.";
 "prefs.import_prefs.error_empty" = "Importowany blob preferencji jest pusty.";
 "prefs.import_prefs.error_read" = "Nie można odczytać wybranego pliku preferencji.";
 "prefs.import_prefs.success" = "Preferencje zaimportowane. Respring może nadal być potrzebny dla niektórych zmian.";
@@ -79,17 +76,11 @@
 
 "prefs.hero.eyebrow" = "Nic bardziej ass niż...";
 "prefs.hero.subtitle" = "Najlepszy tweak ass, jaki kiedykolwiek stworzono.";
-"prefs.surface.homescreen.title" = "Ekran główny";
-"prefs.surface.homescreen.subtitle" = "Szklane sterowanie dla powierzchni ekranu głównego.";
-"prefs.surface.lockscreen.title" = "Ekran blokady";
-"prefs.surface.lockscreen.subtitle" = "Szklane sterowanie dla powierzchni ekranu blokady.";
 "prefs.section.lockscreen_notifications.title" = "Powiadomienia";
 "prefs.section.banner.title" = "Banery";
 "prefs.section.lockscreen_quick_actions.title" = "Szybkie akcje";
 "prefs.section.lockscreen_passcode.title" = "Kod dostępu";
 "prefs.section.lockscreen_clock.title" = "Zegar";
-"prefs.surface.app_library.title" = "Biblioteka aplikacji";
-"prefs.surface.app_library.subtitle" = "Szklane sterowanie dla powierzchni Biblioteki aplikacji.";
 "prefs.surface.surfaces.title" = "Powierzchnie";
 "prefs.surface.surfaces.subtitle" = "Przeglądaj i dostosowuj każdą powierzchnię Liquid Glass.";
 "prefs.surface.group.home.title" = "Ekran główny";
@@ -109,6 +100,9 @@
 "prefs.misc.about.title" = "Więcej opcji";
 "prefs.misc.about.subtitle" = "Dodatkowe sterowanie i zaawansowane preferencje.";
 "prefs.misc.prefs_settings.title" = "Informacje";
+"prefs.about.credits.title" = "Twórcy";
+"prefs.about.credits.author" = "Autor";
+"prefs.about.credits.contributors" = "Współtwórcy";
 "prefs.misc.prefs_settings.subtitle" = "Język, szczegóły wersji, darowizny itp.";
 "prefs.misc.options_section.title" = "Dodatkowe";
 "prefs.misc.options_section.subtitle" = "Funkcje eksperymentalne i inne rzeczy.";
@@ -150,8 +144,9 @@
 "prefs.misc.exit_safe_mode.subtitle" = "Wyjdź z trybu bezpiecznego Liquid (Gl)ass, jeśli jest aktywny.";
 "prefs.control.keyboard_key_radius" = "Promień zaokrąglenia klawiszy";
 "prefs.subtitle.keyboard_key_radius" = "Promień zaokrąglenia używany podczas renderowania klawiszy klawiatury.";
+"prefs.misc.logging_section.title" = "Rejestrowanie zdarzeń";
 "prefs.misc.debug_logging.title" = "Rejestrowanie debugowania";
-"prefs.misc.debug_logging.subtitle" = "Zapisuje szczegółowe informacje diagnostyczne w pliku liquidglass.log. Pozostaw wyłączone, chyba że rozwiązujesz problemy.";
+"prefs.misc.debug_logging.subtitle" = "Zapisuje szczegółowe informacje diagnostyczne w pliku /var/mobile/Library/Accessibility/lg-*.log. Pozostaw wyłączone, chyba że rozwiązujesz problemy.";
 "prefs.misc.export_logs.title" = "Eksportuj logi";
 "prefs.export_logs.none" = "Nie znaleziono zapisanych logów.";
 
@@ -169,11 +164,8 @@
 "prefs.color.white" = "White";
 "prefs.color.black" = "Black";
 "prefs.surface.assistive_touch.title" = "AssistiveTouch";
-"prefs.surface.assistive_touch.subtitle" = "Customize AssistiveTouch liquid glass button";
 "prefs.surface.volume_hud.title" = "Volume HUD";
-"prefs.surface.volume_hud.subtitle" = "Sidebar elastic volume slider";
 "prefs.surface.pill_hud.title" = "Pill HUDs";
-"prefs.surface.pill_hud.subtitle" = "Mute, ringer, and DND alert pills";
 "prefs.control.keyboard_custom_font" = "Custom Font";
 "prefs.subtitle.keyboard_custom_font" = "Use the bundled SF Compact font for keyboard keys.";
 
@@ -223,6 +215,14 @@
 "prefs.custom_views.rule_enabled.subtitle" = "Enable this match rule.";
 "prefs.custom_views.class_filters.title" = "Class Filters";
 "prefs.custom_views.class_filters.subtitle" = "Target a view, then filter by its view or view controller hierarchy.";
+"prefs.custom_views.target_class.title" = "Klasa docelowa";
+"prefs.custom_views.parent_class.title" = "Klasa rodzica";
+"prefs.custom_views.grandparent_class.title" = "Klasa rodzica (poziom 2)";
+"prefs.custom_views.ancestor_class.title" = "Klasa przodka";
+"prefs.custom_views.child_class.title" = "Klasa dziecka";
+"prefs.custom_views.grandchild_class.title" = "Klasa dziecka (poziom 2)";
+"prefs.custom_views.descendant_class.title" = "Klasa potomka";
+"prefs.custom_views.sibling_class.title" = "Klasa elementu równorzędnego";
 "prefs.custom_views.clear_background.title" = "Suppress Target";
 "prefs.custom_views.clear_background.subtitle" = "Hide the matched view and replace it with glass.";
 "prefs.custom_views.appearance.title" = "Appearance";
@@ -237,7 +237,25 @@
 "prefs.misc.support.warning.title" = "Warning";
 "prefs.misc.support.warning.body" = "Don't join if you're too sensitive, this is an unfiltered server with barely any rules.";
 "prefs.surface.text_loupe.title" = "Text Loupe";
-"prefs.surface.text_loupe.subtitle" = "Glass for the text cursor magnifier";
 "prefs.app_list.search" = "Search";
 "prefs.app_list.unavailable" = "Could not load installed apps. Existing selections are still available.";
 "prefs.save.error.title" = "Could not save changes";
+
+/* TODO: Translate synced English fallback strings. */
+"prefs.control.battery_icon" = "Battery Icon";
+"prefs.battery.stock" = "Stock";
+"prefs.section.widgets_rwb.title" = "Remove Widget Background";
+"prefs.widgets.use_rwb.title" = "Use RWB";
+"prefs.widgets.use_rwb.subtitle" = "Strip the widget\'s own background so the glass shows through.";
+"prefs.control.specular_brightness" = "Specular Brightness";
+"prefs.subtitle.specular_brightness" = "Scales how bright the specular rim is on every glass surface. 1 is the default.";
+"prefs.export_logs.report.title" = "Report on GitHub";
+"prefs.export_logs.report.message" = "Would you like to submit an issue report on Liquid (Gl)ass GitHub with the log attached?";
+"prefs.export_logs.report.open" = "Report";
+"prefs.export_logs.report.cancel" = "Not Now";
+"prefs.clock_editor.color_footer" = "For color options, navigate to Clock surface, tint options in Liquid (Gl)ass preferences.";
+"alert.ok" = "OK";
+"alert.safe_mode.title" = "Liquid (Gl)ass Safe Mode";
+"alert.safe_mode.message" = "Liquid (Gl)ass has detected a backboardd crash loop and disabled the core tweak. Touch and hold this notification to export the crash logs or exit safe mode.";
+"alert.glass_broken.title" = "Glass Isn't Rendering";
+"alert.glass_broken.message" = "The render server hasn't rendered any Liquid (Gl)ass view in 20s so glass may look missing or broken. If you have Debug Logging enabled, touch and hold this notification to export the logs.";

@@ -2,18 +2,19 @@
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
-#import "../Shared/LGLiveBackdropView.h"
-#import "../Shared/LGGlassKit.h"
-#import "../Shared/LGSharedSupport.h"
-#import "../Shared/LGFramework.h"
+#import "../Shared/LGSharedUI.h"
+#import "../Shared/LGSharedDefs.h"
 
 @interface MTMaterialView : UIView
 @end
 
 @interface CCUIContinuousSliderView : UIControl
+- (float)value;
 @end
 
 @interface SBElasticSliderView : CCUIContinuousSliderView
+@property (nonatomic) double cornerRadiusMinorAxisFraction;
+- (void)_updateCornerRadius;
 @end
 
 @interface SBElasticVolumeSliderView : SBElasticSliderView
@@ -30,30 +31,42 @@
 - (void)_setContinuousCornerRadius:(double)radius;
 @end
 
-
 static const void * const kLGVolumeHUDGlassKey = &kLGVolumeHUDGlassKey;
 static const void * const kLGVolumeHUDVibranceKey = &kLGVolumeHUDVibranceKey;
 static const void * const kLGVolumeHUDMaterialHiddenKey = &kLGVolumeHUDMaterialHiddenKey;
-static const void * const kLGVolumeHUDProbePendingKey = &kLGVolumeHUDProbePendingKey;
 static const void * const kLGVolumeHUDTrackAlphaKey = &kLGVolumeHUDTrackAlphaKey;
 static const void * const kLGVolumeHUDSliderFractionKey = &kLGVolumeHUDSliderFractionKey;
-static NSHashTable<UIView *> *sLGModernVolumeSliders;
+static NSHashTable<SBElasticSliderView *> *sLGModernVolumeSliders;
 
 static BOOL LGVolumeHUDEnabled(void) {
     return lgHostEnabled(@"VolumeHUD");
 }
 
-static BOOL LGVolumeHUDNeedsLegacyMaterialWorkaround(void) {
-    return NSProcessInfo.processInfo.operatingSystemVersion.majorVersion < 16;
+static UIView *LGVolumeHUDDescendant(UIView *view, Class targetClass) {
+    return LGFindDescendant(view, ^BOOL(UIView *child) { return [child isKindOfClass:targetClass]; });
 }
 
-static UIView *LGVolumeHUDDescendant(UIView *view, Class targetClass) {
-    if ([view isKindOfClass:targetClass]) return view;
-    for (UIView *subview in view.subviews) {
-        UIView *found = LGVolumeHUDDescendant(subview, targetClass);
-        if (found) return found;
+static void LGVolumeHUDRound(UIView *view, CGFloat radius) {
+    view.layer.cornerRadius = radius;
+    view.layer.cornerCurve = kCACornerCurveContinuous;
+}
+
+static void LGVolumeHUDPlacePill(UIView *view, CGRect frame) {
+    if (!CGRectEqualToRect(view.frame, frame)) view.frame = frame;
+    LGVolumeHUDRound(view, MIN(CGRectGetWidth(frame), CGRectGetHeight(frame)) * 0.5);
+    view.clipsToBounds = YES;
+}
+
+static void LGVolumeHUDSetStockHidden(UIView *view, BOOL hidden) {
+    NSNumber *original = objc_getAssociatedObject(view, kLGVolumeHUDMaterialHiddenKey);
+    if (hidden) {
+        if (!original)
+            objc_setAssociatedObject(view, kLGVolumeHUDMaterialHiddenKey, @(view.hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        view.hidden = YES;
+    } else if (original) {
+        view.hidden = original.boolValue;
+        objc_setAssociatedObject(view, kLGVolumeHUDMaterialHiddenKey, nil, OBJC_ASSOCIATION_ASSIGN);
     }
-    return nil;
 }
 
 static UIView *LGVolumeHUDIvarView(id object, const char *name) {
@@ -65,10 +78,203 @@ static UIView *LGVolumeHUDIvarView(id object, const char *name) {
     return [value isKindOfClass:UIView.class] ? value : nil;
 }
 
-static UIView *LGVolumeHUDDirectChild(UIView *ancestor, UIView *view) {
-    for (UIView *candidate = view; candidate; candidate = candidate.superview)
-        if (candidate.superview == ancestor) return candidate;
+static const void *kLGVolumeHUDGlassFollowerKey = &kLGVolumeHUDGlassFollowerKey;
+@interface LGVolumeHUDGlassFollower : NSObject
+@property (nonatomic, weak) UIView *wrapper, *slider;
+@property (nonatomic, weak) LGLiveBackdropView *glass;
+@property (nonatomic, weak) LGVibranceView *vibrance;
+@property (nonatomic, strong) CADisplayLink *link;
+@property (nonatomic) CFTimeInterval deadline;
+- (void)start;
+- (void)stop;
+@end
+@implementation LGVolumeHUDGlassFollower
+- (void)sync {
+    UIView *parent = self.wrapper.superview;
+    if (!self.glass || !self.vibrance) return;
+    if (!parent || !self.slider.window) { self.glass.hidden = YES; self.vibrance.hidden = YES; return; }
+    CALayer *source = self.slider.layer.presentationLayer ?: self.slider.layer;
+    CALayer *target = parent.layer.presentationLayer ?: parent.layer;
+    CGRect frame = [source convertRect:source.bounds toLayer:target];
+    [UIView performWithoutAnimation:^{
+        if (self.glass.superview != parent) [parent insertSubview:self.glass belowSubview:self.wrapper];
+        if (self.vibrance.superview != parent) [parent insertSubview:self.vibrance aboveSubview:self.glass];
+        for (UIView *view in @[self.glass, self.vibrance]) {
+            view.autoresizingMask = UIViewAutoresizingNone;
+            [view.layer removeAllAnimations];
+            LGVolumeHUDPlacePill(view, frame);
+            view.hidden = self.wrapper.hidden || self.slider.hidden || !LGVolumeHUDEnabled();
+            view.alpha = (self.wrapper.layer.presentationLayer ?: self.wrapper.layer).opacity * source.opacity;
+        }
+        self.vibrance.brightness = 0;
+        [self.glass setNeedsLayout];
+        [self.glass layoutIfNeeded];
+    }];
+}
+- (void)start {
+    self.deadline = CACurrentMediaTime() + 0.35;
+    [self sync];
+    if (self.link || !self.wrapper.window) return;
+    self.link = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
+    self.link.preferredFramesPerSecond = self.wrapper.window.screen.maximumFramesPerSecond;
+    [self.link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+}
+- (void)stop { [self.link invalidate]; self.link = nil; }
+- (void)tick:(CADisplayLink *)link {
+    [self sync];
+    if (!LGVolumeHUDEnabled() || !self.wrapper.window || self.wrapper.window.hidden ||
+        (CACurrentMediaTime() >= self.deadline && !self.wrapper.layer.animationKeys.count && !self.slider.layer.animationKeys.count)) [self stop];
+}
+- (void)dealloc { [self.glass removeFromSuperview]; [self.vibrance removeFromSuperview]; }
+@end
+
+static const void *kLGVolumeHUDStretchKey = &kLGVolumeHUDStretchKey;
+static NSHashTable *sLGVolumeHUDStretchStates;
+
+static CGFloat LGVolumeHUDStretchForValue(CGFloat value) {
+    if (!isfinite(value)) return 0.0;
+    CGFloat excess = value < 0.0 ? -value : MAX(0.0, value - 1.0);
+    // approx from jailbroken ios 26
+    CGFloat amount = 0.105 * (0.8 * excess) / (1.0 + 0.8 * excess);
+    return value < 0.0 ? amount : -amount;
+}
+
+static CGFloat LGVolumeHUDReleaseFactor(CFTimeInterval elapsed) {
+    static const CGFloat samples[][2] = {
+        {0, 1}, {0.05, 0.9988}, {0.1, 0.9775}, {0.15, 0.9077},
+        {0.2, 0.7809}, {0.25, 0.6113}, {0.3, 0.4309}, {0.4, 0.1594},
+        {0.5, 0.0570}, {0.6, 0.0145}, {0.7, 0.0030}, {0.8, 0}
+    };
+    for (NSUInteger i = 1; i < sizeof(samples) / sizeof(samples[0]); i++) {
+        if (elapsed > samples[i][0]) continue;
+        CGFloat p = MAX(0.0, (elapsed - samples[i - 1][0]) / (samples[i][0] - samples[i - 1][0]));
+        return samples[i - 1][1] + p * (samples[i][1] - samples[i - 1][1]);
+    }
+    return 0.0;
+}
+
+static CATransform3D LGVolumeHUDStretchTransform(CGFloat amount, CGFloat height) {
+    CGFloat stretch = fabs(amount);
+    CATransform3D transform = CATransform3DMakeScale(1.0 - 1.055 * stretch, 1.0 + stretch, 1.0);
+    transform.m42 = amount * height * 1.055;
+    return transform;
+}
+
+@interface LGVolumeHUDStretchState : NSObject
+@property (nonatomic, weak) UIView *slider, *host;
+@property (nonatomic) CATransform3D originalTransform;
+@property (nonatomic) BOOL originalClips;
+@property (nonatomic) CGFloat amount, releaseAmount, startValue, trackingLength;
+@property (nonatomic) CGPoint startTranslation;
+@property (nonatomic) BOOL active;
+@property (nonatomic, weak) UIPanGestureRecognizer *pan;
+- (void)trackPan:(UIPanGestureRecognizer *)pan;
+@property (nonatomic) CFTimeInterval released;
+@property (nonatomic, strong) CADisplayLink *link;
+- (void)apply;
+- (void)finish;
+- (void)releaseStretch;
+@end
+
+@implementation LGVolumeHUDStretchState
+- (void)apply {
+    if (!self.host || !self.active) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.host.clipsToBounds = NO;
+    self.host.layer.sublayerTransform = CATransform3DConcat(self.originalTransform,
+        LGVolumeHUDStretchTransform(self.amount, CGRectGetHeight(self.host.bounds)));
+    [CATransaction commit];
+    [(LGVolumeHUDGlassFollower *)objc_getAssociatedObject(self.host, kLGVolumeHUDGlassFollowerKey) start];
+}
+- (void)finish {
+    [self.link invalidate]; self.link = nil;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.host.layer.sublayerTransform = self.originalTransform;
+    self.host.clipsToBounds = self.originalClips;
+    [CATransaction commit];
+    self.amount = 0; self.active = NO;
+    [(LGVolumeHUDGlassFollower *)objc_getAssociatedObject(self.host, kLGVolumeHUDGlassFollowerKey) start];
+}
+- (void)tick:(CADisplayLink *)link {
+    CFTimeInterval elapsed = CACurrentMediaTime() - self.released;
+    if (!self.host.window || !LGVolumeHUDEnabled() || elapsed >= 0.8) { [self finish]; return; }
+    self.amount = self.releaseAmount * LGVolumeHUDReleaseFactor(elapsed);
+    [self apply];
+}
+- (void)trackPan:(UIPanGestureRecognizer *)pan {
+    if (!LGVolumeHUDEnabled() || !self.host.window) { [self finish]; return; }
+    if (pan.state == UIGestureRecognizerStateBegan) {
+        [self.link invalidate]; self.link = nil;
+        self.startValue = [(CCUIContinuousSliderView *)self.slider value];
+        self.startTranslation = [pan translationInView:self.host.window];
+        self.trackingLength = MAX(1.0, CGRectGetHeight(self.host.bounds));
+        self.active = YES;
+    }
+    if (pan.state == UIGestureRecognizerStateBegan || pan.state == UIGestureRecognizerStateChanged) {
+        CGFloat travel = [pan translationInView:self.host.window].y - self.startTranslation.y;
+        self.amount = LGVolumeHUDStretchForValue(self.startValue - travel / self.trackingLength);
+        [self apply];
+    } else if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled ||
+               pan.state == UIGestureRecognizerStateFailed) [self releaseStretch];
+}
+- (void)dealloc { [self.pan removeTarget:self action:@selector(trackPan:)]; }
+- (void)releaseStretch {
+    if (UIAccessibilityIsReduceMotionEnabled() || fabs(self.amount) < 0.00001) { [self finish]; return; }
+    [self.link invalidate];
+    self.releaseAmount = self.amount;
+    self.released = CACurrentMediaTime();
+    self.link = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
+    self.link.preferredFramesPerSecond = (self.host.window.screen ?: LGMainScreen()).maximumFramesPerSecond;
+    [self.link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+}
+@end
+
+static BOOL LGVolumeHUDUsesStretch(UIView *slider) {
+    return LGOSMajorVersion() <= 16 &&
+        LGVolumeHUDEnabled() &&
+        [NSStringFromClass(slider.window.class) isEqualToString:@"SBHUDWindow"] &&
+        [NSStringFromClass(slider.class) hasPrefix:@"SBElastic"] &&
+        CGRectGetHeight(slider.bounds) > CGRectGetWidth(slider.bounds);
+}
+
+static LGVolumeHUDStretchState *LGVolumeHUDStretchStateForSlider(UIView *slider) {
+    LGVolumeHUDStretchState *state = objc_getAssociatedObject(slider, kLGVolumeHUDStretchKey);
+    if (state) return state;
+    UIView *host = LGAncestorOfClass(slider, NSClassFromString(@"SBElasticSliderMaterialWrapperView")) ?: slider;
+    state = [LGVolumeHUDStretchState new];
+    state.slider = slider; state.host = host;
+    state.originalTransform = host.layer.sublayerTransform;
+    state.originalClips = host.clipsToBounds;
+    objc_setAssociatedObject(slider, kLGVolumeHUDStretchKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!sLGVolumeHUDStretchStates) sLGVolumeHUDStretchStates = NSHashTable.weakObjectsHashTable;
+    [sLGVolumeHUDStretchStates addObject:state];
+    return state;
+}
+
+static UIPanGestureRecognizer *LGVolumeHUDPan(NSArray<UIView *> *views) {
+    for (UIView *view in views.reverseObjectEnumerator)
+        for (UIGestureRecognizer *gesture in view.gestureRecognizers)
+            if ([gesture isKindOfClass:UIPanGestureRecognizer.class]) return (UIPanGestureRecognizer *)gesture;
     return nil;
+}
+
+static void LGInstallVolumeHUDStretch(UIView *slider) {
+    if (!LGVolumeHUDUsesStretch(slider)) return;
+    LGVolumeHUDStretchState *state = LGVolumeHUDStretchStateForSlider(slider);
+    UIPanGestureRecognizer *pan = LGVolumeHUDPan(state.host.superview.subviews) ?: LGVolumeHUDPan(@[slider]);
+    if (!pan || pan == state.pan) return;
+    [state.pan removeTarget:state action:@selector(trackPan:)];
+    state.pan = pan;
+    [pan addTarget:state action:@selector(trackPan:)];
+}
+
+static void LGVolumeHUDApplyStretch(UIView *slider) {
+    LGVolumeHUDStretchState *state = objc_getAssociatedObject(slider, kLGVolumeHUDStretchKey);
+    if (!state) return;
+    if (!LGVolumeHUDUsesStretch(slider)) [state finish];
+    else [state apply];
 }
 
 static void LGSetVolumeHUDLegacyMaterialsHidden(UIView *view, UIView *wrapper,
@@ -80,17 +286,7 @@ static void LGSetVolumeHUDLegacyMaterialsHidden(UIView *view, UIView *wrapper,
         return;
     }
     if (view != wrapper && [view isKindOfClass:NSClassFromString(@"MTMaterialView")]) {
-        NSNumber *original = objc_getAssociatedObject(view, kLGVolumeHUDMaterialHiddenKey);
-        if (hidden) {
-            if (!original)
-                objc_setAssociatedObject(view, kLGVolumeHUDMaterialHiddenKey, @(view.hidden),
-                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            view.hidden = YES;
-        } else if (original) {
-            view.hidden = original.boolValue;
-            objc_setAssociatedObject(view, kLGVolumeHUDMaterialHiddenKey, nil,
-                                     OBJC_ASSOCIATION_ASSIGN);
-        }
+        LGVolumeHUDSetStockHidden(view, hidden);
         return;
     }
     for (UIView *subview in view.subviews)
@@ -99,42 +295,8 @@ static void LGSetVolumeHUDLegacyMaterialsHidden(UIView *view, UIView *wrapper,
 
 static void LGSetVolumeHUDBackgroundMaterialsHidden(UIView *view, BOOL hidden) {
     if ([view isKindOfClass:NSClassFromString(@"MTMaterialView")] &&
-        [view.superview isKindOfClass:NSClassFromString(@"MTMaterialShadowView")]) {
-        NSNumber *original = objc_getAssociatedObject(view, kLGVolumeHUDMaterialHiddenKey);
-        if (hidden) {
-            if (!original)
-                objc_setAssociatedObject(view, kLGVolumeHUDMaterialHiddenKey, @(view.hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            view.hidden = YES;
-        } else if (original) {
-            view.hidden = original.boolValue;
-            objc_setAssociatedObject(view, kLGVolumeHUDMaterialHiddenKey, nil, OBJC_ASSOCIATION_ASSIGN);
-        }
-    }
+        [view.superview isKindOfClass:NSClassFromString(@"MTMaterialShadowView")]) LGVolumeHUDSetStockHidden(view, hidden);
     for (UIView *subview in view.subviews) LGSetVolumeHUDBackgroundMaterialsHidden(subview, hidden);
-}
-
-static void LGAppendVolumeHUDMaterialRows(UIView *view, NSString *path,
-                                          NSMutableArray<NSString *> *rows) {
-    NSString *nextPath = [path stringByAppendingFormat:@"/%@", NSStringFromClass(view.class)];
-    if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion == 13 ||
-        [view isKindOfClass:NSClassFromString(@"MTMaterialView")])
-        [rows addObject:[NSString stringWithFormat:@"%@ frame=%@ hidden=%d alpha=%.2f radius=%.2f",
-            nextPath, NSStringFromCGRect(view.frame), view.hidden, view.alpha, view.layer.cornerRadius]];
-    for (UIView *subview in view.subviews) LGAppendVolumeHUDMaterialRows(subview, nextPath, rows);
-}
-
-static void LGScheduleVolumeHUDProbe(UIView *wrapper) {
-    if (!LGDebugLoggingEnabled() || [objc_getAssociatedObject(wrapper, kLGVolumeHUDProbePendingKey) boolValue]) return;
-    objc_setAssociatedObject(wrapper, kLGVolumeHUDProbePendingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        objc_setAssociatedObject(wrapper, kLGVolumeHUDProbePendingKey, nil, OBJC_ASSOCIATION_ASSIGN);
-        if (!wrapper.window) return;
-        NSMutableArray<NSString *> *rows = [NSMutableArray array];
-        LGAppendVolumeHUDMaterialRows(wrapper, @"", rows);
-        LGLog(@"[VolumeHUD probe] wrapper=%@ bounds=%@ materials=[%@]",
-              NSStringFromClass(wrapper.class), NSStringFromCGRect(wrapper.bounds),
-              [rows componentsJoinedByString:@" | "]);
-    });
 }
 
 static void LGUpdateVolumeHUDGlass(SBElasticSliderMaterialWrapperView *self) {
@@ -145,7 +307,7 @@ static void LGUpdateVolumeHUDGlass(SBElasticSliderMaterialWrapperView *self) {
     UIView *shadow = nil;
     UIView *sliderWrapper = nil;
     UIView *sliderView = nil;
-    BOOL legacy = NSProcessInfo.processInfo.operatingSystemVersion.majorVersion == 13;
+    BOOL legacy = LGOSMajorVersion() == 13;
     if (legacy) {
         base = (MTMaterialView *)LGVolumeHUDIvarView(self, "_baseMaterialView");
         cap = (MTMaterialView *)LGVolumeHUDIvarView(self, "_captureOnlyMaterialView");
@@ -166,108 +328,73 @@ static void LGUpdateVolumeHUDGlass(SBElasticSliderMaterialWrapperView *self) {
     if (legacy && !sliderView)
         sliderView = LGVolumeHUDDescendant(self, NSClassFromString(@"SBElasticSliderView"));
 
-    if (!LGVolumeHUDEnabled()) {
-        if (legacy) LGSetVolumeHUDLegacyMaterialsHidden(self, self, sliderView, NO);
-        LGLiveBackdropView *existing = objc_getAssociatedObject(self, kLGVolumeHUDGlassKey);
-        if (existing) existing.hidden = YES;
-        LGVibranceView *existingVib = objc_getAssociatedObject(self, kLGVolumeHUDVibranceKey);
-        if (existingVib) existingVib.hidden = YES;
-        if (base) base.hidden = NO;
-        if (cap) cap.hidden = NO;
-        if (shadow) shadow.hidden = NO;
-        LGSetVolumeHUDBackgroundMaterialsHidden(self, NO);
-        return;
-    }
-
-    if (legacy) LGSetVolumeHUDLegacyMaterialsHidden(self, self, sliderView, YES);
-    if (base) base.hidden = YES;
-    if (cap) cap.hidden = YES;
-    if (shadow) shadow.hidden = YES;
-    LGSetVolumeHUDBackgroundMaterialsHidden(self, YES);
-
+    BOOL enabled = LGVolumeHUDEnabled();
     LGVibranceView *vibrance = objc_getAssociatedObject(self, kLGVolumeHUDVibranceKey);
-    if (!vibrance) {
-        vibrance = [[LGVibranceView alloc] initWithFrame:self.bounds];
-        if (vibrance) {
-            objc_setAssociatedObject(self, kLGVolumeHUDVibranceKey, vibrance, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            UIView *above = legacy
-                ? LGVolumeHUDDirectChild(self, sliderWrapper ?: sliderView) : sliderWrapper;
-            if (above) {
-                [self insertSubview:vibrance belowSubview:above];
-            } else if (legacy) {
-                [self insertSubview:vibrance atIndex:0];
-            } else {
-                [self addSubview:vibrance];
-            }
-        }
-    }
-
     LGLiveBackdropView *glass = objc_getAssociatedObject(self, kLGVolumeHUDGlassKey);
+    if (!enabled) {
+        LGVolumeHUDApplyStretch(sliderView);
+        [(LGVolumeHUDGlassFollower *)objc_getAssociatedObject(self, kLGVolumeHUDGlassFollowerKey) stop];
+        glass.hidden = vibrance.hidden = YES;
+    }
+    LGSetVolumeHUDLegacyMaterialsHidden(self, self, sliderView, enabled);
+    base.hidden = cap.hidden = shadow.hidden = enabled;
+    LGSetVolumeHUDBackgroundMaterialsHidden(self, enabled);
+    if (!enabled) return;
+
+    BOOL followsPresentation = !legacy && sliderView && self.superview;
+    CGRect glassFrame = self.bounds;
+    if (!vibrance) {
+        vibrance = [[LGVibranceView alloc] initWithFrame:glassFrame];
+        objc_setAssociatedObject(self, kLGVolumeHUDVibranceKey, vibrance, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     if (!glass) {
-        glass = LGCreateRegisteredGlass(self.bounds, nil, @"VolumeHUD");
+        glass = LGCreateRegisteredGlass(glassFrame, nil, @"VolumeHUD");
         if (!glass) return;
         objc_setAssociatedObject(self, kLGVolumeHUDGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         lgTrackGlass(glass, @"VolumeHUD", self);
-
-        [self insertSubview:glass atIndex:0];
     }
-    if (legacy && vibrance && glass.superview == self && vibrance.superview == self &&
-        [self.subviews indexOfObject:glass] > [self.subviews indexOfObject:vibrance])
-        [self insertSubview:glass belowSubview:vibrance];
-
     CGFloat radius = MIN(self.bounds.size.width, self.bounds.size.height) * 0.5f;
-
-    glass.hidden = NO;
-    glass.frame = self.bounds;
-    glass.layer.cornerRadius = radius;
-    if (@available(iOS 13.0, *)) {
-        glass.layer.cornerCurve = kCACornerCurveContinuous;
-    }
-    glass.layer.masksToBounds = YES;
-    [glass applyFilters];
-
-    if (vibrance) {
-        vibrance.hidden = NO;
-        vibrance.frame = self.bounds;
-        vibrance.layer.cornerRadius = radius;
-        if (@available(iOS 13.0, *)) {
-            vibrance.layer.cornerCurve = kCACornerCurveContinuous;
+    if (followsPresentation) {
+        LGVolumeHUDGlassFollower *follower = objc_getAssociatedObject(self, kLGVolumeHUDGlassFollowerKey);
+        if (!follower) {
+            follower = [LGVolumeHUDGlassFollower new];
+            follower.wrapper = self;
+            objc_setAssociatedObject(self, kLGVolumeHUDGlassFollowerKey, follower, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        vibrance.layer.masksToBounds = YES;
+        follower.slider = sliderView;
+        follower.glass = glass;
+        follower.vibrance = vibrance;
+        [follower start];
+    } else {
+        if (glass.superview != self) [self insertSubview:glass atIndex:0];
+        if (vibrance.superview != self) [self insertSubview:vibrance aboveSubview:glass];
+        glass.hidden = vibrance.hidden = NO;
+        LGVolumeHUDPlacePill(glass, glassFrame);
+        [glass applyFilters];
+        LGVolumeHUDPlacePill(vibrance, glassFrame);
     }
 
-    self.layer.cornerRadius = radius;
-    if (@available(iOS 13.0, *)) {
-        self.layer.cornerCurve = kCACornerCurveContinuous;
+    LGVolumeHUDRound(self, radius);
+    NSMutableArray<UIView *> *rounded = [NSMutableArray array];
+    if (sliderWrapper) [rounded addObject:sliderWrapper];
+    if (sliderView) [rounded addObject:sliderView];
+    if (LGOSMajorVersion() < 16)
+        for (UIView *subview in sliderView.subviews)
+            if ([subview isKindOfClass:NSClassFromString(@"MTMaterialView")]) [rounded addObject:subview];
+    for (UIView *view in rounded) {
+        LGVolumeHUDRound(view, radius);
+        view.clipsToBounds = YES;
     }
-
-    if (sliderWrapper) {
-        sliderWrapper.layer.cornerRadius = radius;
-        if (@available(iOS 13.0, *)) {
-            sliderWrapper.layer.cornerCurve = kCACornerCurveContinuous;
-        }
-        sliderWrapper.layer.masksToBounds = YES;
-    }
-
-    if (sliderView) {
-        sliderView.layer.cornerRadius = radius;
-        if (@available(iOS 13.0, *)) {
-            sliderView.layer.cornerCurve = kCACornerCurveContinuous;
-        }
-        sliderView.layer.masksToBounds = YES;
-        if (LGVolumeHUDNeedsLegacyMaterialWorkaround()) {
-            for (UIView *subview in sliderView.subviews) {
-                if (![subview isKindOfClass:NSClassFromString(@"MTMaterialView")]) continue;
-                subview.layer.cornerRadius = radius;
-                subview.layer.cornerCurve = kCACornerCurveContinuous;
-                subview.layer.masksToBounds = YES;
-            }
-        }
-    }
-    LGScheduleVolumeHUDProbe(self);
+    LGInstallVolumeHUDStretch(sliderView);
+    LGVolumeHUDApplyStretch(sliderView);
 }
 
-static void LGUpdateModernVolumeHUDGlass(UIView *slider) {
+static void LGVolumeHUDSetCornerFraction(SBElasticSliderView *slider, double fraction) {
+    slider.cornerRadiusMinorAxisFraction = fraction;
+    if ([slider respondsToSelector:@selector(_updateCornerRadius)]) [slider _updateCornerRadius];
+}
+
+static void LGUpdateModernVolumeHUDGlass(SBElasticSliderView *slider) {
     UIView *base = LGVolumeHUDIvarView(slider, "_baseMaterialView");
     UIView *capture = LGVolumeHUDIvarView(slider, "_captureOnlyMaterialView");
     UIView *shadow = LGVolumeHUDIvarView(slider, "_shadowView");
@@ -279,11 +406,8 @@ static void LGUpdateModernVolumeHUDGlass(UIView *slider) {
     BOOL active = LGVolumeHUDEnabled() && slider.window && base && host &&
                   ![host isKindOfClass:UIVisualEffectView.class] &&
                   CGRectGetWidth(frame) >= 30.0 && CGRectGetHeight(frame) >= 2.0;
-    SEL fractionGetter = NSSelectorFromString(@"cornerRadiusMinorAxisFraction");
-    SEL fractionSetter = NSSelectorFromString(@"setCornerRadiusMinorAxisFraction:");
-    SEL updateRadius = NSSelectorFromString(@"_updateCornerRadius");
-    BOOL changesFraction = [slider respondsToSelector:fractionGetter] &&
-                           [slider respondsToSelector:fractionSetter];
+    BOOL changesFraction = [slider respondsToSelector:@selector(cornerRadiusMinorAxisFraction)] &&
+                           [slider respondsToSelector:@selector(setCornerRadiusMinorAxisFraction:)];
     if (active && !glass) {
         glass = LGCreateRegisteredGlass(frame, nil, @"VolumeHUD");
         if (!glass) return;
@@ -292,19 +416,9 @@ static void LGUpdateModernVolumeHUDGlass(UIView *slider) {
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         lgTrackGlass(glass, @"VolumeHUD", nil);
     }
-    for (id material in @[base ?: NSNull.null, capture ?: NSNull.null, shadow ?: NSNull.null]) {
-        if (![material isKindOfClass:UIView.class]) continue;
-        NSNumber *original = objc_getAssociatedObject(material, kLGVolumeHUDMaterialHiddenKey);
-        if (active) {
-            if (!original)
-                objc_setAssociatedObject(material, kLGVolumeHUDMaterialHiddenKey,
-                                         @(((UIView *)material).hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            ((UIView *)material).hidden = YES;
-        } else if (original) {
-            ((UIView *)material).hidden = original.boolValue;
-            objc_setAssociatedObject(material, kLGVolumeHUDMaterialHiddenKey, nil, OBJC_ASSOCIATION_ASSIGN);
-        }
-    }
+    if (base) LGVolumeHUDSetStockHidden(base, active);
+    if (capture) LGVolumeHUDSetStockHidden(capture, active);
+    if (shadow) LGVolumeHUDSetStockHidden(shadow, active);
     NSNumber *trackAlpha = objc_getAssociatedObject(track, kLGVolumeHUDTrackAlphaKey);
     NSNumber *fraction = objc_getAssociatedObject(slider, kLGVolumeHUDSliderFractionKey);
     if (!active) {
@@ -316,9 +430,7 @@ static void LGUpdateModernVolumeHUDGlass(UIView *slider) {
         }
         if (fraction && changesFraction) {
             objc_setAssociatedObject(slider, kLGVolumeHUDSliderFractionKey, nil, OBJC_ASSOCIATION_ASSIGN);
-            ((void (*)(id, SEL, double))objc_msgSend)(slider, fractionSetter, fraction.doubleValue);
-            if ([slider respondsToSelector:updateRadius])
-                ((void (*)(id, SEL))objc_msgSend)(slider, updateRadius);
+            LGVolumeHUDSetCornerFraction(slider, fraction.doubleValue);
         }
         return;
     }
@@ -329,14 +441,12 @@ static void LGUpdateModernVolumeHUDGlass(UIView *slider) {
         track.alpha = 0.0;
     }
     if (changesFraction) {
-        double current = ((double (*)(id, SEL))objc_msgSend)(slider, fractionGetter);
+        double current = slider.cornerRadiusMinorAxisFraction;
         if (fabs(current - 0.5) > 0.001) {
             if (!fraction)
                 objc_setAssociatedObject(slider, kLGVolumeHUDSliderFractionKey, @(current),
                                          OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            ((void (*)(id, SEL, double))objc_msgSend)(slider, fractionSetter, 0.5);
-            if ([slider respondsToSelector:updateRadius])
-                ((void (*)(id, SEL))objc_msgSend)(slider, updateRadius);
+            LGVolumeHUDSetCornerFraction(slider, 0.5);
         }
     }
     if (!vibrance) {
@@ -346,19 +456,10 @@ static void LGUpdateModernVolumeHUDGlass(UIView *slider) {
     }
     if (glass.superview != host) [host insertSubview:glass aboveSubview:base];
     if (vibrance.superview != host) [host insertSubview:vibrance aboveSubview:glass];
-    CGFloat radius = MIN(CGRectGetWidth(frame), CGRectGetHeight(frame)) * 0.5;
-    glass.hidden = NO;
-    glass.frame = frame;
-    glass.layer.cornerRadius = radius;
-    glass.layer.cornerCurve = kCACornerCurveContinuous;
-    glass.layer.masksToBounds = YES;
+    glass.hidden = vibrance.hidden = NO;
+    LGVolumeHUDPlacePill(glass, frame);
     [glass applyFilters];
-    vibrance.hidden = NO;
-    vibrance.frame = frame;
-    vibrance.layer.cornerRadius = radius;
-    vibrance.layer.cornerCurve = kCACornerCurveContinuous;
-    vibrance.layer.masksToBounds = YES;
-    LGScheduleVolumeHUDProbe(slider);
+    LGVolumeHUDPlacePill(vibrance, frame);
 }
 
 %group LGModernVolumeHUDHooks
@@ -367,12 +468,16 @@ static void LGUpdateModernVolumeHUDGlass(UIView *slider) {
 - (void)didMoveToWindow {
     %orig;
     if (!sLGModernVolumeSliders) sLGModernVolumeSliders = [NSHashTable weakObjectsHashTable];
-    [sLGModernVolumeSliders addObject:(UIView *)self];
-    LGUpdateModernVolumeHUDGlass((UIView *)self);
+    [sLGModernVolumeSliders addObject:self];
+    LGUpdateModernVolumeHUDGlass(self);
 }
 - (void)layoutSubviews {
     %orig;
-    LGUpdateModernVolumeHUDGlass((UIView *)self);
+    LGUpdateModernVolumeHUDGlass(self);
+}
+- (void)layoutElasticContentViews {
+    %orig;
+    LGUpdateModernVolumeHUDGlass(self);
 }
 %end
 
@@ -384,17 +489,13 @@ static void LGUpdateModernVolumeHUDGlass(UIView *slider) {
 
 - (instancetype)initWithFrame:(CGRect)frame {
     self = %orig;
-    if (self) {
-        LGUpdateVolumeHUDGlass(self);
-    }
+    LGUpdateVolumeHUDGlass(self);
     return self;
 }
 
 - (instancetype)initWithSliderView:(id)sliderView {
     self = %orig;
-    if (self) {
-        LGUpdateVolumeHUDGlass(self);
-    }
+    LGUpdateVolumeHUDGlass(self);
     return self;
 }
 
@@ -404,26 +505,14 @@ static void LGUpdateModernVolumeHUDGlass(UIView *slider) {
 }
 
 - (void)_setContinuousCornerRadius:(double)radius {
-    if (LGVolumeHUDEnabled()) {
-        CGFloat pillRadius = MIN(self.bounds.size.width, self.bounds.size.height) * 0.5f;
-        %orig((double)pillRadius);
-        LGLiveBackdropView *glass = objc_getAssociatedObject(self, kLGVolumeHUDGlassKey);
-        if (glass) {
-            glass.layer.cornerRadius = pillRadius;
-            if (@available(iOS 13.0, *)) {
-                glass.layer.cornerCurve = kCACornerCurveContinuous;
-            }
-        }
-        LGVibranceView *vibrance = objc_getAssociatedObject(self, kLGVolumeHUDVibranceKey);
-        if (vibrance) {
-            vibrance.layer.cornerRadius = pillRadius;
-            if (@available(iOS 13.0, *)) {
-                vibrance.layer.cornerCurve = kCACornerCurveContinuous;
-            }
-        }
-    } else {
+    if (!LGVolumeHUDEnabled()) {
         %orig;
+        return;
     }
+    CGFloat pillRadius = MIN(self.bounds.size.width, self.bounds.size.height) * 0.5f;
+    %orig(pillRadius);
+    LGVolumeHUDRound(objc_getAssociatedObject(self, kLGVolumeHUDGlassKey), pillRadius);
+    LGVolumeHUDRound(objc_getAssociatedObject(self, kLGVolumeHUDVibranceKey), pillRadius);
 }
 
 %end
@@ -432,14 +521,16 @@ static void LGUpdateModernVolumeHUDGlass(UIView *slider) {
 
 %ctor {
     if (!LGIsSpringBoardProcess()) return;
-    if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion == 17 &&
+    if (LGOSMajorVersion() >= 17 &&
         NSClassFromString(@"SBElasticSliderView")) {
         %init(LGModernVolumeHUDHooks);
     } else {
         %init(LGVolumeHUDHooks);
     }
     lgObservePreferenceReload(^{
-        for (UIView *slider in sLGModernVolumeSliders.allObjects)
+        if (!LGVolumeHUDEnabled())
+            for (LGVolumeHUDStretchState *state in sLGVolumeHUDStretchStates.allObjects) [state finish];
+        for (SBElasticSliderView *slider in sLGModernVolumeSliders.allObjects)
             LGUpdateModernVolumeHUDGlass(slider);
         LGLog(@"VolumeHUD: Preferences reloaded");
     });

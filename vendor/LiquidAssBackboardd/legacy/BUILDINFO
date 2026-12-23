@@ -1,0 +1,6 @@
+source_commit=8095d56
+toolchain=legacy
+mode=device
+arch=arm64 arm64e
+built=2026-12-23T17:30:55Z
+sha256=60259d8b69c4eb295e6cb69aa8cb3dea1da3d6a294947e6407bd414f34b7a489

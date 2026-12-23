@@ -10,7 +10,6 @@
 "prefs.control.refraction" = "שבירת אור";
 "prefs.control.chromatic_dispersion" = "נפיצה כרומטית";
 "prefs.control.specular" = "ברק מראה (Specular)";
-"prefs.control.quality" = "איכות";
 "prefs.control.motion_highlights" = "הדגשות תנועה";
 "prefs.control.motion_highlights_sensitivity" = "רגישות לתנועה";
 "prefs.notification.label_color.title" = "צבע תווית";
@@ -28,7 +27,6 @@
 "prefs.subtitle.refraction" = "כיפוף הרקע הנשקף דרך תצוגת הזכוכית.";
 "prefs.subtitle.chromatic_dispersion" = "פיצול האור הנשבר לאפקטים עדינים של אדום, ירוק וכחול במשטח זה.";
 "prefs.subtitle.specular" = "הצגת הדגשות שפה מסתגלות על משטח זכוכית זה.";
-"prefs.subtitle.quality" = "הקטנת רזולוציית המרקם עבור תצוגת הזכוכית. ערכים נמוכים משפרים ביצועים אך מפחיתים את האיכות החזותית.";
 "prefs.subtitle.motion_highlights" = "סיבוב שפת הזכוכית בהתאם למצפן המכשיר.";
 "prefs.subtitle.motion_highlights_sensitivity" = "מידת ההשפעה של מצפן המכשיר על ניווט ההדגשה.";
 "prefs.subtitle.global_enabled" = "מתג ראשי עבור כל המשטחים.";
@@ -56,7 +54,6 @@
 "prefs.app_icons_warning.title" = "להפעיל סמלי יישומים?";
 "prefs.app_icons_warning.body" = "שים לב שהפעלת סמלי יישומים תגרום לאיטיות רבה. נא לא להתלונן על תקיעות אם משטח זה מופעל, תודה.\n\nבנוסף, משטח זה נועד לפעול אך ורק לצד ערכות סמלים שקופות (כמו Liquid glAss מאת timbovill), אין להפעיל משטח זה ללא ערכה פעילה.";
 "prefs.app_icons_warning.confirm" = "הפעל";
-"prefs.button.more" = "עוד";
 "prefs.button.respring" = "בצע Respring";
 "prefs.button.later" = "מאוחר יותר";
 "prefs.button.reopen_settings" = "פתח מחדש";
@@ -69,7 +66,7 @@
 "prefs.reset_confirm.surface_body_format" = "פעולה זו תאפס את כל ההגדרות של %@ לברירת המחדל. האם להמשיך?";
 "prefs.respring_confirm.title" = "אישור Respring";
 "prefs.respring_confirm.body" = "האם ברצונך לבצע Respring כעת? יישומים או תהליכים הפועלים ברקע עשויים להיסגר.";
-"prefs.import_prefs.error_invalid" = "לוח הגזירים אינו מכיל נתוני הגדרות תקינים של LiquidAss.";
+"prefs.import_prefs.error_invalid" = "לוח הגזירים אינו מכיל נתוני הגדרות תקינים של Liquid (Gl)ass.";
 "prefs.import_prefs.error_empty" = "נתוני ההגדרות המיובאים ריקים.";
 "prefs.import_prefs.error_read" = "לא ניתן לקרוא את קובץ ההגדרות שנבחר.";
 "prefs.import_prefs.success" = "ההגדרות יובאו בהצלחה. ייתכן שיידרש Respring להחלת חלק מהשינויים.";
@@ -83,17 +80,11 @@
 
 "prefs.hero.eyebrow" = "אין שום דבר יותר חרא מ...";
 "prefs.hero.subtitle" = "הטוויק הכי חרא שנוצר אי פעם.";
-"prefs.surface.homescreen.title" = "מסך הבית";
-"prefs.surface.homescreen.subtitle" = "בקרי זכוכית עבור משטחים במסך הבית.";
-"prefs.surface.lockscreen.title" = "מסך נעילה";
-"prefs.surface.lockscreen.subtitle" = "בקרי זכוכית עבור משטחים במסך הנעילה.";
 "prefs.section.lockscreen_notifications.title" = "עדכונים";
 "prefs.section.banner.title" = "כרזות";
 "prefs.section.lockscreen_quick_actions.title" = "פעולות מהירות";
 "prefs.section.lockscreen_passcode.title" = "קוד גישה";
 "prefs.section.lockscreen_clock.title" = "שעון";
-"prefs.surface.app_library.title" = "ספריית היישומים";
-"prefs.surface.app_library.subtitle" = "בקרי זכוכית עבור משטחים בספריית היישומים.";
 "prefs.surface.surfaces.title" = "משטחים";
 "prefs.surface.surfaces.subtitle" = "עיון והתאמה של כל משטח Liquid Glass.";
 "prefs.surface.group.home.title" = "מסך הבית";
@@ -109,11 +100,8 @@
 "prefs.surface.tab_bar.title" = "שורת כרטיסיות (Tab Bar)";
 "prefs.surface.tab_bar_selection.title" = "עדשת בחירה";
 "prefs.surface.assistive_touch.title" = "AssistiveTouch";
-"prefs.surface.assistive_touch.subtitle" = "התאמה אישית של כפתור הזכוכית הנוזלית עבור AssistiveTouch";
 "prefs.surface.volume_hud.title" = "מד עוצמת שמע (Volume HUD)";
-"prefs.surface.volume_hud.subtitle" = "מחוון שמע אלסטי בסרגל הצד";
 "prefs.surface.pill_hud.title" = "גלולות התראה (Pill HUDs)";
-"prefs.surface.pill_hud.subtitle" = "גלולות התראה עבור השתקה, צלצול ונא לא להפריע";
 "prefs.misc.respring.title" = "Respring";
 "prefs.misc.respring.subtitle" = "הפעל מחדש את SpringBoard";
 "prefs.misc.exit_safe_mode.title" = "יציאה מ-Safe Mode";
@@ -123,6 +111,9 @@
 "prefs.misc.about.title" = "אפשרויות נוספות";
 "prefs.misc.about.subtitle" = "בקרים נוספים והגדרות מתקדמות.";
 "prefs.misc.prefs_settings.title" = "אודות";
+"prefs.about.credits.title" = "קרדיטים";
+"prefs.about.credits.author" = "יוצר";
+"prefs.about.credits.contributors" = "תורמים";
 "prefs.misc.prefs_settings.subtitle" = "שפה, פרטי גרסה, תרומה ועוד.";
 "prefs.misc.options_section.title" = "דברים נוספים";
 "prefs.misc.options_section.subtitle" = "תכונות ניסיוניות ודברים אחרים.";
@@ -163,8 +154,9 @@
 "prefs.subtitle.keyboard_key_radius" = "רדיוס פינות בציור מקשי המקלדת.";
 "prefs.control.keyboard_overhang" = "בליטה עליונה";
 "prefs.subtitle.keyboard_overhang" = "גובה נוסף השמור מעל המקלדת כאשר שורת ההצעות מוסתרת.";
+"prefs.misc.logging_section.title" = "רישום יומנים";
 "prefs.misc.debug_logging.title" = "רישום לצורכי ניפוי שגיאות";
-"prefs.misc.debug_logging.subtitle" = "כותב מידע אבחון מפורט לקובץ liquidglass.log. השאר כבוי אלא אם כן נדרש אבחון תקלות.";
+"prefs.misc.debug_logging.subtitle" = "כותב מידע אבחון מפורט לקובץ /var/mobile/Library/Accessibility/lg-*.log. השאר כבוי אלא אם כן נדרש אבחון תקלות.";
 "prefs.misc.export_logs.title" = "ייצוא יומנים";
 "prefs.export_logs.none" = "לא נמצאו יומנים שמורים.";
 "prefs.control.bezel_width" = "רוחב שוליים";
@@ -217,6 +209,14 @@
 "prefs.custom_views.rule_enabled.subtitle" = "Enable this match rule.";
 "prefs.custom_views.class_filters.title" = "Class Filters";
 "prefs.custom_views.class_filters.subtitle" = "Target a view, then filter by its view or view controller hierarchy.";
+"prefs.custom_views.target_class.title" = "מחלקת יעד";
+"prefs.custom_views.parent_class.title" = "מחלקת ההורה";
+"prefs.custom_views.grandparent_class.title" = "מחלקת ההורה של ההורה";
+"prefs.custom_views.ancestor_class.title" = "מחלקת אב קדמון";
+"prefs.custom_views.child_class.title" = "מחלקת הילד";
+"prefs.custom_views.grandchild_class.title" = "מחלקת הנכד";
+"prefs.custom_views.descendant_class.title" = "מחלקת צאצא";
+"prefs.custom_views.sibling_class.title" = "מחלקת אח";
 "prefs.custom_views.clear_background.title" = "Suppress Target";
 "prefs.custom_views.clear_background.subtitle" = "Hide the matched view and replace it with glass.";
 "prefs.custom_views.appearance.title" = "Appearance";
@@ -231,7 +231,25 @@
 "prefs.misc.support.warning.title" = "Warning";
 "prefs.misc.support.warning.body" = "Don't join if you're too sensitive, this is an unfiltered server with barely any rules.";
 "prefs.surface.text_loupe.title" = "Text Loupe";
-"prefs.surface.text_loupe.subtitle" = "Glass for the text cursor magnifier";
 "prefs.app_list.search" = "Search";
 "prefs.app_list.unavailable" = "Could not load installed apps. Existing selections are still available.";
 "prefs.save.error.title" = "Could not save changes";
+
+/* TODO: Translate synced English fallback strings. */
+"prefs.control.battery_icon" = "Battery Icon";
+"prefs.battery.stock" = "Stock";
+"prefs.section.widgets_rwb.title" = "Remove Widget Background";
+"prefs.widgets.use_rwb.title" = "Use RWB";
+"prefs.widgets.use_rwb.subtitle" = "Strip the widget\'s own background so the glass shows through.";
+"prefs.control.specular_brightness" = "Specular Brightness";
+"prefs.subtitle.specular_brightness" = "Scales how bright the specular rim is on every glass surface. 1 is the default.";
+"prefs.export_logs.report.title" = "Report on GitHub";
+"prefs.export_logs.report.message" = "Would you like to submit an issue report on Liquid (Gl)ass GitHub with the log attached?";
+"prefs.export_logs.report.open" = "Report";
+"prefs.export_logs.report.cancel" = "Not Now";
+"prefs.clock_editor.color_footer" = "For color options, navigate to Clock surface, tint options in Liquid (Gl)ass preferences.";
+"alert.ok" = "OK";
+"alert.safe_mode.title" = "Liquid (Gl)ass Safe Mode";
+"alert.safe_mode.message" = "Liquid (Gl)ass has detected a backboardd crash loop and disabled the core tweak. Touch and hold this notification to export the crash logs or exit safe mode.";
+"alert.glass_broken.title" = "Glass Isn't Rendering";
+"alert.glass_broken.message" = "The render server hasn't rendered any Liquid (Gl)ass view in 20s so glass may look missing or broken. If you have Debug Logging enabled, touch and hold this notification to export the logs.";

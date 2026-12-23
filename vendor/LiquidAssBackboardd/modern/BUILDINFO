@@ -1,0 +1,6 @@
+source_commit=8095d56
+toolchain=modern
+mode=device
+arch=arm64 arm64e
+built=2026-12-23T17:29:56Z
+sha256=7893daaa9dd2ae19c478d45a921c3866f53768d1fa2e8e9ec2cfdad5a9ec4829

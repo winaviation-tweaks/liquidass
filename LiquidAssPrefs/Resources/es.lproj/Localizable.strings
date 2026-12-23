@@ -10,7 +10,6 @@
 "prefs.control.refraction" = "Refraction";
 "prefs.control.chromatic_dispersion" = "Chromatic Dispersion";
 "prefs.control.specular" = "Specular";
-"prefs.control.quality" = "Quality";
 "prefs.control.motion_highlights" = "Motion Highlights";
 "prefs.control.motion_highlights_sensitivity" = "Motion Sensitivity";
 "prefs.subtitle.enabled" = "Turn this glass view on or off.";
@@ -23,7 +22,6 @@
 "prefs.subtitle.refraction" = "Backdrop bending through the glass view.";
 "prefs.subtitle.chromatic_dispersion" = "Split refracted light into subtle red, green, and blue effects on this surface.";
 "prefs.subtitle.specular" = "Show adaptive rim highlights on this glass surface.";
-"prefs.subtitle.quality" = "Texture downscale for the glass view. Lower values improve performance but reduce visual quality.";
 "prefs.subtitle.motion_highlights" = "Rotate the glass rim with device compass.";
 "prefs.subtitle.motion_highlights_sensitivity" = "How strongly device compass steers the highlight.";
 "prefs.subtitle.global_enabled" = "Master switch for every surface.";
@@ -49,7 +47,6 @@
 "prefs.app_icons_warning.title" = "Enable App Icons?";
 "prefs.app_icons_warning.body" = "Be aware that enabling app icons will be VERY laggy. DO NOT complain about lag issues if you have this surface enabled, thank you.\n\nAdditionally, this surface is only meant to pair with transparent icon packs (Liquid glAss by timbovill for example), don't enable this surface if you don't have one active.";
 "prefs.app_icons_warning.confirm" = "Enable";
-"prefs.button.more" = "More";
 "prefs.button.respring" = "Respring";
 "prefs.button.later" = "Later";
 "prefs.button.reopen_settings" = "Reopen";
@@ -61,7 +58,7 @@
 "prefs.reset_confirm.surface_body_format" = "This will reset all of %@ to their defaults. Do you want to continue?";
 "prefs.respring_confirm.title" = "Confirm Respring";
 "prefs.respring_confirm.body" = "Do you wish to respring now? Any running background apps or processes might close if you do.";
-"prefs.import_prefs.error_invalid" = "The clipboard does not contain a valid LiquidAss preferences blob.";
+"prefs.import_prefs.error_invalid" = "The clipboard does not contain a valid Liquid (Gl)ass preferences blob.";
 "prefs.import_prefs.error_empty" = "The imported preferences blob is empty.";
 "prefs.import_prefs.error_read" = "Could not read the selected preferences file.";
 "prefs.import_prefs.success" = "Preferences imported. A respring may still be needed for some changes.";
@@ -74,17 +71,11 @@
 "prefs.value_prompt.message" = "Enter a value.";
 "prefs.hero.eyebrow" = "Nothing more ass than...";
 "prefs.hero.subtitle" = "Assest tweak ever created.";
-"prefs.surface.homescreen.title" = "Homescreen";
-"prefs.surface.homescreen.subtitle" = "Glass controls for homescreen-related surfaces.";
-"prefs.surface.lockscreen.title" = "Lockscreen";
-"prefs.surface.lockscreen.subtitle" = "Glass controls for lockscreen-related surfaces.";
 "prefs.section.lockscreen_notifications.title" = "Notifications";
 "prefs.section.banner.title" = "Banners";
 "prefs.section.lockscreen_quick_actions.title" = "Quick Actions";
 "prefs.section.lockscreen_passcode.title" = "Passcode";
 "prefs.section.lockscreen_clock.title" = "Clock";
-"prefs.surface.app_library.title" = "App Library";
-"prefs.surface.app_library.subtitle" = "Glass controls for App Library-related surfaces.";
 "prefs.surface.surfaces.title" = "Surfaces";
 "prefs.surface.surfaces.subtitle" = "Browse and tune every Liquid Glass surface.";
 "prefs.surface.group.home.title" = "Home Screen";
@@ -106,6 +97,9 @@
 "prefs.misc.about.title" = "More Options";
 "prefs.misc.about.subtitle" = "Additional controls and advanced preferences.";
 "prefs.misc.prefs_settings.title" = "About";
+"prefs.about.credits.title" = "Créditos";
+"prefs.about.credits.author" = "Autor";
+"prefs.about.credits.contributors" = "Colaboradores";
 "prefs.misc.prefs_settings.subtitle" = "Language, version details, donate, etc.";
 "prefs.misc.options_section.title" = "Extra stuff";
 "prefs.misc.options_section.subtitle" = "Experimental features and other stuff.";
@@ -143,8 +137,9 @@
 "prefs.subtitle.keyboard_key_radius" = "Corner radius used when rendering keyboard keys.";
 "prefs.control.keyboard_overhang" = "Overhang";
 "prefs.subtitle.keyboard_overhang" = "Extra height reserved above the keyboard when the prediction bar is hidden.";
+"prefs.misc.logging_section.title" = "Registro";
 "prefs.misc.debug_logging.title" = "Debug Logging";
-"prefs.misc.debug_logging.subtitle" = "Writes verbose diagnostics to liquidglass.log. Leave off unless you are troubleshooting.";
+"prefs.misc.debug_logging.subtitle" = "Writes verbose diagnostic logs. Leave off unless troubleshooting.";
 "prefs.misc.export_logs.title" = "Export Logs";
 "prefs.export_logs.none" = "No saved logs were found.";
 
@@ -162,11 +157,8 @@
 "prefs.color.white" = "White";
 "prefs.color.black" = "Black";
 "prefs.surface.assistive_touch.title" = "AssistiveTouch";
-"prefs.surface.assistive_touch.subtitle" = "Customize AssistiveTouch liquid glass button";
 "prefs.surface.volume_hud.title" = "Volume HUD";
-"prefs.surface.volume_hud.subtitle" = "Sidebar elastic volume slider";
 "prefs.surface.pill_hud.title" = "Pill HUDs";
-"prefs.surface.pill_hud.subtitle" = "Mute, ringer, and DND alert pills";
 "prefs.control.keyboard_custom_font" = "Custom Font";
 "prefs.subtitle.keyboard_custom_font" = "Use the bundled SF Compact font for keyboard keys.";
 
@@ -216,6 +208,14 @@
 "prefs.custom_views.rule_enabled.subtitle" = "Enable this match rule.";
 "prefs.custom_views.class_filters.title" = "Class Filters";
 "prefs.custom_views.class_filters.subtitle" = "Target a view, then filter by its view or view controller hierarchy.";
+"prefs.custom_views.target_class.title" = "Clase objetivo";
+"prefs.custom_views.parent_class.title" = "Clase padre";
+"prefs.custom_views.grandparent_class.title" = "Clase abuelo";
+"prefs.custom_views.ancestor_class.title" = "Clase ancestro";
+"prefs.custom_views.child_class.title" = "Clase hija";
+"prefs.custom_views.grandchild_class.title" = "Clase nieto";
+"prefs.custom_views.descendant_class.title" = "Clase descendiente";
+"prefs.custom_views.sibling_class.title" = "Clase hermana";
 "prefs.custom_views.clear_background.title" = "Suppress Target";
 "prefs.custom_views.clear_background.subtitle" = "Hide the matched view and replace it with glass.";
 "prefs.custom_views.appearance.title" = "Appearance";
@@ -230,7 +230,25 @@
 "prefs.misc.support.warning.title" = "Warning";
 "prefs.misc.support.warning.body" = "Don't join if you're too sensitive, this is an unfiltered server with barely any rules.";
 "prefs.surface.text_loupe.title" = "Text Loupe";
-"prefs.surface.text_loupe.subtitle" = "Glass for the text cursor magnifier";
 "prefs.app_list.search" = "Search";
 "prefs.app_list.unavailable" = "Could not load installed apps. Existing selections are still available.";
 "prefs.save.error.title" = "Could not save changes";
+
+/* TODO: Translate synced English fallback strings. */
+"prefs.control.battery_icon" = "Battery Icon";
+"prefs.battery.stock" = "Stock";
+"prefs.section.widgets_rwb.title" = "Remove Widget Background";
+"prefs.widgets.use_rwb.title" = "Use RWB";
+"prefs.widgets.use_rwb.subtitle" = "Strip the widget\'s own background so the glass shows through.";
+"prefs.control.specular_brightness" = "Specular Brightness";
+"prefs.subtitle.specular_brightness" = "Scales how bright the specular rim is on every glass surface. 1 is the default.";
+"prefs.export_logs.report.title" = "Report on GitHub";
+"prefs.export_logs.report.message" = "Would you like to submit an issue report on Liquid (Gl)ass GitHub with the log attached?";
+"prefs.export_logs.report.open" = "Report";
+"prefs.export_logs.report.cancel" = "Not Now";
+"prefs.clock_editor.color_footer" = "For color options, navigate to Clock surface, tint options in Liquid (Gl)ass preferences.";
+"alert.ok" = "OK";
+"alert.safe_mode.title" = "Liquid (Gl)ass Safe Mode";
+"alert.safe_mode.message" = "Liquid (Gl)ass has detected a backboardd crash loop and disabled the core tweak. Touch and hold this notification to export the crash logs or exit safe mode.";
+"alert.glass_broken.title" = "Glass Isn't Rendering";
+"alert.glass_broken.message" = "The render server hasn't rendered any Liquid (Gl)ass view in 20s so glass may look missing or broken. If you have Debug Logging enabled, touch and hold this notification to export the logs.";

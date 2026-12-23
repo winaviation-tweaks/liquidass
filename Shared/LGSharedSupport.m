@@ -1,6 +1,6 @@
-#import "LGPreferenceStorage.h"
-#import "LGSharedSupport.h"
-#import "LGHostRegistry.h"
+#include <sys/stat.h>
+#import "LGSharedDefs.h"
+#import "LGSharedUI.h"
 #import <objc/runtime.h>
 #import <os/lock.h>
 #import <stdlib.h>
@@ -9,34 +9,71 @@
 #import <fcntl.h>
 #import <sys/file.h>
 #import <errno.h>
+#import <signal.h>
+
+extern int proc_listpids(uint32_t type, uint32_t typeinfo, void *buffer, int buffersize);
+extern int proc_name(int pid, void *buffer, uint32_t buffersize);
+
+id LGAncestorOfClass(UIView *view, Class cls) {
+    for (view = view.superview; view && cls; view = view.superview)
+        if ([view isKindOfClass:cls]) return view;
+    return nil;
+}
+
+UIView *LGFindDescendant(UIView *root, BOOL (^match)(UIView *view)) {
+    for (UIView *view in root.subviews) {
+        UIView *found = match(view) ? view : LGFindDescendant(view, match);
+        if (found) return found;
+    }
+    return nil;
+}
+
+UIView *LGFindDescendantNamed(UIView *root, NSString *className) {
+    return LGFindDescendant(root, ^BOOL(UIView *view) {
+        return [NSStringFromClass(view.class) isEqualToString:className];
+    });
+}
+
+CAShapeLayer *LGUpdateOutline(UIView *view, CGFloat cornerRadius) {
+    static char key;
+    CAShapeLayer *outline = objc_getAssociatedObject(view, &key);
+    if (!outline) {
+        outline = [CAShapeLayer layer];
+        outline.fillColor = UIColor.clearColor.CGColor;
+        outline.strokeColor = [UIColor colorWithWhite:1.0 alpha:0.42].CGColor;
+        objc_setAssociatedObject(view, &key, outline, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (view.layer.sublayers.lastObject != outline) [view.layer addSublayer:outline];
+    CGFloat scale = view.window.screen.scale ?: LGMainScreen().scale;
+    CGFloat lineWidth = 1.0 / scale;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    outline.frame = view.bounds;
+    outline.contentsScale = scale;
+    outline.lineWidth = lineWidth;
+    outline.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(view.bounds, lineWidth * 0.5, lineWidth * 0.5)
+                                              cornerRadius:MAX(0.0, cornerRadius - lineWidth * 0.5)].CGPath;
+    [CATransaction commit];
+    return outline;
+}
 
 BOOL LGViewIsCarPlay(UIView *view) {
-    if (!view) return NO;
-    if (view.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomCarPlay) return YES;
     UIWindow *window = view.window;
-    if (window) {
-        if (window.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomCarPlay) return YES;
-        if (window.screen.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomCarPlay) return YES;
-        NSString *windowClass = NSStringFromClass(window.class);
-        if ([windowClass containsString:@"CarPlay"] || [windowClass hasPrefix:@"CP"]) return YES;
-        if (@available(iOS 13.0, *)) {
-            UIScene *scene = window.windowScene;
-            if ([scene.session.role containsString:@"CarPlay"] ||
-                [NSStringFromClass(scene.class) containsString:@"CarPlay"]) return YES;
-        }
-    }
-    return NO;
+    if (view.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomCarPlay) return YES;
+    if (!window) return NO;
+    NSString *windowClass = NSStringFromClass(window.class);
+    return window.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomCarPlay ||
+        window.screen.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomCarPlay ||
+        [windowClass containsString:@"CarPlay"] || [windowClass hasPrefix:@"CP"] ||
+        [window.windowScene.session.role containsString:@"CarPlay"] ||
+        [NSStringFromClass(window.windowScene.class) containsString:@"CarPlay"];
 }
 
 BOOL LGViewIsRTL(UIView *view) {
-    if (@available(iOS 9.0, *)) {
-        if (view && view.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft)
-            return YES;
-        if ([UIView userInterfaceLayoutDirectionForSemanticContentAttribute:
-                view ? view.semanticContentAttribute : UISemanticContentAttributeUnspecified] == UIUserInterfaceLayoutDirectionRightToLeft)
-            return YES;
-    }
-    return UIApplication.sharedApplication.userInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
+    return view.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft ||
+        [UIView userInterfaceLayoutDirectionForSemanticContentAttribute:view.semanticContentAttribute] ==
+            UIUserInterfaceLayoutDirectionRightToLeft ||
+        UIApplication.sharedApplication.userInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
 }
 
 BOOL LGViewIsInLiquidAssPrefs(UIView *view) {
@@ -67,6 +104,11 @@ UIColor *LGColorFromRGBAHex(NSString *hex) {
                             blue:components[2] alpha:components[3]];
 }
 
+static BOOL LGFail(NSError **error, NSErrorDomain domain, NSInteger code, NSDictionary *info) {
+    if (error) *error = [NSError errorWithDomain:domain code:code userInfo:info];
+    return NO;
+}
+
 BOOL LGPerformPreferencesTransaction(BOOL (^operation)(NSError **error), NSError **error) {
     if (error) *error = nil;
     NSString *path = [[LGPreferencesPath() stringByDeletingPathExtension] stringByAppendingPathExtension:@"lock"];
@@ -75,30 +117,23 @@ BOOL LGPerformPreferencesTransaction(BOOL (^operation)(NSError **error), NSError
         withIntermediateDirectories:YES attributes:nil error:error]) return NO;
 #endif
     int descriptor = open(path.fileSystemRepresentation, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
-    if (descriptor < 0) {
-        if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:nil];
-        return NO;
-    }
+    if (descriptor < 0) return LGFail(error, NSPOSIXErrorDomain, errno, nil);
     int status;
     do { status = flock(descriptor, LOCK_EX); } while (status < 0 && errno == EINTR);
     if (status < 0) {
-        if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:nil];
+        LGFail(error, NSPOSIXErrorDomain, errno, nil);
         close(descriptor);
         return NO;
     }
     @try {
 #if !TARGET_OS_SIMULATOR
-        if (!CFPreferencesAppSynchronize((__bridge CFStringRef)LGPrefsDomain)) {
-            if (error) *error = [NSError errorWithDomain:NSCocoaErrorDomain
-                code:NSFileReadUnknownError userInfo:nil];
-            return NO;
-        }
+        if (!CFPreferencesAppSynchronize((__bridge CFStringRef)LGPrefsDomain))
+            return LGFail(error, NSCocoaErrorDomain, NSFileReadUnknownError, nil);
 #endif
         return operation(error);
     } @catch (NSException *exception) {
-        if (error) *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSPropertyListWriteInvalidError
-            userInfo:@{NSLocalizedDescriptionKey: exception.reason ?: @"Invalid preferences"}];
-        return NO;
+        return LGFail(error, NSCocoaErrorDomain, NSPropertyListWriteInvalidError,
+                      @{NSLocalizedDescriptionKey: exception.reason ?: @"Invalid preferences"});
     } @finally {
         flock(descriptor, LOCK_UN);
         close(descriptor);
@@ -108,11 +143,8 @@ BOOL LGPerformPreferencesTransaction(BOOL (^operation)(NSError **error), NSError
 BOOL LGCommitPreferencesLocked(NSDictionary *values, NSArray<NSString *> *removals, NSError **error) {
     NSString *path = LGPreferencesPath();
     NSDictionary *disk = [NSDictionary dictionaryWithContentsOfFile:path];
-    if (!disk && [NSFileManager.defaultManager fileExistsAtPath:path]) {
-        if (error) *error = [NSError errorWithDomain:NSCocoaErrorDomain
-            code:NSFileReadCorruptFileError userInfo:@{NSFilePathErrorKey: path}];
-        return NO;
-    }
+    if (!disk && [NSFileManager.defaultManager fileExistsAtPath:path])
+        return LGFail(error, NSCocoaErrorDomain, NSFileReadCorruptFileError, @{NSFilePathErrorKey: path});
 #if TARGET_OS_SIMULATOR
     NSDictionary *before = disk ?: @{};
 #else
@@ -137,11 +169,8 @@ BOOL LGCommitPreferencesLocked(NSDictionary *values, NSArray<NSString *> *remova
     }
     [merged addEntriesFromDictionary:updates];
     [merged removeObjectsForKeys:removals ?: @[]];
-    if (![NSPropertyListSerialization propertyList:merged isValidForFormat:NSPropertyListBinaryFormat_v1_0]) {
-        if (error) *error = [NSError errorWithDomain:NSCocoaErrorDomain
-            code:NSPropertyListWriteInvalidError userInfo:nil];
-        return NO;
-    }
+    if (![NSPropertyListSerialization propertyList:merged isValidForFormat:NSPropertyListBinaryFormat_v1_0])
+        return LGFail(error, NSCocoaErrorDomain, NSPropertyListWriteInvalidError, nil);
 #if TARGET_OS_SIMULATOR
     BOOL synchronized = YES;
 #else
@@ -165,16 +194,14 @@ BOOL LGCommitPreferencesLocked(NSDictionary *values, NSArray<NSString *> *remova
     CFPreferencesAppSynchronize(domain);
 #endif
     if (disk) [disk writeToFile:path atomically:YES];
-    if (error) *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileWriteUnknownError
-        userInfo:@{NSFilePathErrorKey: path,
-            NSLocalizedDescriptionKey: @"Could not save preferences. Your pending changes have been kept."}];
-    return NO;
+    return LGFail(error, NSCocoaErrorDomain, NSFileWriteUnknownError, @{NSFilePathErrorKey: path,
+        NSLocalizedDescriptionKey: @"Could not save preferences. Your pending changes have been kept."});
 }
 
 static const char *kLGBackboardSafeModeStatePath =
-    "/var/mobile/Library/Accessibility/liquidass-backboardd-guard.bin";
+    LG_ACCESSIBILITY_ROOT "/liquidass-backboardd-guard.bin";
 static const char *kLGBackboardSafeModePendingPath =
-    "/var/mobile/Library/Accessibility/liquidass-backboardd-alert";
+    LG_ACCESSIBILITY_ROOT "/liquidass-backboardd-alert";
 
 typedef struct {
     uint32_t magic;
@@ -215,30 +242,11 @@ __attribute__((weak)) int __isOSVersionAtLeast(int major, int minor, int patch) 
 
 NSString * const LGPrefsDomain = @"dylv.liquidassprefs";
 CFStringRef const LGPrefsChangedNotification = CFSTR("dylv.liquidassprefs/Reload");
-CFStringRef const LGPrefsRespringNotification = CFSTR("dylv.liquidassprefs/Respring");
 const char * const LGPrefsChangedNotificationCString = "dylv.liquidassprefs/Reload";
 const char * const LGPrefsRespringNotificationCString = "dylv.liquidassprefs/Respring";
 const CGFloat LGKeyboardDefaultCornerRadius = 28.0;
 const CGFloat LGKeyboardDefaultOverhang = 20.0;
 const CGFloat LGKeyboardDefaultKeyRadius = 10.0;
-const CGFloat LGBannerDefaultCornerRadius = 18.5;
-const CGFloat LGBannerDefaultBezelWidth = 18.0;
-const CGFloat LGBannerDefaultBlur = 40.0;
-const CGFloat LGBannerDefaultDarkTintAlpha = 0.5;
-const CGFloat LGBannerDefaultGlassThickness = 150.0;
-const CGFloat LGBannerDefaultLightTintAlpha = 0.8;
-const CGFloat LGBannerDefaultRefractionScale = 1.5;
-const CGFloat LGBannerDefaultRefractiveIndex = 4.0;
-const CGFloat LGBannerDefaultSpecularOpacity = 0.6;
-const CGFloat LGBannerDefaultWallpaperScale = 1.0;
-NSString * const LGBannerWindowClassName = @"SBBannerWindow";
-NSString * const LGBannerContentViewClassName = @"BNContentViewControllerView";
-NSString * const LGBannerControllerClassName = @"BNContentViewController";
-NSString * const LGBannerPresentableControllerClassName = @"SBNotificationPresentableViewController";
-NSString * const LGAppLibrarySidebarMarkerClassName = @"_SBHLibraryFrozenSafeAreaInsetsView";
-NSString * const LGTintOverrideSystem = @"system";
-NSString * const LGTintOverrideLight = @"light";
-NSString * const LGTintOverrideDark = @"dark";
 static NSString * const LGPrefsDidReloadInProcessNotification = @"dylv.liquidassprefs.InProcessReload";
 
 static NSDictionary<NSString *, id> *sLGCachedPreferences = nil;
@@ -246,49 +254,31 @@ static os_unfair_lock sLGPrefsLock = OS_UNFAIR_LOCK_INIT;
 static dispatch_once_t sLGPrefsSetupOnce;
 static dispatch_queue_t sLGLogQueue;
 static NSFileHandle *sLGLogHandle;
-static void *kLGImageStableCacheKeyAssociation = &kLGImageStableCacheKeyAssociation;
-
-static NSDictionary<NSString *, id> *LGCopyPreferencesDictionary(void);
 
 static void LGCloseLogHandle(void) {
-    if (!sLGLogHandle) return;
-    if (@available(iOS 13.0, *)) {
-        [sLGLogHandle closeAndReturnError:nil];
-    } else {
-        [sLGLogHandle closeFile];
-    }
+    [sLGLogHandle closeAndReturnError:nil];
     sLGLogHandle = nil;
 }
 
 static void LGCloseLogHandleAtExit(void) {
-    if (!sLGLogQueue) {
-        LGCloseLogHandle();
-        return;
-    }
-    dispatch_sync(sLGLogQueue, ^{
-        LGCloseLogHandle();
-    });
+    dispatch_sync(sLGLogQueue, ^{ LGCloseLogHandle(); });
 }
 
 static NSString *LGLogFilePath(void) {
-    static NSString *sPath = nil;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
 #if TARGET_OS_SIMULATOR
-        sPath = @"/tmp/lg-springboard.log";
+    return @"/tmp/lg-springboard.log";
 #else
-
-        if ([NSHomeDirectory() containsString:@"/Containers/Data/Application/"] ||
-            [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.mobilesafari"]) {
-            NSString *temporaryDirectory = NSTemporaryDirectory();
-            sPath = [temporaryDirectory
-                stringByAppendingPathComponent:@"lg-springboard.log"];
-        } else {
-            sPath = @"/var/mobile/Library/Accessibility/lg-springboard.log";
-        }
-#endif
+    static NSString *path;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        // sandboxed apps can only write to their own tmp
+        BOOL sandboxed = [NSHomeDirectory() containsString:@"/Containers/Data/Application/"] ||
+            [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.mobilesafari"];
+        path = sandboxed ? [NSTemporaryDirectory() stringByAppendingPathComponent:@"lg-springboard.log"]
+                         : @LG_ACCESSIBILITY_ROOT "/lg-springboard.log";
     });
-    return sPath;
+    return path;
+#endif
 }
 
 static void LGAppendLogLine(NSString *line) {
@@ -312,34 +302,17 @@ static void LGAppendLogLine(NSString *line) {
             }
         }
 
-        NSData *data = [line dataUsingEncoding:NSUTF8StringEncoding];
-        if (!data.length) {
-            return;
-        }
-        if (!sLGLogHandle) {
-            sLGLogHandle = [NSFileHandle fileHandleForWritingAtPath:path];
-        }
+        if (!sLGLogHandle) sLGLogHandle = [NSFileHandle fileHandleForWritingAtPath:path];
         if (!sLGLogHandle) {
             NSLog(@"[LiquidAss] log file open failed %@", path);
             return;
         }
+        struct stat st;
+        if (fstat(sLGLogHandle.fileDescriptor, &st) == 0 && st.st_size > 2 * 1024 * 1024) return;
 
         NSError *handleError = nil;
-        if (@available(iOS 13.0, *)) {
-            [sLGLogHandle seekToEndReturningOffset:nil error:&handleError];
-            if (!handleError) {
-                [sLGLogHandle writeData:data error:&handleError];
-            }
-        } else {
-            @try {
-                [sLGLogHandle seekToEndOfFile];
-                [sLGLogHandle writeData:data];
-            } @catch (NSException *exception) {
-                handleError = [NSError errorWithDomain:@"dylv.liquidass.logfile"
-                                                  code:1
-                                              userInfo:@{NSLocalizedDescriptionKey: exception.reason ?: @"NSFileHandle exception"}];
-            }
-        }
+        [sLGLogHandle seekToEndReturningOffset:nil error:&handleError];
+        if (!handleError) [sLGLogHandle writeData:[line dataUsingEncoding:NSUTF8StringEncoding] error:&handleError];
 
         if (handleError) {
             LGCloseLogHandle();
@@ -349,134 +322,83 @@ static void LGAppendLogLine(NSString *line) {
 }
 
 static NSDictionary<NSString *, id> *LGCopyPreferencesDictionary(void) {
+    NSDictionary *disk = [NSDictionary dictionaryWithContentsOfFile:LGPreferencesPath()] ?: @{};
 #if TARGET_OS_SIMULATOR
-    return [NSDictionary dictionaryWithContentsOfFile:LGPreferencesPath()] ?: @{};
+    return disk;
 #else
-    CFPreferencesAppSynchronize((__bridge CFStringRef)LGPrefsDomain);
-    CFDictionaryRef values = CFPreferencesCopyMultiple(NULL,
-                                                       (__bridge CFStringRef)LGPrefsDomain,
-                                                       kCFPreferencesCurrentUser,
-                                                       kCFPreferencesAnyHost);
-    NSMutableDictionary *dictionary = [CFBridgingRelease(values) mutableCopy] ?: [NSMutableDictionary dictionary];
-    NSString *plistPath = LGPreferencesPath();
-    NSDictionary *diskDict = [NSDictionary dictionaryWithContentsOfFile:plistPath];
-    if (diskDict.count) {
-        [dictionary addEntriesFromDictionary:diskDict];
-    }
-    return [dictionary copy];
+    CFStringRef domain = (__bridge CFStringRef)LGPrefsDomain;
+    CFPreferencesAppSynchronize(domain);
+    NSMutableDictionary *merged = [CFBridgingRelease(CFPreferencesCopyMultiple(NULL, domain, kCFPreferencesCurrentUser,
+                                                                              kCFPreferencesAnyHost)) mutableCopy] ?: [NSMutableDictionary dictionary];
+    [merged addEntriesFromDictionary:disk];
+    return merged;
 #endif
 }
 
-static void LGPreferencesChanged(CFNotificationCenterRef center,
-                                 void *observer,
-                                 CFStringRef name,
-                                 const void *object,
-                                 CFDictionaryRef userInfo) {
-    (void)center;
-    (void)observer;
-    (void)name;
-    (void)object;
-    (void)userInfo;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        LGReloadPreferences();
-        [[NSNotificationCenter defaultCenter] postNotificationName:LGPrefsDidReloadInProcessNotification object:nil];
-    });
+static void LGDarwinNotificationPosted(CFNotificationCenterRef center, void *observer, CFStringRef name,
+                                       const void *object, CFDictionaryRef userInfo) {
+    dispatch_async(dispatch_get_main_queue(), (__bridge dispatch_block_t)observer);
+}
+
+void LGTerminateProcesses(NSArray<NSString *> *names) {
+    int size = proc_listpids(1, 0, NULL, 0); // 1 = all processes
+    if (size <= 0) return;
+    NSMutableData *data = [NSMutableData dataWithLength:(NSUInteger)size];
+    const pid_t *pids = data.mutableBytes;
+    int count = proc_listpids(1, 0, data.mutableBytes, size) / (int)sizeof(pid_t);
+    for (int i = 0; i < count; i++) {
+        char name[4096] = {0};
+        if (pids[i] <= 0 || pids[i] == getpid() || proc_name(pids[i], name, sizeof(name)) <= 0 || ![names containsObject:@(name)]) continue;
+        if (kill(pids[i], SIGTERM) != 0) LGLog(@"failed to terminate %s pid %d errno %d", name, pids[i], errno);
+    }
+}
+
+void LGObserveDarwin(CFStringRef name, dispatch_block_t handler) {
+    CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), CFBridgingRetain([handler copy]),
+        LGDarwinNotificationPosted, name, NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
 }
 
 static void LGEnsurePreferenceCacheInitialized(void) {
     dispatch_once(&sLGPrefsSetupOnce, ^{
         LGReloadPreferences();
-        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
-                                        NULL,
-                                        LGPreferencesChanged,
-                                        LGPrefsChangedNotification,
-                                        NULL,
-                                        CFNotificationSuspensionBehaviorDeliverImmediately);
+        LGObserveDarwin(LGPrefsChangedNotification, ^{
+            LGReloadPreferences();
+            [NSNotificationCenter.defaultCenter postNotificationName:LGPrefsDidReloadInProcessNotification object:nil];
+        });
     });
 }
 
 NSString *LGMainBundleIdentifier(void) {
-    static NSString *bundleID = nil;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        bundleID = [NSBundle.mainBundle.bundleIdentifier copy] ?: @"";
-    });
-    return bundleID;
+    return NSBundle.mainBundle.bundleIdentifier ?: @"";
 }
 
 BOOL LGIsSpringBoardProcess(void) {
     return [LGMainBundleIdentifier() isEqualToString:@"com.apple.springboard"];
 }
 
-BOOL LGIsPreferencesProcess(void) {
-    return [LGMainBundleIdentifier() isEqualToString:@"com.apple.Preferences"];
-}
-
-BOOL LGIsExcludedSystemProcess(void) {
-    static BOOL excluded;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        NSString *bundleID = (LGMainBundleIdentifier() ?: @"").lowercaseString;
-        NSString *executable = (NSBundle.mainBundle.executablePath ?: @"").lastPathComponent.lowercaseString;
-        NSString *process = (NSProcessInfo.processInfo.processName ?: @"").lowercaseString;
-        if ([bundleID isEqualToString:@"com.apple.springboard"] ||
-            [bundleID isEqualToString:@"com.apple.preferences"] ||
-            [bundleID isEqualToString:@"com.apple.mobilesafari"]) return;
-        if (!bundleID.length) {
-            excluded = YES;
-            return;
-        }
-        for (NSString *name in @[@"assistivetouchd", @"posterboard", @"posterextension",
-                                  @"wallpaper", @"widgetrenderer", @"chronod", @"backboardd",
-                                  @"sharingd", @"bluetoothd", @"wifid", @"powerlog", @"coreauthui"]) {
-            if ([bundleID containsString:name] || [executable containsString:name] ||
-                [process containsString:name]) {
-                excluded = YES;
-                return;
-            }
-        }
-    });
-    return excluded;
-}
 
 BOOL LGIsAtLeastiOS16(void) {
-    static BOOL cached;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        cached = [[NSProcessInfo processInfo] isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion){16, 0, 0}];
-    });
-    return cached;
+    return LGOSMajorVersion() >= 16;
 }
 
 NSString *LGRWBDefaultWidgetBundleIDsText(void) {
-    static NSString *text;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        text = [@[
-            @"com.apple.mobiletimer.WorldClockWidget",
-            @"com.apple.mobilecal.CalendarWidgetExtension",
-            @"com.apple.mobilemail.MailWidgetExtension",
-            @"com.apple.ScreenTimeWidgetApplication.ScreenTimeWidgetExtension",
-            @"com.apple.reminders.WidgetExtension",
-            @"com.apple.weather.widget",
-            @"com.apple.Fitness.FitnessWidget",
-            @"com.apple.Passbook.PassbookWidgets",
-            @"com.apple.Health.Sleep.SleepWidgetExtension",
-            @"com.apple.tips.TipsSwift",
-            @"com.apple.Music.MusicWidgets",
-            @"com.apple.gamecenter.widgets.extension",
-            @"com.apple.tv.TVWidgetExtension",
-            @"com.apple.news.widget",
-            @"com.apple.Maps.GeneralMapsWidget",
-            @"com.apple.stocks.widget",
-            @"com.apple.Batteries.BatteriesAvocadoWidgetExtension",
-        ] componentsJoinedByString:@"\n"];
-    });
-    return text;
-}
-
-CGFloat LGEffectiveBannerBlur(CGFloat configuredBlur) {
-    return fmin(80.0, fmax(0.0, configuredBlur) * 2.2);
+    return @"com.apple.mobiletimer.WorldClockWidget\n"
+        @"com.apple.mobilecal.CalendarWidgetExtension\n"
+        @"com.apple.mobilemail.MailWidgetExtension\n"
+        @"com.apple.ScreenTimeWidgetApplication.ScreenTimeWidgetExtension\n"
+        @"com.apple.reminders.WidgetExtension\n"
+        @"com.apple.weather.widget\n"
+        @"com.apple.Fitness.FitnessWidget\n"
+        @"com.apple.Passbook.PassbookWidgets\n"
+        @"com.apple.Health.Sleep.SleepWidgetExtension\n"
+        @"com.apple.tips.TipsSwift\n"
+        @"com.apple.Music.MusicWidgets\n"
+        @"com.apple.gamecenter.widgets.extension\n"
+        @"com.apple.tv.TVWidgetExtension\n"
+        @"com.apple.news.widget\n"
+        @"com.apple.Maps.GeneralMapsWidget\n"
+        @"com.apple.stocks.widget\n"
+        @"com.apple.Batteries.BatteriesAvocadoWidgetExtension";
 }
 
 void LGReloadPreferences(void) {
@@ -499,103 +421,67 @@ void LGObservePreferenceChanges(dispatch_block_t block) {
 static id LGPreferenceValue(NSString *key) {
     if (!key.length) return nil;
     LGEnsurePreferenceCacheInitialized();
-    NSDictionary<NSString *, id> *preferences = nil;
     os_unfair_lock_lock(&sLGPrefsLock);
-    preferences = sLGCachedPreferences;
+    NSDictionary<NSString *, id> *preferences = sLGCachedPreferences;
     os_unfair_lock_unlock(&sLGPrefsLock);
     return preferences[key];
 }
 
+static NSNumber *LGPreferenceNumber(NSString *key) {
+    id value = LGPreferenceValue(key);
+    return [value isKindOfClass:NSNumber.class] ? value : nil;
+}
+
 BOOL LGHasExplicitPreferenceValue(NSString *key) {
-    if (!key.length) return NO;
-    LGEnsurePreferenceCacheInitialized();
-    NSDictionary<NSString *, id> *preferences = nil;
-    os_unfair_lock_lock(&sLGPrefsLock);
-    preferences = sLGCachedPreferences;
-    os_unfair_lock_unlock(&sLGPrefsLock);
-    return preferences[key] != nil;
+    return LGPreferenceValue(key) != nil;
 }
 
 BOOL LG_prefBool(NSString *key, BOOL fallback) {
-    id value = LGPreferenceValue(key);
-    if ([value isKindOfClass:[NSNumber class]]) return [value boolValue];
-    return fallback;
+    NSNumber *value = LGPreferenceNumber(key);
+    return value ? value.boolValue : fallback;
 }
 
 CGFloat LG_prefFloat(NSString *key, CGFloat fallback) {
-    id value = LGPreferenceValue(key);
-    if ([value isKindOfClass:[NSNumber class]]) return (CGFloat)[value doubleValue];
-    return fallback;
+    NSNumber *value = LGPreferenceNumber(key);
+    return value ? value.doubleValue : fallback;
 }
 
 NSInteger LG_prefInteger(NSString *key, NSInteger fallback) {
-    id value = LGPreferenceValue(key);
-    if ([value isKindOfClass:[NSNumber class]]) return [value integerValue];
-    return fallback;
+    NSNumber *value = LGPreferenceNumber(key);
+    return value ? value.integerValue : fallback;
 }
 
 NSString *LG_prefString(NSString *key, NSString *fallback) {
     id value = LGPreferenceValue(key);
-    if ([value isKindOfClass:[NSString class]] && [value length] > 0) return value;
-    return fallback;
+    return [value isKindOfClass:NSString.class] && [value length] ? value : fallback;
 }
 
 BOOL LG_globalEnabled(void) {
-    return LG_prefBool(@"Global.Enabled", NO);
+    return LG_prefBool(@"Global.Enabled", LGDefaultGlobalEnabled);
 }
 
 BOOL LGDebugLoggingEnabled(void) {
     return LG_prefBool(@"Debug.Logging.Enabled", NO);
 }
 
-void LGLog(NSString *format, ...) {
-    if (!LGDebugLoggingEnabled()) return;
-    va_list args;
-    va_start(args, format);
+static void LGLogMessage(NSString *format, va_list args) {
     NSString *message = [[NSString alloc] initWithFormat:format arguments:args];
-    va_end(args);
     NSLog(@"[LiquidAss] %@", message);
     LGAppendLogLine([NSString stringWithFormat:@"[LiquidAss] %@\n", message]);
 }
 
-CGColorSpaceRef LGSharedRGBColorSpace(void) {
-    static CGColorSpaceRef sColorSpace = nil;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        sColorSpace = CGColorSpaceCreateDeviceRGB();
-    });
-    return sColorSpace;
+void LGLog(NSString *format, ...) {
+    if (!LGDebugLoggingEnabled()) return;
+    va_list args;
+    va_start(args, format);
+    LGLogMessage(format, args);
+    va_end(args);
 }
 
-UIImage *LGNormalizedImageForUpload(UIImage *image) {
-    if (!image) return nil;
-    if (image.imageOrientation == UIImageOrientationUp) return image;
-    UIGraphicsBeginImageContextWithOptions(image.size, NO, image.scale);
-    [image drawInRect:CGRectMake(0, 0, image.size.width, image.size.height)];
-    UIImage *normalized = UIGraphicsGetImageFromCurrentImageContext();
-    UIGraphicsEndImageContext();
-    return normalized ?: image;
+void LGLogAlways(NSString *format, ...) {
+    va_list args;
+    va_start(args, format);
+    LGLogMessage(format, args);
+    va_end(args);
 }
 
-NSNumber *LGTextureScaleKey(CGFloat scale) {
-    NSInteger milli = (NSInteger)lrint(scale * 1000.0);
-    return @(MAX(milli, 1));
-}
-
-NSNumber *LGBlurSettingKey(CGFloat blur) {
-    NSInteger milli = (NSInteger)lrint(fmax(0.0, blur) * 1000.0);
-    return @(MAX(milli, 0));
-}
-
-NSString *LGImageStableCacheKey(UIImage *image) {
-    if (!image) return nil;
-    return objc_getAssociatedObject(image, kLGImageStableCacheKeyAssociation);
-}
-
-void LGSetImageStableCacheKey(UIImage *image, NSString *cacheKey) {
-    if (!image) return;
-    objc_setAssociatedObject(image,
-                             kLGImageStableCacheKeyAssociation,
-                             [cacheKey copy],
-                             OBJC_ASSOCIATION_COPY_NONATOMIC);
-}

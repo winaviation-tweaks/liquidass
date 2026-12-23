@@ -1,17 +1,35 @@
-#import "LGPrefsLiquidSlider.h"
-#import "../Shared/LGLiveBackdropView.h"
-#import "../Shared/LGSharedSupport.h"
-#import "../Shared/LGLiquidMotion.h"
+#import "LGPrefs.h"
+#import "../Shared/LGSharedUI.h"
+#import "../Shared/LGSharedDefs.h"
 #import <objc/runtime.h>
 #import <QuartzCore/QuartzCore.h>
-
-void * const kLGPrefsSliderSegmentedKey = (void *)&kLGPrefsSliderSegmentedKey;
-void * const kLGPrefsSliderSegmentCountKey = (void *)&kLGPrefsSliderSegmentCountKey;
-void * const kLGPrefsSliderSegmentCentersKey = (void *)&kLGPrefsSliderSegmentCentersKey;
-void * const kLGPrefsSliderEndpointCentersKey = (void *)&kLGPrefsSliderEndpointCentersKey;
-
-static const CGFloat kLGPrefsSliderContractedThumbWidth = 36.0;
-
+void *const kLGPrefsSliderSegmentedKey = (void *)&kLGPrefsSliderSegmentedKey;
+void *const kLGPrefsSliderSegmentCountKey = (void *)&kLGPrefsSliderSegmentCountKey;
+void *const kLGPrefsSliderSegmentCentersKey = (void *)&kLGPrefsSliderSegmentCentersKey;
+void *const kLGPrefsSliderEndpointCentersKey = (void *)&kLGPrefsSliderEndpointCentersKey;
+static const CGSize kLGSliderRestThumbSize = {37.0, 24.0};
+static const CGSize kLGSliderExpandedThumbSize = {57.35, 37.2};
+static const CGFloat kLGPrefsSliderEndpointTravel = 13.6;
+static const CGFloat kLGPrefsSliderEndpointTrackWidth = 8.746;
+static const CGFloat kLGPrefsSliderEndpointTrackShift = 9.227;
+static const CGFloat kLGPrefsSliderEndpointTrackHeight = 2.0;
+static CGFloat LGSliderEndpointRecovery(CFTimeInterval elapsed) {
+    // approx from ios 26
+    static const CGFloat times[] = {0, .05, .10, .15, .20, .30, .50, .65};
+    static const CGFloat values[] = {1, .991, .957, .894, .794, .486, .057, 0};
+    if (elapsed >= .65) return 0;
+    for (NSUInteger i = 1; i < sizeof(times) / sizeof(times[0]); i++) {
+        if (elapsed <= times[i]) {
+            CGFloat t = MAX(0, (elapsed - times[i - 1]) / (times[i] - times[i - 1]));
+            CGFloat duration = times[i] - times[i - 1];
+            CGFloat startSlope = i == 1 ? 0 : (values[i] - values[i - 2]) / (times[i] - times[i - 2]);
+            CGFloat endSlope = i + 1 == sizeof(times) / sizeof(times[0]) ? 0 : (values[i + 1] - values[i - 1]) / (times[i + 1] - times[i - 1]);
+            CGFloat t2 = t * t, t3 = t2 * t;
+            return MAX(0, MIN(1, (2 * t3 - 3 * t2 + 1) * values[i - 1] + (t3 - 2 * t2 + t) * duration * startSlope + (-2 * t3 + 3 * t2) * values[i] + (t3 - t2) * duration * endSlope));
+        }
+    }
+    return 0;
+}
 static UIImage *LGTransparentThumbImage(CGSize size) {
     if (size.width <= 0 || size.height <= 0) return nil;
     UIGraphicsBeginImageContextWithOptions(size, NO, 0);
@@ -19,216 +37,143 @@ static UIImage *LGTransparentThumbImage(CGSize size) {
     UIGraphicsEndImageContext();
     return image;
 }
-
 static BOOL LGSliderUsesSegmentedMode(UISlider *slider) {
     return [objc_getAssociatedObject(slider, kLGPrefsSliderSegmentedKey) boolValue];
 }
-
-static NSInteger LGSliderSegmentCount(UISlider *slider) {
-    NSNumber *count = objc_getAssociatedObject(slider, kLGPrefsSliderSegmentCountKey);
-    NSInteger segmentCount = MAX(0, count.integerValue);
-    if (segmentCount > 0) return segmentCount;
-    float range = slider.maximumValue - slider.minimumValue;
-    float roundedRange = roundf(range);
-    if (fabsf(range - roundedRange) <= 0.001f && roundedRange >= 1.0f && roundedRange <= 24.0f) {
-        return (NSInteger)roundedRange;
-    }
-    return 0;
-}
-
 static NSInteger LGSliderSnapPointCount(UISlider *slider) {
-    NSInteger segmentCount = LGSliderSegmentCount(slider);
-    if (segmentCount <= 0) return 0;
-    return segmentCount + 1;
+    NSInteger segments = [objc_getAssociatedObject(slider, kLGPrefsSliderSegmentCountKey) integerValue];
+    float range = slider.maximumValue - slider.minimumValue, rounded = roundf(range);
+    if (segments <= 0 && fabsf(range - rounded) <= 0.001f && rounded >= 1.0f && rounded <= 24.0f) segments = (NSInteger)rounded;
+    return segments > 0 ? segments + 1 : 0;
 }
-
-static NSArray<NSNumber *> *LGSliderSegmentCenters(UISlider *slider) {
-    id value = objc_getAssociatedObject(slider, kLGPrefsSliderSegmentCentersKey);
-    return [value isKindOfClass:[NSArray class]] ? value : nil;
-}
-
-static NSArray<NSNumber *> *LGSliderEndpointCenters(UISlider *slider) {
-    id value = objc_getAssociatedObject(slider, kLGPrefsSliderEndpointCentersKey);
-    return [value isKindOfClass:[NSArray class]] ? value : nil;
-}
-
 static CGFloat LGSliderThumbCenterXForValue(UISlider *slider, float value) {
-
-    NSInteger snapPointCount = LGSliderSnapPointCount(slider);
-    NSArray<NSNumber *> *segmentCenters = LGSliderSegmentCenters(slider);
     float range = slider.maximumValue - slider.minimumValue;
-    if (snapPointCount >= 2 && segmentCenters.count == (NSUInteger)snapPointCount && fabsf(range) > FLT_EPSILON) {
-        CGFloat normalized = (value - slider.minimumValue) / range;
-        normalized = fmax(0.0, fmin(1.0, normalized));
-        NSInteger index = lround(normalized * (CGFloat)(snapPointCount - 1));
-        index = MAX(0, MIN(index, snapPointCount - 1));
-        return segmentCenters[(NSUInteger)index].doubleValue;
-    }
-    NSArray<NSNumber *> *endpointCenters = LGSliderEndpointCenters(slider);
-    if (endpointCenters.count == 2 && fabsf(range) > FLT_EPSILON) {
-        CGFloat normalized = (value - slider.minimumValue) / range;
-        normalized = fmax(0.0, fmin(1.0, normalized));
-        CGFloat minCenterX = endpointCenters[0].doubleValue;
-        CGFloat maxCenterX = endpointCenters[1].doubleValue;
-        return minCenterX + ((maxCenterX - minCenterX) * normalized);
-    }
-    CGRect trackRect = [slider trackRectForBounds:slider.bounds];
-    if ([slider isKindOfClass:[LGPrefsLiquidSlider class]]) {
-        CGFloat thumbWidth = kLGPrefsSliderContractedThumbWidth;
-        CGFloat minCenterX = CGRectGetMinX(trackRect) + thumbWidth * 0.5;
-        CGFloat maxCenterX = CGRectGetMaxX(trackRect) - thumbWidth * 0.5;
-        if (LGViewIsRTL(slider)) {
-            CGFloat temp = minCenterX;
-            minCenterX = maxCenterX;
-            maxCenterX = temp;
-        }
-        if (fabsf(range) <= FLT_EPSILON) return minCenterX;
-        CGFloat normalized = (value - slider.minimumValue) / range;
-        normalized = fmax(0.0, fmin(1.0, normalized));
-        return minCenterX + ((maxCenterX - minCenterX) * normalized);
-    }
-    CGRect thumbRect = [slider thumbRectForBounds:slider.bounds trackRect:trackRect value:value];
-    if (!CGRectIsEmpty(thumbRect)) {
-        return CGRectGetMidX(thumbRect);
-    }
-    return CGRectGetMidX(trackRect);
+    BOOL hasRange = fabsf(range) > FLT_EPSILON;
+    CGFloat progress = hasRange ? fmax(0.0, fmin(1.0, (value - slider.minimumValue) / range)) : 0.0;
+    NSInteger snapPoints = LGSliderSnapPointCount(slider);
+    NSArray<NSNumber *> *centers = objc_getAssociatedObject(slider, kLGPrefsSliderSegmentCentersKey);
+    if (hasRange && snapPoints >= 2 && centers.count == (NSUInteger)snapPoints)
+        return centers[(NSUInteger)lround(progress * (snapPoints - 1))].doubleValue;
+    centers = objc_getAssociatedObject(slider, kLGPrefsSliderEndpointCentersKey);
+    if (hasRange && centers.count == 2)
+        return centers[0].doubleValue + (centers[1].doubleValue - centers[0].doubleValue) * progress;
+    CGRect track = [slider trackRectForBounds:slider.bounds];
+    CGFloat thumbWidth = kLGSliderRestThumbSize.width;
+    if (LGViewIsRTL(slider)) progress = 1.0 - progress;
+    return CGRectGetMinX(track) + thumbWidth * 0.5 + (CGRectGetWidth(track) - thumbWidth) * progress;
 }
-
 static float LGSliderNearestSegmentValueForCenterX(UISlider *slider, CGFloat centerX) {
-    NSInteger snapPointCount = LGSliderSnapPointCount(slider);
-    if (snapPointCount < 2) return slider.value;
-    float range = slider.maximumValue - slider.minimumValue;
-    if (fabsf(range) <= FLT_EPSILON) return slider.minimumValue;
-    NSArray<NSNumber *> *segmentCenters = LGSliderSegmentCenters(slider);
+    NSInteger snapPoints = LGSliderSnapPointCount(slider);
+    float range = slider.maximumValue - slider.minimumValue, bestValue = snapPoints < 2 ? slider.value : slider.minimumValue;
     CGFloat bestDistance = CGFLOAT_MAX;
-    float bestValue = slider.minimumValue;
-    for (NSInteger index = 0; index < snapPointCount; index++) {
-        float candidateValue = slider.minimumValue + ((float)index / (float)(snapPointCount - 1)) * range;
-        CGFloat candidateCenter = (segmentCenters.count == (NSUInteger)snapPointCount)
-            ? segmentCenters[(NSUInteger)index].doubleValue
-            : LGSliderThumbCenterXForValue(slider, candidateValue);
-        CGFloat distance = fabs(candidateCenter - centerX);
-        if (distance < bestDistance) {
-            bestDistance = distance;
-            bestValue = candidateValue;
-        }
+    for (NSInteger index = 0; snapPoints >= 2 && index < snapPoints; index++) {
+        float value = slider.minimumValue + ((float)index / (float)(snapPoints - 1)) * range;
+        CGFloat distance = fabs(LGSliderThumbCenterXForValue(slider, value) - centerX);
+        if (distance >= bestDistance) continue;
+        bestDistance = distance;
+        bestValue = value;
     }
     return bestValue;
 }
-
-static UIColor *LGSliderEffectiveAccentColor(UISlider *slider) {
-    NSArray<UIColor *> *candidates = @[
-        slider.minimumTrackTintColor ?: UIColor.clearColor,
-        slider.window.tintColor ?: UIColor.clearColor,
-        slider.superview.tintColor ?: UIColor.clearColor,
-        slider.tintColor ?: UIColor.clearColor,
-        UIColor.systemBlueColor
-    ];
-    for (UIColor *candidate in candidates) {
-        if (!candidate || candidate == UIColor.clearColor) continue;
-        if (LGColorLooksTooDarkForAccent(candidate)) continue;
-        return candidate;
-    }
-    return UIColor.systemBlueColor;
+UIColor *LGLiquidAccentColor(UIView *control, UIColor *tint, UIColor *fallback) {
+    UIColor *candidates[] = { tint, control.window.tintColor, control.superview.tintColor, control.tintColor };
+    for (NSUInteger i = 0; i < 4; i++)
+        if (candidates[i] && candidates[i] != UIColor.clearColor && !LGColorLooksTooDarkForAccent(candidates[i])) return candidates[i];
+    return fallback;
 }
-
-static BOOL LGSliderIsDarkMode(UITraitCollection *traitCollection) {
-    if (@available(iOS 12.0, *)) {
-        return traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
-    }
-    return NO;
+void LGSetPlainBackground(UIView *view, UIColor *color) {
+    if (LGOSMajorVersion() == 13) view.layer.backgroundColor = color.CGColor;
+    else view.backgroundColor = color;
 }
-
-static UIColor *LGSliderIdleThumbColor(UITraitCollection *traitCollection) {
-    (void)traitCollection;
-    return UIColor.whiteColor;
+static void LGSetThumbShadow(CALayer *layer, float opacity, CGFloat radius, CGFloat offsetY) {
+    layer.shadowColor = UIColor.blackColor.CGColor;
+    layer.shadowOpacity = opacity;
+    layer.shadowRadius = radius;
+    layer.shadowOffset = CGSizeMake(0.0, offsetY);
 }
-
-static UIColor *LGSliderInactiveTrackColor(UITraitCollection *traitCollection) {
-    return LGSliderIsDarkMode(traitCollection)
-        ? [UIColor colorWithWhite:1.0 alpha:0.24]
-        : [UIColor colorWithWhite:0.0 alpha:0.20];
+void LGStyleLiquidThumbs(UIView *thumb, UIView *glass, BOOL dark) {
+    LGSetPlainBackground(thumb, UIColor.whiteColor);
+    LGSetThumbShadow(thumb.layer, 0.12, 5.0, 0.0);
+    LGSetThumbShadow(glass.layer, dark ? 0.12 : 0.08, dark ? 7.0 : 4.0, dark ? 2.0 : 1.0);
 }
-
 @interface LGPrefsLiquidSlider ()
-@property (nonatomic, strong) LGLiveBackdropView *glassThumbView;
-@property (nonatomic, strong) UIView *trackBackgroundView;
-@property (nonatomic, strong) UIView *magneticFillView;
-@property (nonatomic, strong) UIColor *liquidAccentColor;
-@property (nonatomic, strong) UIColor *liquidTrackColor;
-@property (nonatomic, strong) UIView *contractedThumbView;
-@property (nonatomic, strong) UIImpactFeedbackGenerator *lightFeedbackGenerator;
-@property (nonatomic, strong) UIImpactFeedbackGenerator *mediumFeedbackGenerator;
-@property (nonatomic, assign) BOOL trackingActive;
-@property (nonatomic, assign) BOOL hasPresentedThumbCenter;
-@property (nonatomic, assign) CGFloat presentedThumbCenterX;
-@property (nonatomic, assign) CGFloat logicalThumbCenterX;
-@property (nonatomic, assign) BOOL didTriggerMinHaptic;
-@property (nonatomic, assign) BOOL didTriggerMaxHaptic;
-@property (nonatomic, assign) CGFloat rubberBandOffset;
-@property (nonatomic, assign) CFTimeInterval touchBeganTime;
-@property (nonatomic, assign) CGFloat thumbVelocityX;
-@property (nonatomic, assign) CGFloat lastTouchX;
-@property (nonatomic, assign) CFTimeInterval lastTouchTime;
-@property (nonatomic, assign) CGSize currentThumbSize;
-@property (nonatomic, assign) CGSize targetThumbSize;
-@property (nonatomic, assign) CGSize contractedThumbSize;
-@property (nonatomic, assign) CGSize expandedThumbSize;
-@property (nonatomic, assign) CGFloat renderedThumbCenterX;
-@property (nonatomic, assign) CGSize renderedThumbSize;
-@property (nonatomic, assign) CGFloat renderedExpansion;
-@property (nonatomic, assign) CGFloat targetExpansion;
-@property (nonatomic, assign) BOOL hasRenderedThumbState;
-@property (nonatomic, strong) CADisplayLink *thumbDisplayLink;
-@property (nonatomic, assign) CFTimeInterval lastDisplayLinkTimestamp;
+@property(nonatomic, strong) LGSelectionLensView *glassThumbView;
+@property(nonatomic, strong) UIVisualEffectView *contractionBlurView;
+@property(nonatomic, strong) UIView *trackBackgroundView;
+@property(nonatomic, strong) UIView *magneticFillView;
+@property(nonatomic, strong) UIColor *liquidAccentColor;
+@property(nonatomic, strong) UIColor *liquidTrackColor;
+@property(nonatomic, strong) UIView *contractedThumbView;
+@property(nonatomic, strong) UIImpactFeedbackGenerator *lightFeedbackGenerator;
+@property(nonatomic, strong) UIImpactFeedbackGenerator *mediumFeedbackGenerator;
+@property(nonatomic, assign) BOOL trackingActive;
+@property(nonatomic, assign) CGFloat presentedThumbCenterX;
+@property(nonatomic, assign) CGFloat logicalThumbCenterX;
+@property(nonatomic, assign) BOOL didTriggerMinHaptic;
+@property(nonatomic, assign) BOOL didTriggerMaxHaptic;
+@property(nonatomic, assign) CFTimeInterval touchBeganTime;
+@property(nonatomic, assign) CFTimeInterval quickTapContractTime;
+@property(nonatomic, assign) BOOL quickTapContractPending;
+@property(nonatomic, assign) CGFloat renderedThumbCenterX;
+@property(nonatomic, assign) CGFloat renderedExpansion;
+@property(nonatomic, assign) CGFloat targetExpansion;
+@property(nonatomic, assign) CGFloat expansionVelocity;
+@property(nonatomic, assign) CGFloat centerVelocity;
+@property(nonatomic) CFTimeInterval contractionStart;
+@property(nonatomic) CGFloat contractionStartExpansion;
+@property(nonatomic) CGFloat incomingTouchVelocity;
+@property(nonatomic) BOOL inertialEndpointRelease;
+@property(nonatomic) CFTimeInterval impactCaptureStart;
+@property(nonatomic) CGFloat impactCaptureDirection;
+@property(nonatomic) CGFloat impactCaptureStrength;
+@property(nonatomic) CGFloat impactCaptureInitialDeformation;
+@property(nonatomic) CGFloat pendingImpactVelocity;
+@property(nonatomic) CGFloat previousTouchX;
+@property(nonatomic) CFTimeInterval previousTouchTime;
+@property(nonatomic) CGFloat lensDeformation;
+@property(nonatomic) CGFloat lensDeformationVelocity;
+@property(nonatomic) CGFloat lensTranslation;
+@property(nonatomic) CGFloat lensTranslationVelocity;
+@property(nonatomic) CGFloat endpointTouchOffset;
+@property(nonatomic) CGFloat endpointReleaseOffset;
+@property(nonatomic) CFTimeInterval endpointReleaseTime;
+@property(nonatomic, strong) CADisplayLink *thumbDisplayLink;
+@property(nonatomic, assign) CFTimeInterval lastDisplayLinkTimestamp;
 @end
-
 @implementation LGPrefsLiquidSlider
-
 - (instancetype)initWithFrame:(CGRect)frame {
-    self = [super initWithFrame:frame];
-    if (!self) return nil;
-    [self commonInit];
+    if ((self = [super initWithFrame:frame])) [self commonInit];
     return self;
 }
-
-- (instancetype)initWithCoder:(NSCoder *)coder {
-    self = [super initWithCoder:coder];
-    if (!self) return nil;
-    [self commonInit];
-    return self;
-}
-
 - (void)dealloc {
     [self stopThumbDisplayLink];
 }
-
 - (void)commonInit {
     self.clipsToBounds = NO;
-    self.contractedThumbSize = CGSizeMake(kLGPrefsSliderContractedThumbWidth, 24.0);
-    self.expandedThumbSize = CGSizeMake(54.0, 34.0);
-    self.currentThumbSize = self.contractedThumbSize;
-    self.targetThumbSize = self.contractedThumbSize;
-    self.renderedThumbSize = self.contractedThumbSize;
-    self.renderedExpansion = 0.0;
-    self.targetExpansion = 0.0;
-    UIImage *clearImage = LGTransparentThumbImage(self.contractedThumbSize);
+    UIImage *clearImage = LGTransparentThumbImage(kLGSliderRestThumbSize);
     [self setThumbImage:clearImage forState:UIControlStateNormal];
     [self setThumbImage:clearImage forState:UIControlStateHighlighted];
     [self enforceCustomTrackOnly];
     self.thumbTintColor = UIColor.clearColor;
     self.lightFeedbackGenerator = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
     self.mediumFeedbackGenerator = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
-    [self ensureGlassThumbView];
-    [self ensureContractedThumbView];
-    [self ensureTrackBackgroundView];
-    [self ensureMagneticFillView];
+    self.trackBackgroundView = [UIView new];
+    self.magneticFillView = [UIView new];
+    self.magneticFillView.clipsToBounds = YES;
+    self.trackBackgroundView.layer.cornerCurve = self.magneticFillView.layer.cornerCurve = kCACornerCurveContinuous;
+    self.glassThumbView = [[LGSelectionLensView alloc] initWithFrame:CGRectZero groupName:nil filterType:LGFilterTypeForHostPrefix(@"PrefsSlider")];
+    self.contractionBlurView = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleProminent]];
+    self.contractionBlurView.clipsToBounds = YES;
+    [self.glassThumbView addSubview:self.contractionBlurView];
+    self.contractedThumbView = [UIView new];
+    for (UIView *view in @[self.trackBackgroundView, self.magneticFillView, self.glassThumbView, self.contractedThumbView]) {
+        view.userInteractionEnabled = NO;
+        [self addSubview:view];
+    }
     [self updateThumbMaterialColors];
 }
-
 - (void)enforceCustomTrackOnly {
-    UIImage *transparentTrack = [LGTransparentThumbImage(CGSizeMake(2.0, 2.0))
-        resizableImageWithCapInsets:UIEdgeInsetsZero resizingMode:UIImageResizingModeStretch];
+    UIImage *transparentTrack = [LGTransparentThumbImage(CGSizeMake(2.0, 2.0)) resizableImageWithCapInsets:UIEdgeInsetsZero resizingMode:UIImageResizingModeStretch];
     [self setMinimumTrackImage:transparentTrack forState:UIControlStateNormal];
     [self setMinimumTrackImage:transparentTrack forState:UIControlStateHighlighted];
     [self setMaximumTrackImage:transparentTrack forState:UIControlStateNormal];
@@ -236,450 +181,365 @@ static UIColor *LGSliderInactiveTrackColor(UITraitCollection *traitCollection) {
     [super setMinimumTrackTintColor:UIColor.clearColor];
     [super setMaximumTrackTintColor:UIColor.clearColor];
 }
-
 - (void)setMinimumTrackTintColor:(UIColor *)color {
-
     if (color && color != UIColor.clearColor) self.liquidAccentColor = color;
     [super setMinimumTrackTintColor:UIColor.clearColor];
     [self enforceCustomTrackOnly];
     [self updateThumbMaterialColors];
 }
-
 - (void)setMaximumTrackTintColor:(UIColor *)color {
     if (color && color != UIColor.clearColor) self.liquidTrackColor = color;
     [super setMaximumTrackTintColor:UIColor.clearColor];
     [self enforceCustomTrackOnly];
     [self updateThumbMaterialColors];
 }
-
 - (void)didMoveToWindow {
     [super didMoveToWindow];
-    if (!self.window) {
-        [self stopThumbDisplayLink];
-    }
+    if (!self.window) [self stopThumbDisplayLink];
     [self syncRenderedThumbStateImmediately];
-    [self updateGlassThumbFrameAnimated:NO];
+    [self updateThumbFrame];
 }
-
+- (CGRect)trackRectForBounds:(CGRect)bounds {
+    CGRect track = [super trackRectForBounds:bounds];
+    track.origin.y = CGRectGetMidY(bounds) - 3.0;
+    track.size.height = 6.0;
+    return track;
+}
 - (void)layoutSubviews {
     [super layoutSubviews];
-    [self ensureGlassThumbView];
-    [self ensureContractedThumbView];
-    [self ensureTrackBackgroundView];
-    [self ensureMagneticFillView];
     [self updateThumbMaterialColors];
-    if (!self.hasRenderedThumbState) {
-        [self syncRenderedThumbStateImmediately];
-    }
-    [self updateGlassThumbFrameAnimated:NO];
+    [self updateThumbFrame];
 }
-
 - (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
     [super traitCollectionDidChange:previousTraitCollection];
-    if (@available(iOS 13.0, *)) {
-        if ([self.traitCollection hasDifferentColorAppearanceComparedToTraitCollection:previousTraitCollection]) {
-            [self updateThumbMaterialColors];
-            [self updateGlassThumbFrameAnimated:NO];
-        }
-    }
+    if (![self.traitCollection hasDifferentColorAppearanceComparedToTraitCollection:previousTraitCollection]) return;
+    [self updateThumbMaterialColors];
+    [self updateThumbFrame];
 }
-
 - (void)setValue:(float)value {
     [super setValue:value];
-    if (!self.trackingActive && !self.thumbDisplayLink) {
-        [self syncRenderedThumbStateImmediately];
-    }
-    [self updateGlassThumbFrameAnimated:NO];
+    [self updateThumbFrame];
 }
-
 - (void)setValue:(float)value animated:(BOOL)animated {
     [super setValue:value animated:animated];
-    if (!self.trackingActive && !self.thumbDisplayLink) {
-        [self syncRenderedThumbStateImmediately];
-    }
-    [self updateGlassThumbFrameAnimated:animated];
+    [self updateThumbFrame];
 }
-
 - (BOOL)beginTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
     BOOL began = [super beginTrackingWithTouch:touch withEvent:event];
     if (!began) return NO;
+    self.presentedThumbCenterX = self.logicalThumbCenterX = [self resolvedThumbCenterX];
     self.trackingActive = YES;
-    self.hasPresentedThumbCenter = YES;
-    self.presentedThumbCenterX = [self resolvedThumbCenterX];
-    self.logicalThumbCenterX = self.presentedThumbCenterX;
     self.touchBeganTime = CACurrentMediaTime();
+    self.endpointTouchOffset = [touch locationInView:self].x - self.presentedThumbCenterX;
+    self.endpointReleaseTime = 0;
+    self.inertialEndpointRelease = NO;
+    self.impactCaptureStart = 0;
+    self.incomingTouchVelocity = 0;
+    self.contractionStart = 0;
+    self.pendingImpactVelocity = 0;
+    self.previousTouchX = [touch locationInView:self].x;
+    self.previousTouchTime = touch.timestamp;
+    self.quickTapContractPending = NO;
     self.didTriggerMinHaptic = NO;
     self.didTriggerMaxHaptic = NO;
-    self.rubberBandOffset = 0.0;
-    self.thumbVelocityX = 0.0;
-    self.lastTouchX = [touch locationInView:self].x;
-    self.lastTouchTime = self.touchBeganTime;
-    self.targetThumbSize = self.expandedThumbSize;
-    self.targetExpansion = 1.0;
-    [self startThumbDisplayLinkIfNeeded];
     [self.lightFeedbackGenerator prepare];
     [self.mediumFeedbackGenerator prepare];
-    [self setThumbExpanded:YES animated:YES];
-    [self updateGlassThumbFrameAnimated:NO];
+    [self setThumbExpanded:YES];
     return YES;
 }
-
 - (BOOL)continueTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
     BOOL continued = [super continueTrackingWithTouch:touch withEvent:event];
-    CGFloat touchX = [touch locationInView:self].x;
-    CFTimeInterval now = CACurrentMediaTime();
-    CFTimeInterval dt = MAX(now - self.lastTouchTime, 0.001);
-    CGFloat rawVelocity = (touchX - self.lastTouchX) / dt;
-    self.thumbVelocityX = LGLiquidFilteredVelocity(self.thumbVelocityX, rawVelocity);
-    self.lastTouchX = touchX;
-    self.lastTouchTime = now;
-    [self updatePresentedThumbForTouchX:touchX];
-    [self updateEdgeHapticsForTouchX:touchX];
-    [self updateGlassThumbFrameAnimated:NO];
+    [self updateMotionForTouch:touch];
     return continued;
 }
-
+- (void)updateMotionForTouch:(UITouch *)touch {
+    CGFloat touchX = [touch locationInView:self].x;
+    CGFloat left = [self leftThumbCenterX], right = [self rightThumbCenterX];
+    BOOL hitLeft = self.previousTouchX > left && touchX <= left;
+    BOOL hitRight = self.previousTouchX < right && touchX >= right;
+    CFTimeInterval elapsed = touch.timestamp - self.previousTouchTime;
+    if ((hitLeft || hitRight) && elapsed > 0 && !UIAccessibilityIsReduceMotionEnabled())
+        self.pendingImpactVelocity = (hitLeft ? -1.0 : 1.0) * MIN(1.0, fabs(touchX - self.previousTouchX) / elapsed / 1200.0);
+    if (elapsed > 0 && fabs(touchX - self.previousTouchX) > .1) self.incomingTouchVelocity = (touchX - self.previousTouchX) / elapsed;
+    self.previousTouchX = touchX;
+    self.previousTouchTime = touch.timestamp;
+    [self updatePresentedThumbForTouchX:touchX];
+    [self updateEdgeHapticsForTouchX:touchX];
+    [self updateThumbFrame];
+}
+- (void)releaseThumb {
+    CGFloat centerX = self.renderedThumbCenterX;
+    BOOL pastEnd = centerX < [self leftThumbCenterX] || centerX > [self rightThumbCenterX];
+    self.endpointReleaseOffset = centerX - LGSliderThumbCenterXForValue(self, self.value);
+    self.endpointReleaseTime = pastEnd ? CACurrentMediaTime() : 0;
+    self.trackingActive = NO;
+}
 - (void)endTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
-    [super endTrackingWithTouch:touch withEvent:event];
-    CFTimeInterval touchDuration = CACurrentMediaTime() - self.touchBeganTime;
-    if (touchDuration < 0.15 && touch) {
-        CGFloat tapX = [touch locationInView:self].x;
-        [self updatePresentedThumbForTouchX:tapX];
+    if (touch) [self updateMotionForTouch:touch];
+    BOOL reduceMotion = UIAccessibilityIsReduceMotionEnabled();
+    CGFloat velocity = self.incomingTouchVelocity, flick = MIN(1.0, fabs(velocity) / 1200.0);
+    if (!reduceMotion && flick > .15) {
+        self.lensDeformationVelocity += 6.5 * flick;
+        self.lensTranslationVelocity -= 155.0 * flick * (velocity < 0 ? -1 : 1);
     }
+    [super endTrackingWithTouch:touch withEvent:event];
+    BOOL quickTap = touch && CACurrentMediaTime() - self.touchBeganTime < 0.15;
+    if (quickTap) [self updatePresentedThumbForTouchX:[touch locationInView:self].x];
     if (LGSliderUsesSegmentedMode(self)) {
-        CGFloat snapCenterX = self.hasPresentedThumbCenter ? self.logicalThumbCenterX : [self resolvedThumbCenterX];
-        float snappedValue = LGSliderNearestSegmentValueForCenterX(self, snapCenterX);
-        [super setValue:snappedValue animated:NO];
+        [super setValue:LGSliderNearestSegmentValueForCenterX(self, self.logicalThumbCenterX) animated:NO];
         [self sendActionsForControlEvents:UIControlEventValueChanged];
     }
-    self.trackingActive = NO;
-    self.hasPresentedThumbCenter = NO;
-    self.rubberBandOffset = 0.0;
-    self.thumbVelocityX = 0.0;
-    self.logicalThumbCenterX = 0.0;
-    self.targetThumbSize = self.expandedThumbSize;
-    self.currentThumbSize = self.expandedThumbSize;
-    self.targetExpansion = 0.0;
-    [self setThumbExpanded:NO animated:YES];
+    quickTap = quickTap && !reduceMotion;
+    [self releaseThumb];
+    BOOL towardsLeft = self.value <= self.minimumValue && velocity < -300;
+    BOOL towardsRight = self.value >= self.maximumValue && velocity > 300;
+    self.inertialEndpointRelease = !reduceMotion && (towardsLeft || towardsRight);
+    if (self.inertialEndpointRelease) {
+        self.centerVelocity = MAX(-2500, MIN(2500, velocity));
+        self.endpointReleaseTime = 0;
+        if (self.pendingImpactVelocity == 0 && self.renderedThumbCenterX > [self leftThumbCenterX] && self.renderedThumbCenterX < [self rightThumbCenterX])
+            self.pendingImpactVelocity = towardsLeft ? -flick : flick;
+    }
+    self.contractionStart = CACurrentMediaTime();
+    self.contractionStartExpansion = self.renderedExpansion;
+    self.quickTapContractPending = quickTap;
+    self.quickTapContractTime = self.touchBeganTime + 0.20;
+    [self setThumbExpanded:quickTap];
 }
-
 - (void)cancelTrackingWithEvent:(UIEvent *)event {
     [super cancelTrackingWithEvent:event];
-    if (LGSliderUsesSegmentedMode(self)) {
-        CGFloat snapCenterX = self.hasPresentedThumbCenter ? self.logicalThumbCenterX : [self resolvedThumbCenterX];
-        float snappedValue = LGSliderNearestSegmentValueForCenterX(self, snapCenterX);
-        [super setValue:snappedValue animated:NO];
-        [self sendActionsForControlEvents:UIControlEventValueChanged];
-    }
-    self.trackingActive = NO;
-    self.hasPresentedThumbCenter = NO;
-    self.rubberBandOffset = 0.0;
-    self.thumbVelocityX = 0.0;
-    self.logicalThumbCenterX = 0.0;
-    self.targetThumbSize = self.expandedThumbSize;
-    self.currentThumbSize = self.expandedThumbSize;
-    self.targetExpansion = 0.0;
-    [self setThumbExpanded:NO animated:YES];
+    [self releaseThumb];
+    self.quickTapContractPending = NO;
+    [self setThumbExpanded:NO];
 }
-
-- (CGRect)glassThumbFrameForCurrentValue {
-    CGFloat centerX = self.hasRenderedThumbState ? self.renderedThumbCenterX : [self resolvedThumbCenterX];
-    CGSize size = self.hasRenderedThumbState ? self.renderedThumbSize : self.currentThumbSize;
-    CGPoint center = CGPointMake(centerX, CGRectGetMidY(self.bounds));
-    return CGRectMake(center.x - size.width * 0.5,
-                      center.y - size.height * 0.5,
-                      size.width,
-                      size.height);
-}
-
 - (CGFloat)minimumThumbCenterX {
     return LGSliderThumbCenterXForValue(self, self.minimumValue);
 }
-
 - (CGFloat)maximumThumbCenterX {
     return LGSliderThumbCenterXForValue(self, self.maximumValue);
 }
-
+- (CGFloat)leftThumbCenterX {
+    return fmin([self minimumThumbCenterX], [self maximumThumbCenterX]);
+}
+- (CGFloat)rightThumbCenterX {
+    return fmax([self minimumThumbCenterX], [self maximumThumbCenterX]);
+}
 - (CGFloat)resolvedThumbCenterX {
-    if (self.trackingActive && self.hasPresentedThumbCenter) {
-        return self.presentedThumbCenterX;
-    }
-    return LGSliderThumbCenterXForValue(self, self.value);
+    return self.trackingActive ? self.presentedThumbCenterX : LGSliderThumbCenterXForValue(self, self.value);
 }
-
 - (CGFloat)rubberBandedCenterXForTouchX:(CGFloat)touchX {
-    CGFloat minX = fmin([self minimumThumbCenterX], [self maximumThumbCenterX]);
-    CGFloat maxX = fmax([self minimumThumbCenterX], [self maximumThumbCenterX]);
-    return LGLiquidRubberBandedCenterX(touchX, minX, maxX, 1.24);
+    CGFloat minX = [self leftThumbCenterX], maxX = [self rightThumbCenterX];
+    CGFloat overshoot = touchX < minX ? minX - touchX : (touchX > maxX ? touchX - maxX : 0.0);
+    CGFloat deadzone = MAX(0, 28.0 + (touchX < minX ? self.endpointTouchOffset : -self.endpointTouchOffset));
+    CGFloat pull = MAX(0, overshoot - deadzone);
+    CGFloat displacement = kLGPrefsSliderEndpointTravel * pull / (pull + 21.0);
+    if (touchX < minX) return minX - displacement;
+    if (touchX > maxX) return maxX + displacement;
+    return touchX;
 }
-
-- (CGFloat)overshootDistanceForTouchX:(CGFloat)touchX {
-    CGFloat minX = fmin([self minimumThumbCenterX], [self maximumThumbCenterX]);
-    CGFloat maxX = fmax([self minimumThumbCenterX], [self maximumThumbCenterX]);
-    return LGLiquidOvershootDistance(touchX, minX, maxX);
-}
-
 - (void)updatePresentedThumbForTouchX:(CGFloat)touchX {
-
-    CGFloat minX = fmin([self minimumThumbCenterX], [self maximumThumbCenterX]);
-    CGFloat maxX = fmax([self minimumThumbCenterX], [self maximumThumbCenterX]);
+    CGFloat minX = [self leftThumbCenterX], maxX = [self rightThumbCenterX];
     CGFloat clampedX = fmax(minX, fmin(touchX, maxX));
-    self.hasPresentedThumbCenter = YES;
     self.logicalThumbCenterX = clampedX;
     self.presentedThumbCenterX = [self rubberBandedCenterXForTouchX:touchX];
-    if (touchX < minX) {
-        self.rubberBandOffset = self.presentedThumbCenterX - minX;
-    } else if (touchX > maxX) {
-        self.rubberBandOffset = self.presentedThumbCenterX - maxX;
-    } else {
-        self.rubberBandOffset = 0.0;
-    }
-
-    CGFloat minValX = [self minimumThumbCenterX];
-    CGFloat maxValX = [self maximumThumbCenterX];
-    CGFloat travel = maxValX - minValX;
-    if (fabs(travel) > FLT_EPSILON) {
-        CGFloat normalized = (clampedX - minValX) / travel;
-        normalized = fmax(0.0, fmin(1.0, normalized));
-        float newValue = self.minimumValue + (float)normalized * (self.maximumValue - self.minimumValue);
-        if (fabs(self.value - newValue) > 0.0001f) {
-            [super setValue:newValue animated:NO];
-            [self sendActionsForControlEvents:UIControlEventValueChanged];
-        }
-    }
-
-    LGLiquidDragState dragState = LGLiquidDragStateMake(touchX,
-                                                        minX,
-                                                        maxX,
-                                                        self.expandedThumbSize,
-                                                        self.thumbVelocityX,
-                                                        25.0);
-    self.presentedThumbCenterX = dragState.centerX;
-    self.targetThumbSize = CGSizeMake(dragState.width, dragState.height);
-    self.currentThumbSize = self.targetThumbSize;
+    CGFloat startX = [self minimumThumbCenterX], travel = [self maximumThumbCenterX] - startX;
+    if (fabs(travel) <= FLT_EPSILON) return;
+    float progress = fmax(0.0, fmin(1.0, (clampedX - startX) / travel));
+    float newValue = self.minimumValue + progress * (self.maximumValue - self.minimumValue);
+    if (fabs(self.value - newValue) <= 0.0001f) return;
+    [super setValue:newValue animated:NO];
+    [self sendActionsForControlEvents:UIControlEventValueChanged];
 }
-
 - (void)updateEdgeHapticsForTouchX:(CGFloat)touchX {
-    CGFloat minX = fmin([self minimumThumbCenterX], [self maximumThumbCenterX]);
-    CGFloat maxX = fmax([self minimumThumbCenterX], [self maximumThumbCenterX]);
-    CGFloat minValX = [self minimumThumbCenterX];
-    BOOL minIsLeft = (minValX <= minX + 0.1);
-    CGFloat threshold = 2.0;
-    if (touchX <= minX + threshold) {
-        if (minIsLeft ? !self.didTriggerMinHaptic : !self.didTriggerMaxHaptic) {
-            if (minIsLeft) {
-                self.didTriggerMinHaptic = YES;
-                self.didTriggerMaxHaptic = NO;
-                [self.lightFeedbackGenerator impactOccurred];
-            } else {
-                self.didTriggerMaxHaptic = YES;
-                self.didTriggerMinHaptic = NO;
-                [self.mediumFeedbackGenerator impactOccurred];
-            }
-        }
-    } else if (touchX >= maxX - threshold) {
-        if (minIsLeft ? !self.didTriggerMaxHaptic : !self.didTriggerMinHaptic) {
-            if (minIsLeft) {
-                self.didTriggerMaxHaptic = YES;
-                self.didTriggerMinHaptic = NO;
-                [self.mediumFeedbackGenerator impactOccurred];
-            } else {
-                self.didTriggerMinHaptic = YES;
-                self.didTriggerMaxHaptic = NO;
-                [self.lightFeedbackGenerator impactOccurred];
-            }
-        }
-    } else if (touchX > minX + threshold * 2.0 && touchX < maxX - threshold * 2.0) {
-        self.didTriggerMinHaptic = NO;
-        self.didTriggerMaxHaptic = NO;
+    CGFloat minX = [self leftThumbCenterX], maxX = [self rightThumbCenterX];
+    BOOL minIsLeft = [self minimumThumbCenterX] <= minX + 0.1;
+    BOOL atLeft = touchX <= minX + 2.0;
+    if (atLeft || touchX >= maxX - 2.0) {
+        BOOL atMinimum = atLeft == minIsLeft;
+        if (atMinimum ? self.didTriggerMinHaptic : self.didTriggerMaxHaptic) return;
+        self.didTriggerMinHaptic = atMinimum;
+        self.didTriggerMaxHaptic = !atMinimum;
+        [atMinimum ? self.lightFeedbackGenerator : self.mediumFeedbackGenerator impactOccurred];
+    } else if (touchX > minX + 4.0 && touchX < maxX - 4.0) {
+        self.didTriggerMinHaptic = self.didTriggerMaxHaptic = NO;
     }
 }
-
-- (void)ensureGlassThumbView {
-    if (self.glassThumbView) return;
-    LGLiveBackdropView *glass = [[LGLiveBackdropView alloc] initWithFrame:CGRectZero
-                                                               groupName:nil
-                                                              filterType:LGFilterTypeForHostPrefix(@"PrefsSlider")];
-    glass.userInteractionEnabled = NO;
-    glass.layer.shadowColor = UIColor.blackColor.CGColor;
-    glass.layer.shadowOpacity = 0.08;
-    glass.layer.shadowRadius = 4.0;
-    glass.layer.shadowOffset = CGSizeMake(0.0, 1.0);
-    glass.alpha = 0.0;
-    glass.hidden = YES;
-    self.glassThumbView = glass;
-    [self addSubview:glass];
-
-}
-
-- (void)ensureContractedThumbView {
-    if (self.contractedThumbView) return;
-    UIView *thumb = [[UIView alloc] initWithFrame:CGRectZero];
-    thumb.userInteractionEnabled = NO;
-    if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion == 13)
-        thumb.layer.backgroundColor = LGSliderIdleThumbColor(self.traitCollection).CGColor;
-    else
-        thumb.backgroundColor = LGSliderIdleThumbColor(self.traitCollection);
-    thumb.layer.shadowColor = UIColor.blackColor.CGColor;
-    thumb.layer.shadowOpacity = 0.12;
-    thumb.layer.shadowRadius = 5.0;
-    thumb.layer.shadowOffset = CGSizeZero;
-    self.contractedThumbView = thumb;
-    [self addSubview:thumb];
-}
-
-- (void)ensureMagneticFillView {
-    if (self.magneticFillView) return;
-    [self ensureTrackBackgroundView];
-    UIView *fill = [[UIView alloc] initWithFrame:CGRectZero];
-    fill.userInteractionEnabled = NO;
-    fill.clipsToBounds = YES;
-    self.magneticFillView = fill;
-
-    [self insertSubview:fill belowSubview:self.glassThumbView];
-}
-
-- (void)ensureTrackBackgroundView {
-    if (self.trackBackgroundView) return;
-    UIView *track = [[UIView alloc] initWithFrame:CGRectZero];
-    track.userInteractionEnabled = NO;
-    self.trackBackgroundView = track;
-    [self insertSubview:track belowSubview:self.glassThumbView];
-}
-
 - (void)updateThumbMaterialColors {
-    BOOL darkMode = LGSliderIsDarkMode(self.traitCollection);
-    BOOL legacy = NSProcessInfo.processInfo.operatingSystemVersion.majorVersion == 13;
-    if (legacy)
-        self.contractedThumbView.layer.backgroundColor = LGSliderIdleThumbColor(self.traitCollection).CGColor;
-    else
-        self.contractedThumbView.backgroundColor = LGSliderIdleThumbColor(self.traitCollection);
-    self.contractedThumbView.layer.shadowOpacity = 0.12;
-    self.contractedThumbView.layer.shadowRadius = 5.0;
-    self.glassThumbView.layer.shadowOpacity = darkMode ? 0.12 : 0.08;
-    self.glassThumbView.layer.shadowRadius = darkMode ? 7.0 : 4.0;
-    self.glassThumbView.layer.shadowOffset = darkMode ? CGSizeMake(0.0, 2.0) : CGSizeMake(0.0, 1.0);
-    self.glassThumbView.layer.shadowColor = UIColor.blackColor.CGColor;
-    if (legacy) {
-        self.magneticFillView.layer.backgroundColor = (self.liquidAccentColor ?: LGSliderEffectiveAccentColor(self)).CGColor;
-        self.trackBackgroundView.layer.backgroundColor = (self.liquidTrackColor ?: LGSliderInactiveTrackColor(self.traitCollection)).CGColor;
-    } else {
-        self.magneticFillView.backgroundColor = self.liquidAccentColor ?: LGSliderEffectiveAccentColor(self);
-        self.trackBackgroundView.backgroundColor = self.liquidTrackColor ?: LGSliderInactiveTrackColor(self.traitCollection);
-    }
+    BOOL dark = LGTraitsAreDark(self.traitCollection);
+    LGStyleLiquidThumbs(self.contractedThumbView, self.glassThumbView, dark);
+    LGSetPlainBackground(self.magneticFillView, self.liquidAccentColor ?: LGLiquidAccentColor(self, self.minimumTrackTintColor, UIColor.systemBlueColor));
+    LGSetPlainBackground(self.trackBackgroundView, self.liquidTrackColor ?: [UIColor colorWithWhite:dark ? 1.0 : 0.0 alpha:dark ? 0.24 : 0.20]);
 }
-
 - (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
-    CGRect hitRect = CGRectInset(self.bounds, -18.0, -14.0);
-    return CGRectContainsPoint(hitRect, point);
+    return CGRectContainsPoint(CGRectInset(self.bounds, -18.0, -14.0), point);
 }
-
 - (void)startThumbDisplayLinkIfNeeded {
     if (self.thumbDisplayLink || !self.window) return;
     self.lastDisplayLinkTimestamp = 0.0;
     self.thumbDisplayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(handleThumbDisplayLink:)];
     [self.thumbDisplayLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
 }
-
 - (void)stopThumbDisplayLink {
     [self.thumbDisplayLink invalidate];
     self.thumbDisplayLink = nil;
     self.lastDisplayLinkTimestamp = 0.0;
 }
-
 - (void)syncRenderedThumbStateImmediately {
     self.renderedThumbCenterX = [self resolvedThumbCenterX];
-    self.renderedThumbSize = self.trackingActive ? self.targetThumbSize : self.currentThumbSize;
     self.renderedExpansion = self.targetExpansion;
-    self.hasRenderedThumbState = YES;
 }
-
 - (void)handleThumbDisplayLink:(CADisplayLink *)link {
     CFTimeInterval dt = self.lastDisplayLinkTimestamp > 0.0 ? (link.timestamp - self.lastDisplayLinkTimestamp) : (1.0 / 60.0);
     self.lastDisplayLinkTimestamp = link.timestamp;
-    CGFloat frameFactor = fmin(MAX(dt * 60.0, 0.35), 1.4);
-    BOOL expanding = self.targetExpansion > self.renderedExpansion;
-    CGFloat expansionLerp = ((self.trackingActive || expanding) ? 0.30 : 0.10) * frameFactor;
+    CGFloat previousCenterX = self.renderedThumbCenterX;
     CGFloat targetCenterX = [self resolvedThumbCenterX];
-    CGSize targetSize = self.trackingActive ? self.targetThumbSize : self.currentThumbSize;
-    if (!self.hasRenderedThumbState) {
-        [self syncRenderedThumbStateImmediately];
-    } else {
-        LGLiquidRenderedState currentState = LGLiquidRenderedStateMake(self.renderedThumbCenterX, self.renderedThumbSize);
-        LGLiquidRenderedState targetState = LGLiquidRenderedStateMake(targetCenterX, targetSize);
-        LGLiquidRenderedState nextState = LGLiquidRenderedStateStep(currentState, targetState, self.trackingActive, dt);
-        self.renderedThumbCenterX = nextState.centerX;
-        self.renderedThumbSize = CGSizeMake(nextState.width, nextState.height);
-        self.renderedExpansion += (self.targetExpansion - self.renderedExpansion) * expansionLerp;
+    CFTimeInterval now = CACurrentMediaTime();
+    BOOL reduceMotion = UIAccessibilityIsReduceMotionEnabled();
+    if (self.quickTapContractPending && now >= self.quickTapContractTime) {
+        self.quickTapContractPending = NO;
+        self.contractionStart = now;
+        self.contractionStartExpansion = self.renderedExpansion;
+        self.targetExpansion = 0.0;
     }
-    [self updateGlassThumbFrameAnimated:NO];
-
-    BOOL settledCenter = fabs(targetCenterX - self.renderedThumbCenterX) < 0.08;
-    BOOL settledWidth = fabs(targetSize.width - self.renderedThumbSize.width) < 0.08;
-    BOOL settledHeight = fabs(targetSize.height - self.renderedThumbSize.height) < 0.08;
-    BOOL settledExpansion = fabs(self.targetExpansion - self.renderedExpansion) < 0.01;
-    if (!self.trackingActive && settledCenter && settledWidth && settledHeight && settledExpansion) {
+    CGFloat targetExpansion = self.targetExpansion;
+    if (self.trackingActive && now - self.touchBeganTime < 0.01) targetExpansion = 0.0;
+    if (reduceMotion) {
+        self.endpointReleaseTime = 0;
         self.renderedThumbCenterX = targetCenterX;
-        self.renderedThumbSize = targetSize;
-        self.renderedExpansion = self.targetExpansion;
+        self.renderedExpansion = targetExpansion;
+        self.centerVelocity = 0.0;
+        self.expansionVelocity = 0.0;
+    } else {
+        self.renderedThumbCenterX = LGLiquidSpringStep(self.renderedThumbCenterX, targetCenterX, &_centerVelocity, self.trackingActive ? 0.16 : 0.28, 0.86, dt);
+        if (self.inertialEndpointRelease) {
+            CGFloat left = [self leftThumbCenterX] - kLGPrefsSliderEndpointTravel;
+            CGFloat right = [self rightThumbCenterX] + kLGPrefsSliderEndpointTravel;
+            if (self.renderedThumbCenterX < left || self.renderedThumbCenterX > right) {
+                self.renderedThumbCenterX = MAX(left, MIN(right, self.renderedThumbCenterX));
+                self.centerVelocity *= -0.2;
+            }
+        }
+        if (!self.trackingActive && self.endpointReleaseTime > 0) {
+            CGFloat recovery = LGSliderEndpointRecovery(now - self.endpointReleaseTime);
+            self.renderedThumbCenterX = targetCenterX + self.endpointReleaseOffset * recovery;
+            self.centerVelocity = dt > 0 ? (self.renderedThumbCenterX - previousCenterX) / dt : 0;
+            if (recovery == 0) self.endpointReleaseTime = 0;
+        }
+        self.renderedExpansion = LGLensSpringStep(self.renderedExpansion, targetExpansion, &_expansionVelocity, dt);
+        if (!self.trackingActive && !self.quickTapContractPending && self.contractionStart > 0) {
+            static const CGFloat times[] = {0, .05, .1, .15, .2, .3, .5};
+            static const CGFloat widths[] = {57.35, 54.6293, 48.8135, 43.3978, 39.5246, 36.2727, 37};
+            CGFloat elapsed = now - self.contractionStart;
+            CGFloat width = 37;
+            for (NSUInteger i = 1; i < 7; i++) {
+                if (elapsed <= times[i]) {
+                    CGFloat t = MAX(0, (elapsed - times[i - 1]) / (times[i] - times[i - 1]));
+                    width = widths[i - 1] + (widths[i] - widths[i - 1]) * t;
+                    break;
+                }
+            }
+            self.renderedExpansion = (width - 37.0) / 20.35 * self.contractionStartExpansion;
+            self.expansionVelocity = 0;
+            if (elapsed >= .5) self.contractionStart = 0;
+        }
+    }
+    CGFloat leftImpact = [self leftThumbCenterX], rightImpact = [self rightThumbCenterX];
+    if (self.pendingImpactVelocity != 0 && ((self.pendingImpactVelocity < 0 && self.renderedThumbCenterX <= leftImpact + 0.8) || (self.pendingImpactVelocity > 0 && self.renderedThumbCenterX >= rightImpact - 0.8))) {
+        CGFloat impact = self.pendingImpactVelocity;
+        self.pendingImpactVelocity = 0;
+        if (!reduceMotion && !self.trackingActive) {
+            self.impactCaptureStart = now;
+            self.impactCaptureDirection = impact < 0 ? -1 : 1;
+            self.impactCaptureStrength = MIN(1.0, fabs(impact));
+            self.impactCaptureInitialDeformation = self.lensDeformation;
+        }
+        if (!reduceMotion) {
+            CGFloat strength = self.inertialEndpointRelease ? MIN(1.5, MAX(fabs(impact), fabs(self.centerVelocity) / 1000.0)) : fabs(impact);
+            self.lensDeformationVelocity = MIN(self.lensDeformationVelocity, 0) - 6.5 * strength;
+            self.lensTranslationVelocity += copysign(155.0 * strength, impact);
+        }
+    }
+    if (reduceMotion) {
+        self.lensDeformation = self.lensDeformationVelocity = 0;
+        self.lensTranslation = self.lensTranslationVelocity = 0;
+    } else {
+        BOOL atEndpoint = self.value <= self.minimumValue || self.value >= self.maximumValue;
+        CGFloat motion = self.trackingActive && !atEndpoint ? self.centerVelocity : 0;
+        CGFloat deformationTarget = MIN(0.14, fabs(motion) / 6000.0);
+        CGFloat lensDelta = atEndpoint || !self.trackingActive ? dt * 0.55 : dt;
+        self.lensDeformation = LGLensSpringStep(self.lensDeformation, deformationTarget, &_lensDeformationVelocity, lensDelta);
+        self.lensTranslation = LGLensSpringStep(self.lensTranslation, MAX(-4.0, MIN(4.0, -motion / 400.0)), &_lensTranslationVelocity, lensDelta);
+    }
+    if (!self.trackingActive && self.impactCaptureStart > 0) {
+        // apporx from jailbroken ios 26
+        static const CGFloat samples[25][3] = {{-0.000000f, 0.046537f, -1.399602f}, {10.804034f, 0.079888f, -2.474690f}, {11.000000f, 0.067330f, -2.062008f}, {11.000000f, 0.031873f, -0.948812f}, {10.677905f, -0.024137f, 0.592262f},
+                                               {9.688813f, -0.081833f, 1.808240f},  {8.734176f, -0.125121f, 2.509979f},  {7.755072f, -0.145395f, 2.738013f},  {6.000000f, -0.138669f, 2.506054f},  {5.143156f, -0.099229f, 1.914952f},
+                                               {3.200676f, -0.058037f, 1.334250f},  {3.000000f, -0.027137f, 0.903668f},  {2.000000f, -0.001405f, 0.474282f},  {1.000000f, 0.014815f, 0.064073f},   {1.000000f, 0.021441f, -0.215585f},
+                                               {0.183610f, 0.018367f, -0.372361f},  {0.000000f, 0.011533f, -0.416853f},  {0.000000f, 0.004732f, -0.391650f},  {0.000000f, -0.002530f, -0.350542f}, {0.000000f, -0.008004f, -0.304307f},
+                                               {0.000000f, -0.011032f, -0.234297f}, {0.000000f, -0.010985f, -0.149449f}, {0.000000f, -0.009038f, -0.078268f}, {0.000000f, -0.006224f, -0.023429f}, {0.000000f, 0.000000f, 0.000000f}};
+        CGFloat elapsed = now - self.impactCaptureStart;
+        CGFloat frame = MIN(24.0, MAX(0, elapsed * 30.0));
+        NSUInteger i = MIN((NSUInteger)frame, 23);
+        CGFloat t = frame - i;
+        CGFloat offset = samples[i][0] + (samples[i + 1][0] - samples[i][0]) * t;
+        CGFloat stretch = samples[i][1] + (samples[i + 1][1] - samples[i][1]) * t;
+        CGFloat translation = samples[i][2] + (samples[i + 1][2] - samples[i][2]) * t;
+        CGFloat direction = self.impactCaptureDirection;
+        CGFloat endpoint = direction < 0 ? leftImpact : rightImpact;
+        self.renderedThumbCenterX = endpoint + offset * direction * self.impactCaptureStrength;
+        self.lensDeformation = stretch * self.impactCaptureStrength + (self.impactCaptureInitialDeformation - samples[0][1] * self.impactCaptureStrength) * MAX(0, 1 - elapsed / .1);
+        self.lensTranslation = translation * direction * self.impactCaptureStrength;
+        self.centerVelocity = self.lensDeformationVelocity = self.lensTranslationVelocity = 0;
+        if (elapsed >= .8) self.impactCaptureStart = 0;
+    }
+    [self updateThumbFrame];
+    BOOL settledLens = fabs(self.lensDeformation) < .001 && fabs(self.lensDeformationVelocity) < .01 && fabs(self.lensTranslation) < .01 && fabs(self.lensTranslationVelocity) < .05;
+    BOOL settledCenter = fabs(targetCenterX - self.renderedThumbCenterX) < 0.08;
+    BOOL settledExpansion = fabs(targetExpansion - self.renderedExpansion) < 0.005;
+    BOOL settledVelocities = fabs(self.centerVelocity) < 0.05 && fabs(self.expansionVelocity) < 0.01;
+    if (!self.trackingActive && !self.quickTapContractPending && self.impactCaptureStart == 0 && (self.contractionStart == 0 || reduceMotion) && self.endpointReleaseTime == 0 && settledLens && settledCenter &&
+        settledExpansion && settledVelocities) {
+        self.renderedThumbCenterX = targetCenterX;
+        self.renderedExpansion = targetExpansion;
+        self.centerVelocity = 0.0;
+        self.expansionVelocity = 0.0;
         [self stopThumbDisplayLink];
     }
 }
-
-- (void)setThumbExpanded:(BOOL)expanded animated:(BOOL)animated {
-    CGSize nextSize = expanded ? self.expandedThumbSize : self.contractedThumbSize;
-    self.currentThumbSize = nextSize;
-    self.targetThumbSize = nextSize;
+- (void)setThumbExpanded:(BOOL)expanded {
     self.targetExpansion = expanded ? 1.0 : 0.0;
-    if (expanded || self.hasRenderedThumbState) {
-        [self startThumbDisplayLinkIfNeeded];
-    }
-    self.glassThumbView.layer.cornerRadius = nextSize.height * 0.5;
-    (void)animated;
-    [self updateGlassThumbFrameAnimated:NO];
+    [self startThumbDisplayLinkIfNeeded];
+    [self updateThumbFrame];
 }
-
-- (void)updateGlassThumbFrameAnimated:(BOOL)animated {
-    [self ensureGlassThumbView];
-    [self ensureContractedThumbView];
-    [self ensureTrackBackgroundView];
-    [self ensureMagneticFillView];
-    if (!self.trackingActive && !self.thumbDisplayLink) {
-        [self syncRenderedThumbStateImmediately];
-    }
-    CGRect frame = [self glassThumbFrameForCurrentValue];
-    CGRect contractedFrame = CGRectInset(frame,
-                                         (frame.size.width - self.contractedThumbSize.width) * 0.5,
-                                         (frame.size.height - self.contractedThumbSize.height) * 0.5);
-    self.glassThumbView.layer.cornerRadius = CGRectGetHeight(frame) * 0.5;
-    (void)animated;
-    CGFloat expansion = fmax(0.0, fmin(self.renderedExpansion, 1.0));
-    CGFloat visualExpansion = expansion * expansion * (3.0 - (2.0 * expansion));
-    CGFloat contractedScale = 1.0 + (0.08 * visualExpansion);
-    CGFloat glassScale = 0.92 + (0.08 * visualExpansion);
-    CGFloat stretchExcess = fmax(0.0, frame.size.width - self.expandedThumbSize.width);
-    CGFloat motionSquash = fmin(0.10, visualExpansion * 0.028 + stretchExcess * 0.0032);
-    CGFloat glassScaleX = glassScale - motionSquash * 0.95;
-    CGFloat glassScaleY = glassScale + motionSquash * 0.55;
-    self.glassThumbView.bounds = CGRectMake(0.0, 0.0, frame.size.width,
-                                            frame.size.height);
-    self.glassThumbView.center = CGPointMake(CGRectGetMidX(frame),
-                                             CGRectGetMidY(frame));
-    self.contractedThumbView.bounds = CGRectMake(0.0, 0.0,
-                                                 contractedFrame.size.width,
-                                                 contractedFrame.size.height);
-    self.contractedThumbView.center = CGPointMake(CGRectGetMidX(contractedFrame),
-                                                  CGRectGetMidY(contractedFrame));
-    self.glassThumbView.alpha = visualExpansion;
-    self.contractedThumbView.alpha = 1.0 - visualExpansion;
-    self.glassThumbView.transform = CGAffineTransformMakeScale(glassScaleX, glassScaleY);
-    self.contractedThumbView.transform = CGAffineTransformMakeScale(contractedScale, contractedScale);
-    self.contractedThumbView.layer.cornerRadius = CGRectGetHeight(contractedFrame) * 0.5;
-    self.glassThumbView.hidden = visualExpansion < 0.01;
-    self.contractedThumbView.hidden = visualExpansion > 0.99;
+- (void)updateThumbFrame {
+    if (!self.trackingActive && !self.thumbDisplayLink) [self syncRenderedThumbStateImmediately];
+    CGSize rest = kLGSliderRestThumbSize, active = kLGSliderExpandedThumbSize;
+    CGSize size = CGSizeMake(rest.width + (active.width - rest.width) * self.renderedExpansion,
+                             rest.height + (active.height - rest.height) * self.renderedExpansion);
+    CGFloat radius = size.height * 0.5;
+    self.glassThumbView.layer.cornerRadius = radius;
+    self.glassThumbView.bounds = (CGRect){CGPointZero, size};
+    self.glassThumbView.center = CGPointMake(self.renderedThumbCenterX, CGRectGetMidY(self.bounds));
+    self.contractedThumbView.bounds = self.glassThumbView.bounds;
+    self.contractedThumbView.center = self.glassThumbView.center;
+    CGFloat expansion = MAX(0, MIN(1, self.renderedExpansion));
+    self.contractionBlurView.frame = self.glassThumbView.bounds;
+    self.contractionBlurView.layer.cornerRadius = radius;
+    self.contractionBlurView.alpha = !self.trackingActive && !self.quickTapContractPending ? 1.0 - expansion : 0;
+    self.glassThumbView.alpha = self.renderedExpansion;
+    self.contractedThumbView.alpha = 1.0 - self.renderedExpansion;
+    CGFloat deformation = MAX(-0.17, MIN(0.14, self.lensDeformation));
+    CGAffineTransform liquidTransform = CGAffineTransformMake(1.0 + deformation, 0, 0, 1.0 - deformation, self.lensTranslation, 0);
+    self.glassThumbView.transform = liquidTransform;
+    self.contractedThumbView.transform = liquidTransform;
+    self.contractedThumbView.layer.cornerRadius = radius;
+    self.glassThumbView.hidden = self.renderedExpansion < 0.01;
+    self.contractedThumbView.hidden = self.renderedExpansion > 0.99;
     [self updateMagneticFill];
+    [self.glassThumbView syncZoom];
+    [self.glassThumbView moveToFront];
+    [self bringSubviewToFront:self.contractedThumbView];
 }
-
 - (void)updateMagneticFill {
     CGRect track = [self trackRectForBounds:self.bounds];
     if (CGRectIsEmpty(track) || LGSliderUsesSegmentedMode(self)) {
@@ -687,64 +547,43 @@ static UIColor *LGSliderInactiveTrackColor(UITraitCollection *traitCollection) {
         self.magneticFillView.hidden = YES;
         return;
     }
-
-    self.trackBackgroundView.hidden = NO;
-    self.trackBackgroundView.frame = track;
-    self.trackBackgroundView.layer.cornerRadius = CGRectGetHeight(track) * 0.5;
-    self.trackBackgroundView.layer.cornerCurve = kCACornerCurveContinuous;
-
+    CGFloat trackWidth = CGRectGetWidth(track), minX = CGRectGetMinX(track), maxX = CGRectGetMaxX(track);
     CGFloat range = self.maximumValue - self.minimumValue;
-    CGFloat normalized = range > FLT_EPSILON ? (self.value - self.minimumValue) / range : 0.0;
-    normalized = fmax(0.0, fmin(1.0, normalized));
-    CGFloat minX = CGRectGetMinX(track), maxX = CGRectGetMaxX(track);
-    CGFloat presentedX = self.hasRenderedThumbState ? self.renderedThumbCenterX : [self resolvedThumbCenterX];
-    CGFloat fillEnd = presentedX;
-    CGFloat minimumThumbX = [self minimumThumbCenterX];
-    CGFloat maximumThumbX = [self maximumThumbCenterX];
-
+    CGFloat progress = range > FLT_EPSILON ? (self.value - self.minimumValue) / range : 0.0;
+    CGFloat presentedX = self.renderedThumbCenterX;
+    // pretend min is on the left, flip back at the end
     BOOL isRTL = LGViewIsRTL(self);
-
-    CGFloat startSnapZone = fmin(8.0, CGRectGetWidth(track) * 0.05);
-    CGFloat endSnapZone = fmin(8.0, CGRectGetWidth(track) * 0.05);
-
-    if (!isRTL) {
-        if (normalized <= 0.0001 || presentedX <= minimumThumbX + 0.5) {
-            fillEnd = minX;
-        } else if (normalized >= 0.9999 || presentedX >= maximumThumbX - 0.5) {
-            fillEnd = maxX;
-        } else if (presentedX < minimumThumbX + startSnapZone) {
-            CGFloat t = fmax(0.0, fmin((presentedX - minimumThumbX) / startSnapZone, 1.0));
-            fillEnd = minX + (presentedX - minX) * t * t;
-        } else if (presentedX > maximumThumbX - endSnapZone) {
-            CGFloat t = fmax(0.0, fmin((maximumThumbX - presentedX) / endSnapZone, 1.0));
-            fillEnd = maxX - (maxX - presentedX) * t * t;
-        }
-
-        CGFloat seamOverlap = fillEnd > minX + 0.01 ? 1.25 : 0.0;
-        CGFloat width = fmax(0.0, fmin(fillEnd + seamOverlap, maxX) - minX);
-        self.magneticFillView.hidden = width < 0.5;
-        self.magneticFillView.frame = CGRectMake(minX, CGRectGetMinY(track), width, CGRectGetHeight(track));
-    } else {
-        if (normalized <= 0.0001 || presentedX >= minimumThumbX - 0.5) {
-            fillEnd = maxX;
-        } else if (normalized >= 0.9999 || presentedX <= maximumThumbX + 0.5) {
-            fillEnd = minX;
-        } else if (presentedX > minimumThumbX - startSnapZone) {
-            CGFloat t = fmax(0.0, fmin((minimumThumbX - presentedX) / startSnapZone, 1.0));
-            fillEnd = maxX - (maxX - presentedX) * t * t;
-        } else if (presentedX < maximumThumbX + endSnapZone) {
-            CGFloat t = fmax(0.0, fmin((presentedX - maximumThumbX) / endSnapZone, 1.0));
-            fillEnd = minX + (presentedX - minX) * t * t;
-        }
-
-        CGFloat seamOverlap = fillEnd < maxX - 0.01 ? 1.25 : 0.0;
-        CGFloat startX = fmax(minX, fillEnd - seamOverlap);
-        CGFloat width = fmax(0.0, maxX - startX);
-        self.magneticFillView.hidden = width < 0.5;
-        self.magneticFillView.frame = CGRectMake(startX, CGRectGetMinY(track), width, CGRectGetHeight(track));
+    CGFloat (^flip)(CGFloat) = ^CGFloat(CGFloat x) { return isRTL ? minX + maxX - x : x; };
+    CGFloat thumbX = flip(presentedX), startX = flip([self minimumThumbCenterX]), endX = flip([self maximumThumbCenterX]);
+    CGFloat fillEnd = thumbX, snapZone = fmin(8.0, trackWidth * 0.05);
+    if (progress <= 0.0001 || thumbX <= startX + 0.5) {
+        fillEnd = minX;
+    } else if (progress >= 0.9999 || thumbX >= endX - 0.5) {
+        fillEnd = maxX;
+    } else if (thumbX < startX + snapZone) {
+        CGFloat t = fmax(0.0, fmin((thumbX - startX) / snapZone, 1.0));
+        fillEnd = minX + (thumbX - minX) * t * t;
+    } else if (thumbX > endX - snapZone) {
+        CGFloat t = fmax(0.0, fmin((endX - thumbX) / snapZone, 1.0));
+        fillEnd = maxX - (maxX - thumbX) * t * t;
     }
-    self.magneticFillView.layer.cornerRadius = CGRectGetHeight(track) * 0.5;
-    self.magneticFillView.layer.cornerCurve = kCACornerCurveContinuous;
-}
+    CGFloat seamOverlap = fillEnd > minX + 0.01 ? 1.25 : 0.0;
+    CGFloat fillWidth = fmax(0.0, fmin(fillEnd + seamOverlap, maxX) - minX);
+    CGFloat fillX = isRTL ? maxX - fillWidth : minX;
 
+    // stretch the track when pulled past the end
+    CGFloat left = [self leftThumbCenterX], right = [self rightThumbCenterX];
+    CGFloat overshoot = presentedX < left ? presentedX - left : (presentedX > right ? presentedX - right : 0.0);
+    CGFloat pull = fmin(fabs(overshoot) / kLGPrefsSliderEndpointTravel, 1.0);
+    CGFloat shift = copysign(kLGPrefsSliderEndpointTrackShift * pull, overshoot);
+    CGFloat width = trackWidth + kLGPrefsSliderEndpointTrackWidth * pull;
+    CGFloat height = CGRectGetHeight(track) + (kLGPrefsSliderEndpointTrackHeight - CGRectGetHeight(track)) * pull;
+    CGRect frame = CGRectMake(CGRectGetMidX(track) - width * 0.5 + shift, CGRectGetMidY(track) - height * 0.5, width, height);
+    CGFloat scale = width / MAX(trackWidth, 1.0);
+    self.trackBackgroundView.hidden = NO;
+    self.trackBackgroundView.frame = frame;
+    self.magneticFillView.hidden = fillWidth < 0.5;
+    self.magneticFillView.frame = CGRectMake(CGRectGetMinX(frame) + (fillX - minX) * scale, CGRectGetMinY(frame), fillWidth * scale, height);
+    self.trackBackgroundView.layer.cornerRadius = self.magneticFillView.layer.cornerRadius = height * 0.5;
+}
 @end

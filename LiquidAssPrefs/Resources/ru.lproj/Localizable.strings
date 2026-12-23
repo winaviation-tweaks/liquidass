@@ -8,7 +8,6 @@
 "prefs.control.refraction" = "Преломление";
 "prefs.control.chromatic_dispersion" = "Хроматическая дисперсия";
 "prefs.control.specular" = "Блики";
-"prefs.control.quality" = "Качество";
 "prefs.control.motion_highlights" = "Блики при движении";
 "prefs.control.motion_highlights_sensitivity" = "Чувствительность к движению";
 
@@ -20,7 +19,6 @@
 "prefs.subtitle.refraction" = "Искажение заднего плана через стекло.";
 "prefs.subtitle.chromatic_dispersion" = "Split refracted light into subtle red, green, and blue effects on this surface.";
 "prefs.subtitle.specular" = "Интенсивность бликов на стекле.";
-"prefs.subtitle.quality" = "Уменьшение разрешения текстуры стекла. Более низкие значения повышают производительность, но ухудшают качество.";
 "prefs.subtitle.motion_highlights" = "Rotate the glass rim with device compass.";
 "prefs.subtitle.motion_highlights_sensitivity" = "How strongly device compass steers the highlight.";
 "prefs.subtitle.global_enabled" = "Главный переключатель для абсолютно всего.";
@@ -55,7 +53,7 @@
 "prefs.reset_confirm.surface_body_format" = "Это сбросит все настройки для %@ до значений по умолчанию. Хотите продолжить?";
 "prefs.respring_confirm.title" = "Подтвердить респринг";
 "prefs.respring_confirm.body" = "Вы хотите выполнить респринг сейчас? Все запущенные фоновые приложения или процессы могут закрыться.";
-"prefs.import_prefs.error_invalid" = "Буфер обмена не содержит корректных данных настроек LiquidAss.";
+"prefs.import_prefs.error_invalid" = "Буфер обмена не содержит корректных данных настроек Liquid (Gl)ass.";
 "prefs.import_prefs.error_empty" = "Импортируемые данные настроек пусты.";
 "prefs.import_prefs.error_read" = "Не удалось прочитать выбранный файл настроек.";
 "prefs.import_prefs.success" = "Настройки успешно импортированы. Для применения некоторых изменений всё ещё может потребоваться респринг.";
@@ -69,22 +67,19 @@
 
 "prefs.hero.eyebrow" = "Нет ничего более отстойного, чем...";
 "prefs.hero.subtitle" = "Самый отстойный твик из когда-либо созданных.";
-"prefs.surface.homescreen.title" = "Экран \"Домой\"";
-"prefs.surface.homescreen.subtitle" = "Настройки стекла для элементов экрана \"Домой\".";
-"prefs.surface.lockscreen.title" = "Экран блокировки";
-"prefs.surface.lockscreen.subtitle" = "Настройки стекла для элементов экрана блокировки.";
 "prefs.section.lockscreen_notifications.title" = "Уведомления";
 "prefs.section.banner.title" = "Баннеры";
 "prefs.section.lockscreen_quick_actions.title" = "Быстрые действия";
 "prefs.section.lockscreen_passcode.title" = "Код-пароль";
 "prefs.section.lockscreen_clock.title" = "Часы";
-"prefs.surface.app_library.title" = "Библиотека приложений";
-"prefs.surface.app_library.subtitle" = "Настройки стекла для элементов Библиотеки приложений.";
 "prefs.misc.respring.title" = "Респринг";
 "prefs.misc.respring.subtitle" = "Обязательно делайте респринг после изменений на iOS 16 и новее, так как живое обновление там не работает.";
 "prefs.misc.about.title" = "Дополнительные параметры";
 "prefs.misc.about.subtitle" = "Дополнительные элементы управления и расширенные настройки.";
 "prefs.misc.prefs_settings.title" = "О твике";
+"prefs.about.credits.title" = "Авторы и участники";
+"prefs.about.credits.author" = "Автор";
+"prefs.about.credits.contributors" = "Участники";
 "prefs.misc.prefs_settings.subtitle" = "Язык, сведения о версии, пожертвования и т. д.";
 "prefs.misc.options_section.title" = "Дополнительно";
 "prefs.misc.options_section.subtitle" = "Экспериментальные функции и прочее.";
@@ -141,7 +136,6 @@
 "prefs.global_controls.segmented.title" = "Сегментированные элементы";
 "prefs.global_controls.segmented.subtitle" = "Добавить эффект жидкого выбора для сегментированных элементов.";
 
-"prefs.button.more" = "Ещё";
 
 /* TODO: Translate synced English fallback strings. */
 "prefs.control.specular_type" = "Specular Type";
@@ -168,11 +162,8 @@
 "prefs.button.no" = "No";
 "prefs.surface.navigation_bar.title" = "Navigation Bar";
 "prefs.surface.assistive_touch.title" = "AssistiveTouch";
-"prefs.surface.assistive_touch.subtitle" = "Customize AssistiveTouch liquid glass button";
 "prefs.surface.volume_hud.title" = "Volume HUD";
-"prefs.surface.volume_hud.subtitle" = "Sidebar elastic volume slider";
 "prefs.surface.pill_hud.title" = "Pill HUDs";
-"prefs.surface.pill_hud.subtitle" = "Mute, ringer, and DND alert pills";
 "prefs.misc.exit_safe_mode.title" = "Exit Safe Mode";
 "prefs.misc.exit_safe_mode.subtitle" = "Exit Liquid (Gl)ass safe mode if active.";
 "prefs.misc.support.title" = "Join our Support Server";
@@ -190,8 +181,9 @@
 "prefs.subtitle.keyboard_custom_font" = "Use the bundled SF Compact font for keyboard keys.";
 "prefs.control.keyboard_key_radius" = "Key Corner Radius";
 "prefs.subtitle.keyboard_key_radius" = "Corner radius used when rendering keyboard keys.";
+"prefs.misc.logging_section.title" = "Журналирование";
 "prefs.misc.debug_logging.title" = "Debug Logging";
-"prefs.misc.debug_logging.subtitle" = "Writes verbose diagnostics to liquidglass.log. Leave off unless you are troubleshooting.";
+"prefs.misc.debug_logging.subtitle" = "Writes verbose diagnostic logs. Leave off unless troubleshooting.";
 "prefs.misc.export_logs.title" = "Export Logs";
 "prefs.export_logs.none" = "No saved logs were found.";
 "prefs.control.bezel_width" = "Bezel Width";
@@ -219,6 +211,14 @@
 "prefs.custom_views.rule_enabled.subtitle" = "Enable this match rule.";
 "prefs.custom_views.class_filters.title" = "Class Filters";
 "prefs.custom_views.class_filters.subtitle" = "Target a view, then filter by its view or view controller hierarchy.";
+"prefs.custom_views.target_class.title" = "Целевой класс";
+"prefs.custom_views.parent_class.title" = "Родительский класс";
+"prefs.custom_views.grandparent_class.title" = "Родительский класс (уровень 2)";
+"prefs.custom_views.ancestor_class.title" = "Класс предка";
+"prefs.custom_views.child_class.title" = "Дочерний класс";
+"prefs.custom_views.grandchild_class.title" = "Дочерний класс (уровень 2)";
+"prefs.custom_views.descendant_class.title" = "Класс потомка";
+"prefs.custom_views.sibling_class.title" = "Соседний класс";
 "prefs.custom_views.clear_background.title" = "Suppress Target";
 "prefs.custom_views.clear_background.subtitle" = "Hide the matched view and replace it with glass.";
 "prefs.custom_views.appearance.title" = "Appearance";
@@ -233,7 +233,25 @@
 "prefs.misc.support.warning.title" = "Warning";
 "prefs.misc.support.warning.body" = "Don't join if you're too sensitive, this is an unfiltered server with barely any rules.";
 "prefs.surface.text_loupe.title" = "Text Loupe";
-"prefs.surface.text_loupe.subtitle" = "Glass for the text cursor magnifier";
 "prefs.app_list.search" = "Search";
 "prefs.app_list.unavailable" = "Could not load installed apps. Existing selections are still available.";
 "prefs.save.error.title" = "Could not save changes";
+
+/* TODO: Translate synced English fallback strings. */
+"prefs.control.battery_icon" = "Battery Icon";
+"prefs.battery.stock" = "Stock";
+"prefs.section.widgets_rwb.title" = "Remove Widget Background";
+"prefs.widgets.use_rwb.title" = "Use RWB";
+"prefs.widgets.use_rwb.subtitle" = "Strip the widget\'s own background so the glass shows through.";
+"prefs.control.specular_brightness" = "Specular Brightness";
+"prefs.subtitle.specular_brightness" = "Scales how bright the specular rim is on every glass surface. 1 is the default.";
+"prefs.export_logs.report.title" = "Report on GitHub";
+"prefs.export_logs.report.message" = "Would you like to submit an issue report on Liquid (Gl)ass GitHub with the log attached?";
+"prefs.export_logs.report.open" = "Report";
+"prefs.export_logs.report.cancel" = "Not Now";
+"prefs.clock_editor.color_footer" = "For color options, navigate to Clock surface, tint options in Liquid (Gl)ass preferences.";
+"alert.ok" = "OK";
+"alert.safe_mode.title" = "Liquid (Gl)ass Safe Mode";
+"alert.safe_mode.message" = "Liquid (Gl)ass has detected a backboardd crash loop and disabled the core tweak. Touch and hold this notification to export the crash logs or exit safe mode.";
+"alert.glass_broken.title" = "Glass Isn't Rendering";
+"alert.glass_broken.message" = "The render server hasn't rendered any Liquid (Gl)ass view in 20s so glass may look missing or broken. If you have Debug Logging enabled, touch and hold this notification to export the logs.";

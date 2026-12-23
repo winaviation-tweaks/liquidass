@@ -10,7 +10,6 @@
 "prefs.control.refraction" = "折射";
 "prefs.control.chromatic_dispersion" = "色散";
 "prefs.control.specular" = "镜面高光";
-"prefs.control.quality" = "质量";
 "prefs.control.motion_highlights" = "运动高光";
 "prefs.control.motion_highlights_sensitivity" = "运动灵敏度";
 "prefs.notification.label_color.title" = "标签颜色";
@@ -28,7 +27,6 @@
 "prefs.subtitle.refraction" = "透过玻璃看到的背景弯曲程度。";
 "prefs.subtitle.chromatic_dispersion" = "将折射光在此表面上分离为微妙的红、绿、蓝效果。";
 "prefs.subtitle.specular" = "在此玻璃表面上显示自适应边缘高光。";
-"prefs.subtitle.quality" = "玻璃视图的纹理缩减。数值越低性能越好，但会降低视觉质量。";
 "prefs.subtitle.motion_highlights" = "通过设备指南针旋转玻璃边缘。";
 "prefs.subtitle.motion_highlights_sensitivity" = "设备指南针对高光的操控强度。";
 "prefs.subtitle.global_enabled" = "所有表面的总开关。";
@@ -56,7 +54,6 @@
 "prefs.app_icons_warning.title" = "启用应用图标？";
 "prefs.app_icons_warning.body" = "请注意，启用应用图标会非常卡顿。如果你开启了此表面，请不要抱怨卡顿问题，谢谢。\n\n此外，此表面仅用于搭配透明图标包使用（例如 timbovill 的 Liquid glAss）。如果未启用此类图标包，请不要开启此功能。";
 "prefs.app_icons_warning.confirm" = "启用";
-"prefs.button.more" = "更多";
 "prefs.button.respring" = "注销";
 "prefs.button.later" = "稍后";
 "prefs.button.reopen_settings" = "重新打开";
@@ -69,7 +66,7 @@
 "prefs.reset_confirm.surface_body_format" = "这将把 %@ 的所有设置重置为默认值。确定要继续吗？";
 "prefs.respring_confirm.title" = "确认注销";
 "prefs.respring_confirm.body" = "现在要注销吗？某些后台应用或进程可能会被关闭。";
-"prefs.import_prefs.error_invalid" = "剪贴板中不包含有效的 LiquidAss 偏好设置数据块。";
+"prefs.import_prefs.error_invalid" = "剪贴板中不包含有效的 Liquid (Gl)ass 偏好设置数据块。";
 "prefs.import_prefs.error_empty" = "导入的偏好设置数据块为空。";
 "prefs.import_prefs.error_read" = "无法读取选中的偏好设置文件。";
 "prefs.import_prefs.success" = "偏好设置已导入。某些更改可能仍需要注销才能生效。";
@@ -83,17 +80,11 @@
 
 "prefs.hero.eyebrow" = "没有比这更液态了……";
 "prefs.hero.subtitle" = "史上最“液态”的插件。";
-"prefs.surface.homescreen.title" = "主屏幕";
-"prefs.surface.homescreen.subtitle" = "与主屏幕表面相关的玻璃控制项。";
-"prefs.surface.lockscreen.title" = "锁屏";
-"prefs.surface.lockscreen.subtitle" = "与锁屏表面相关的玻璃控制项。";
 "prefs.section.lockscreen_notifications.title" = "通知";
 "prefs.section.banner.title" = "横幅";
 "prefs.section.lockscreen_quick_actions.title" = "快捷操作";
 "prefs.section.lockscreen_passcode.title" = "密码";
 "prefs.section.lockscreen_clock.title" = "时钟";
-"prefs.surface.app_library.title" = "App 资源库";
-"prefs.surface.app_library.subtitle" = "与 App 资源库表面相关的玻璃控制项。";
 "prefs.surface.surfaces.title" = "表面";
 "prefs.surface.surfaces.subtitle" = "浏览并调整每块液态玻璃表面。";
 "prefs.surface.group.home.title" = "主屏幕";
@@ -109,11 +100,8 @@
 "prefs.surface.tab_bar.title" = "标签栏";
 "prefs.surface.tab_bar_selection.title" = "选择透镜";
 "prefs.surface.assistive_touch.title" = "辅助触控";
-"prefs.surface.assistive_touch.subtitle" = "自定义辅助触控的液态玻璃按钮。";
 "prefs.surface.volume_hud.title" = "音量 HUD";
-"prefs.surface.volume_hud.subtitle" = "侧边栏弹性音量滑块。";
 "prefs.surface.pill_hud.title" = "胶囊提示";
-"prefs.surface.pill_hud.subtitle" = "静音、铃声和专注模式的提示胶囊。";
 "prefs.misc.respring.title" = "注销";
 "prefs.misc.respring.subtitle" = "注销";
 "prefs.misc.exit_safe_mode.title" = "退出安全模式";
@@ -123,6 +111,9 @@
 "prefs.misc.about.title" = "更多选项";
 "prefs.misc.about.subtitle" = "附加控制项和高级偏好设置。";
 "prefs.misc.prefs_settings.title" = "关于";
+"prefs.about.credits.title" = "制作人员";
+"prefs.about.credits.author" = "作者";
+"prefs.about.credits.contributors" = "贡献者";
 "prefs.misc.prefs_settings.subtitle" = "语言、版本详情、捐赠等。";
 "prefs.misc.options_section.title" = "额外选项";
 "prefs.misc.options_section.subtitle" = "实验性功能及其他选项。";
@@ -163,8 +154,9 @@
 "prefs.subtitle.keyboard_key_radius" = "渲染键盘按键时使用的圆角半径。";
 "prefs.control.keyboard_overhang" = "悬伸量";
 "prefs.subtitle.keyboard_overhang" = "当预测栏隐藏时，键盘上方预留的额外高度。";
+"prefs.misc.logging_section.title" = "日志记录";
 "prefs.misc.debug_logging.title" = "调试日志";
-"prefs.misc.debug_logging.subtitle" = "将详细的诊断信息写入 liquidglass.log。除非排查问题，否则请保持关闭。";
+"prefs.misc.debug_logging.subtitle" = "将详细的诊断信息写入 /var/mobile/Library/Accessibility/lg-*.log。除非排查问题，否则请保持关闭。";
 "prefs.misc.export_logs.title" = "导出日志";
 "prefs.export_logs.none" = "未找到保存的日志。";
 "prefs.control.bezel_width" = "边框宽度";
@@ -219,6 +211,14 @@
 "prefs.custom_views.rule_enabled.subtitle" = "Enable this match rule.";
 "prefs.custom_views.class_filters.title" = "Class Filters";
 "prefs.custom_views.class_filters.subtitle" = "Target a view, then filter by its view or view controller hierarchy.";
+"prefs.custom_views.target_class.title" = "目标类";
+"prefs.custom_views.parent_class.title" = "父级类";
+"prefs.custom_views.grandparent_class.title" = "祖父级类";
+"prefs.custom_views.ancestor_class.title" = "祖先类";
+"prefs.custom_views.child_class.title" = "子级类";
+"prefs.custom_views.grandchild_class.title" = "孙级类";
+"prefs.custom_views.descendant_class.title" = "后代类";
+"prefs.custom_views.sibling_class.title" = "同级类";
 "prefs.custom_views.clear_background.title" = "Suppress Target";
 "prefs.custom_views.clear_background.subtitle" = "Hide the matched view and replace it with glass.";
 "prefs.custom_views.appearance.title" = "Appearance";
@@ -233,7 +233,25 @@
 "prefs.misc.support.warning.title" = "Warning";
 "prefs.misc.support.warning.body" = "Don't join if you're too sensitive, this is an unfiltered server with barely any rules.";
 "prefs.surface.text_loupe.title" = "Text Loupe";
-"prefs.surface.text_loupe.subtitle" = "Glass for the text cursor magnifier";
 "prefs.app_list.search" = "Search";
 "prefs.app_list.unavailable" = "Could not load installed apps. Existing selections are still available.";
 "prefs.save.error.title" = "Could not save changes";
+
+/* TODO: Translate synced English fallback strings. */
+"prefs.control.battery_icon" = "Battery Icon";
+"prefs.battery.stock" = "Stock";
+"prefs.section.widgets_rwb.title" = "Remove Widget Background";
+"prefs.widgets.use_rwb.title" = "Use RWB";
+"prefs.widgets.use_rwb.subtitle" = "Strip the widget\'s own background so the glass shows through.";
+"prefs.control.specular_brightness" = "Specular Brightness";
+"prefs.subtitle.specular_brightness" = "Scales how bright the specular rim is on every glass surface. 1 is the default.";
+"prefs.export_logs.report.title" = "Report on GitHub";
+"prefs.export_logs.report.message" = "Would you like to submit an issue report on Liquid (Gl)ass GitHub with the log attached?";
+"prefs.export_logs.report.open" = "Report";
+"prefs.export_logs.report.cancel" = "Not Now";
+"prefs.clock_editor.color_footer" = "For color options, navigate to Clock surface, tint options in Liquid (Gl)ass preferences.";
+"alert.ok" = "OK";
+"alert.safe_mode.title" = "Liquid (Gl)ass Safe Mode";
+"alert.safe_mode.message" = "Liquid (Gl)ass has detected a backboardd crash loop and disabled the core tweak. Touch and hold this notification to export the crash logs or exit safe mode.";
+"alert.glass_broken.title" = "Glass Isn't Rendering";
+"alert.glass_broken.message" = "The render server hasn't rendered any Liquid (Gl)ass view in 20s so glass may look missing or broken. If you have Debug Logging enabled, touch and hold this notification to export the logs.";

@@ -1,604 +1,251 @@
-#import "../Shared/LGPreferenceStorage.h"
-#import "LGPrefsDataSupport.h"
-#import "LGPRootListController.h"
-#import "LGPrefsLiquidSlider.h"
-#import "LGPrefsLiquidSwitch.h"
-#import "LGPrefsSurfaceCatalog.h"
-#import "../Shared/LGSharedSupport.h"
-#import "../Shared/LGHostRegistry.h"
+#import "../Shared/LGSharedDefs.h"
+#import "LGPrefs.h"
 #import <notify.h>
-
-NSString * const kLGPrefsUIRefreshNotification = @"LGPrefsUIRefreshNotification";
-NSString * const kLGPrefsPendingChangedNotification = @"LGPrefsPendingChangedNotification";
-NSString * const kLGPrefsPendingDiscardedNotification = @"LGPrefsPendingDiscardedNotification";
-NSString * const kLGPrefsLanguageChangedNotification = @"LGPrefsLanguageChangedNotification";
-NSString * const kLGPrefsLanguageKey = @"LGPrefsLanguage";
-static dispatch_queue_t sLGPrefsWriteQueue;
-static NSString * const kLGDynamicDefaultPrefix = @"__dynamic_default.";
+NSString *const kLGPrefsUIRefreshNotification = @"LGPrefsUIRefreshNotification";
+NSString *const kLGPrefsPendingChangedNotification = @"LGPrefsPendingChangedNotification";
+NSString *const kLGPrefsPendingDiscardedNotification = @"LGPrefsPendingDiscardedNotification";
+NSString *const kLGPrefsLanguageChangedNotification = @"LGPrefsLanguageChangedNotification";
+NSString *const kLGPrefsLanguageKey = @"LGPrefsLanguage";
+static NSString *const kLGDynamicDefaultPrefix = @"__dynamic_default.";
 static NSMutableDictionary<NSString *, id> *sLGPendingPreferences;
 static NSMutableSet<NSString *> *sLGPendingPreferenceRemovals;
-
-static void LGEnsurePendingPreferencesInitialized(void) {
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        sLGPendingPreferences = [NSMutableDictionary dictionary];
-        sLGPendingPreferenceRemovals = [NSMutableSet set];
-    });
+__attribute__((constructor)) static void LGPrefsDataInit(void) {
+    sLGPendingPreferences = [NSMutableDictionary new];
+    sLGPendingPreferenceRemovals = [NSMutableSet new];
+}
+static void LGPost(NSString *name) {
+    [NSNotificationCenter.defaultCenter postNotificationName:name object:nil];
+}
+Class LGPrefsSwitchClass(void) {
+    return NSClassFromString(@"LGPrefsLiquidSwitch") ?: [UISwitch class];
+}
+Class LGPrefsSliderClass(void) {
+    return NSClassFromString(@"LGPrefsLiquidSlider") ?: [UISlider class];
+}
+void LGObservePrefsNotifications(id target) {
+    NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+    [center addObserver:target selector:@selector(handlePrefsUIRefresh:) name:kLGPrefsUIRefreshNotification object:nil];
+    [center addObserver:target selector:@selector(handlePendingPreferencesChanged:) name:kLGPrefsPendingChangedNotification object:nil];
+    [center addObserver:target selector:@selector(handlePendingPreferencesDiscarded:) name:kLGPrefsPendingDiscardedNotification object:nil];
 }
 
-static void LGEnsurePreferencesWriteQueueInitialized(void) {
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        sLGPrefsWriteQueue = dispatch_queue_create("dylv.liquidass.prefswrite", DISPATCH_QUEUE_SERIAL);
-    });
-}
+#pragma mark - Language
 
-static NSArray<NSString *> *LGExportablePreferenceKeys(void) {
-    NSMutableOrderedSet<NSString *> *orderedKeys = [NSMutableOrderedSet orderedSet];
-    NSArray<NSArray<NSDictionary *> *> *sources = @[
-        LGAllSurfaceItems(),
-        LGMoreOptionsItems(),
-        LGCustomViewsItems(),
-        LGPrefsSettingsItems()
-    ];
-    for (NSArray<NSDictionary *> *items in sources) {
-        for (NSDictionary *item in items) {
-            NSString *key = item[@"key"];
-            if (key.length) [orderedKeys addObject:key];
-            for (NSString *additionalKey in item[@"keys"] ?: @[]) {
-                if (additionalKey.length) [orderedKeys addObject:additionalKey];
-            }
-        }
-    }
-    [orderedKeys addObjectsFromArray:LGAllCustomViewPreferenceKeys()];
-    return orderedKeys.array;
+static NSBundle *LGPrefsBundle(void) {
+    return [NSBundle bundleForClass:[LGPRootListController class]];
 }
-
 static NSString *LGNormalizeLanguageCode(NSString *code) {
     if (!code.length || [code isEqualToString:@"Base"]) return nil;
-    if ([code isEqualToString:@"English"] || [code isEqualToString:@"en"]) return @"en";
-    if ([code isEqualToString:@"iw"] || [code isEqualToString:@"he"]) return @"he";
-    NSString *canon = [NSLocale canonicalLanguageIdentifierFromString:code] ?: code;
-    if ([canon isEqualToString:@"iw"] || [canon hasPrefix:@"he"]) return @"he";
-    if ([canon isEqualToString:@"English"] || [canon isEqualToString:@"en"]) return @"en";
-    return code;
+    NSString *canonical = [NSLocale canonicalLanguageIdentifierFromString:code] ?: code;
+    if ([canonical hasPrefix:@"he"] || [canonical hasPrefix:@"iw"]) return @"he";
+    return [code isEqualToString:@"English"] || [canonical isEqualToString:@"en"] ? @"en" : code;
 }
-
+NSString *LGCurrentPrefsLanguageCode(void) {
+    NSString *chosen = LGNormalizeLanguageCode([NSUserDefaults.standardUserDefaults stringForKey:kLGPrefsLanguageKey]);
+    if (chosen) return chosen;
+    for (NSString *preferred in NSLocale.preferredLanguages)
+        if ([LGNormalizeLanguageCode(preferred) isEqualToString:@"he"]) return @"he";
+    return @"en";
+}
+void LGSetCurrentPrefsLanguageCode(NSString *languageCode) {
+    [NSUserDefaults.standardUserDefaults setObject:LGNormalizeLanguageCode(languageCode) forKey:kLGPrefsLanguageKey];
+    [NSUserDefaults.standardUserDefaults synchronize];
+    LGPost(kLGPrefsLanguageChangedNotification);
+}
 static NSBundle *LGActiveLocalizationBundle(void) {
-    NSString *languageCode = LGCurrentPrefsLanguageCode();
-    NSBundle *baseBundle = [NSBundle bundleForClass:[LGPRootListController class]];
-    if (!languageCode.length || [languageCode isEqualToString:@"en"]) {
-        return baseBundle;
+    NSBundle *base = LGPrefsBundle();
+    NSString *code = LGCurrentPrefsLanguageCode();
+    if ([code isEqualToString:@"en"]) return base;
+    for (NSString *folder in [code isEqualToString:@"he"] ? @[ @"he", @"iw" ] : @[ code ]) {
+        NSBundle *bundle = [NSBundle bundleWithPath:[base.bundlePath stringByAppendingPathComponent:[folder stringByAppendingString:@".lproj"]]];
+        if (bundle) return bundle;
     }
-
-    NSString *bundlePath = [baseBundle pathForResource:languageCode ofType:@"lproj"];
-    if (!bundlePath.length && baseBundle.bundlePath.length) {
-        NSString *direct = [baseBundle.bundlePath stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.lproj", languageCode]];
-        if ([[NSFileManager defaultManager] fileExistsAtPath:direct]) {
-            bundlePath = direct;
-        } else if ([languageCode isEqualToString:@"he"]) {
-            NSString *iw = [baseBundle.bundlePath stringByAppendingPathComponent:@"iw.lproj"];
-            if ([[NSFileManager defaultManager] fileExistsAtPath:iw]) {
-                bundlePath = iw;
-            }
-        }
-    }
-    if (!bundlePath.length) {
-        return baseBundle;
-    }
-
-    NSBundle *localizedBundle = [NSBundle bundleWithPath:bundlePath];
-    return localizedBundle ?: baseBundle;
+    return base;
 }
-
-static NSString *LGDisplayNameForLanguageCode(NSString *languageCode) {
-    if (!languageCode.length) return @"";
-    if ([languageCode isEqualToString:@"en"]) return @"English";
-    if ([languageCode isEqualToString:@"he"] || [languageCode isEqualToString:@"iw"]) {
-        return @"עברית (Hebrew)";
-    }
-
-    NSLocale *displayLocale = [NSLocale currentLocale];
-    NSString *localeIdentifier = [NSLocale canonicalLocaleIdentifierFromString:languageCode];
-    NSString *name = [displayLocale displayNameForKey:NSLocaleIdentifier value:localeIdentifier];
-    if (!name.length) {
-        NSDictionary *components = [NSLocale componentsFromLocaleIdentifier:localeIdentifier];
-        NSString *baseLanguageCode = components[NSLocaleLanguageCode];
-        if (baseLanguageCode.length) {
-            name = [displayLocale localizedStringForLanguageCode:baseLanguageCode];
-        }
-    }
-    return name.length ? name : languageCode;
+NSString *LGLocalized(NSString *key) {
+    NSString *localized = [LGActiveLocalizationBundle() localizedStringForKey:key value:key table:nil];
+    if (localized.length && ![localized isEqualToString:key]) return localized;
+    return [LGPrefsBundle() localizedStringForKey:key value:key table:nil];
 }
-
+NSString *LGPrefsAppName(void) {
+    return LGLocalized(@"prefs.app_name");
+}
+static NSString *LGDisplayNameForLanguageCode(NSString *code) {
+    if ([code isEqualToString:@"en"]) return @"English";
+    if ([code isEqualToString:@"he"]) return @"עברית (Hebrew)";
+    NSLocale *locale = NSLocale.currentLocale;
+    NSString *identifier = [NSLocale canonicalLocaleIdentifierFromString:code];
+    NSString *name = [locale displayNameForKey:NSLocaleIdentifier value:identifier];
+    if (!name.length) name = [locale localizedStringForLanguageCode:[NSLocale componentsFromLocaleIdentifier:identifier][NSLocaleLanguageCode] ?: code];
+    return name.length ? name : code;
+}
 static NSArray<NSDictionary *> *LGAvailableLanguageChoices(void) {
     static NSArray<NSDictionary *> *choices;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        NSBundle *baseBundle = [NSBundle bundleForClass:[LGPRootListController class]];
+        NSBundle *bundle = LGPrefsBundle();
+        NSMutableArray<NSString *> *found = [bundle.localizations mutableCopy];
+        for (NSString *item in [NSFileManager.defaultManager contentsOfDirectoryAtPath:bundle.bundlePath error:nil])
+            if ([item.pathExtension isEqualToString:@"lproj"]) [found addObject:item.stringByDeletingPathExtension];
         NSMutableOrderedSet<NSString *> *codes = [NSMutableOrderedSet orderedSetWithObject:@"en"];
-
-        // 1. Direct filesystem scan of bundle directory
-        NSString *bundlePath = baseBundle.bundlePath;
-        if (bundlePath.length) {
-            NSArray<NSString *> *items = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:bundlePath error:nil];
-            for (NSString *item in items) {
-                if ([item.pathExtension isEqualToString:@"lproj"]) {
-                    NSString *code = [item stringByDeletingPathExtension];
-                    NSString *norm = LGNormalizeLanguageCode(code);
-                    if (norm.length) [codes addObject:norm];
-                }
-            }
+        for (NSString *name in found) {
+            NSString *code = LGNormalizeLanguageCode(name);
+            if (code) [codes addObject:code];
         }
-
-        // 2. Official NSBundle localizations property
-        for (NSString *loc in [baseBundle localizations]) {
-            NSString *norm = LGNormalizeLanguageCode(loc);
-            if (norm.length) [codes addObject:norm];
-        }
-
-        // 3. Fallback: pathsForResourcesOfType
-        for (NSString *path in [baseBundle pathsForResourcesOfType:@"lproj" inDirectory:nil]) {
-            NSString *code = [[path lastPathComponent] stringByDeletingPathExtension];
-            NSString *norm = LGNormalizeLanguageCode(code);
-            if (norm.length) [codes addObject:norm];
-        }
-
-        // 4. Guaranteed check for Hebrew
-        NSString *hePath = [bundlePath stringByAppendingPathComponent:@"he.lproj"];
-        NSString *iwPath = [bundlePath stringByAppendingPathComponent:@"iw.lproj"];
-        if ([[NSFileManager defaultManager] fileExistsAtPath:hePath] ||
-            [[NSFileManager defaultManager] fileExistsAtPath:iwPath] ||
-            [baseBundle pathForResource:@"Localizable" ofType:@"strings" inDirectory:@"he.lproj"] ||
-            [baseBundle pathForResource:@"Localizable" ofType:@"strings" inDirectory:@"iw.lproj"]) {
-            [codes addObject:@"he"];
-        }
-
-        NSMutableArray<NSDictionary *> *dynamicChoices = [NSMutableArray arrayWithCapacity:codes.count];
-        for (NSString *languageCode in codes) {
-            [dynamicChoices addObject:@{
-                @"value": languageCode,
-                @"title": LGDisplayNameForLanguageCode(languageCode)
-            }];
-        }
-
-        [dynamicChoices sortUsingComparator:^NSComparisonResult(NSDictionary *lhs, NSDictionary *rhs) {
-            NSString *leftValue = lhs[@"value"];
-            NSString *rightValue = rhs[@"value"];
-            if ([leftValue isEqualToString:@"en"]) return NSOrderedAscending;
-            if ([rightValue isEqualToString:@"en"]) return NSOrderedDescending;
-            return [lhs[@"title"] localizedCaseInsensitiveCompare:rhs[@"title"]];
+        NSMutableArray<NSDictionary *> *sorted = [NSMutableArray array];
+        for (NSString *code in codes) [sorted addObject:@{@"value" : code, @"title" : LGDisplayNameForLanguageCode(code)}];
+        [sorted sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+            if ([a[@"value"] isEqualToString:@"en"]) return NSOrderedAscending;
+            if ([b[@"value"] isEqualToString:@"en"]) return NSOrderedDescending;
+            return [a[@"title"] localizedCaseInsensitiveCompare:b[@"title"]];
         }];
-        choices = [dynamicChoices copy];
+        choices = sorted;
     });
     return choices;
 }
 
-Class LGPrefsSwitchClass(void) {
-    return NSClassFromString(@"LGPrefsLiquidSwitch") ?: [UISwitch class];
-}
-
-Class LGPrefsSliderClass(void) {
-    return NSClassFromString(@"LGPrefsLiquidSlider") ?: [UISlider class];
-}
-
-NSUserDefaults *LGPrefsUIStateDefaults(void) {
-    return [NSUserDefaults standardUserDefaults];
-}
-
-void LGSynchronizeSurfaceStateDefaults(void) {
-    [LGPrefsUIStateDefaults() synchronize];
-}
-
-void LGObservePrefsNotifications(id target) {
-    NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
-    [center addObserver:target
-               selector:@selector(handlePrefsUIRefresh:)
-                   name:kLGPrefsUIRefreshNotification
-                 object:nil];
-    [center addObserver:target
-               selector:@selector(handlePendingPreferencesChanged:)
-                   name:kLGPrefsPendingChangedNotification
-                 object:nil];
-    [center addObserver:target
-               selector:@selector(handlePendingPreferencesDiscarded:)
-                   name:kLGPrefsPendingDiscardedNotification
-                 object:nil];
-}
-
-NSString *LGLocalized(NSString *key) {
-    NSBundle *bundle = LGActiveLocalizationBundle();
-    NSString *localized = [bundle localizedStringForKey:key value:key table:nil];
-    if (localized.length && ![localized isEqualToString:key]) return localized;
-    NSBundle *baseBundle = [NSBundle bundleForClass:[LGPRootListController class]];
-    return [baseBundle localizedStringForKey:key value:key table:nil];
-}
-
-NSString *LGPrefsAppName(void) {
-    return LGLocalized(@"prefs.app_name");
-}
-
-NSString *LGCurrentPrefsLanguageCode(void) {
-    NSString *languageCode = [LGPrefsUIStateDefaults() stringForKey:kLGPrefsLanguageKey];
-    if (languageCode.length) {
-        NSString *norm = LGNormalizeLanguageCode(languageCode);
-        if (norm.length) return norm;
-    }
-    for (NSString *pref in [NSLocale preferredLanguages]) {
-        NSString *code = [NSLocale canonicalLanguageIdentifierFromString:pref] ?: pref;
-        if ([code hasPrefix:@"he"] || [code hasPrefix:@"iw"]) {
-            return @"he";
-        }
-    }
-    return @"en";
-}
-
-void LGSetCurrentPrefsLanguageCode(NSString *languageCode) {
-    NSUserDefaults *defaults = LGPrefsUIStateDefaults();
-    NSString *normalized = LGNormalizeLanguageCode(languageCode);
-    if (normalized.length) {
-        [defaults setObject:normalized forKey:kLGPrefsLanguageKey];
-    } else {
-        [defaults removeObjectForKey:kLGPrefsLanguageKey];
-    }
-    LGSynchronizeSurfaceStateDefaults();
-    [[NSNotificationCenter defaultCenter] postNotificationName:kLGPrefsLanguageChangedNotification object:nil];
-}
+#pragma mark - Reading and staging
 
 BOOL LGHasPendingPreferences(void) {
-    LGEnsurePendingPreferencesInitialized();
     return sLGPendingPreferences.count > 0 || sLGPendingPreferenceRemovals.count > 0;
 }
-
 void LGDiscardPendingPreferences(void) {
     [sLGPendingPreferences removeAllObjects];
     [sLGPendingPreferenceRemovals removeAllObjects];
-    [[NSNotificationCenter defaultCenter] postNotificationName:kLGPrefsPendingChangedNotification object:nil];
-    [[NSNotificationCenter defaultCenter] postNotificationName:kLGPrefsPendingDiscardedNotification object:nil];
+    LGPost(kLGPrefsPendingChangedNotification);
+    LGPost(kLGPrefsPendingDiscardedNotification);
 }
-
-void LGForceSynchronizePreferences(void) {
-    LGForceSynchronizePreferencesWithCompletion(nil);
-}
-
 void LGForceSynchronizePreferencesWithCompletion(void (^completion)(NSError *error)) {
-    LGEnsurePendingPreferencesInitialized();
     NSDictionary *values = sLGPendingPreferences.copy;
     NSArray *removals = sLGPendingPreferenceRemovals.allObjects;
     if (!values.count && !removals.count) {
         if (completion) completion(nil);
         return;
     }
-    __block NSError *saveError = nil;
-    __block BOOL saved = NO;
-    LGEnsurePreferencesWriteQueueInitialized();
-    dispatch_sync(sLGPrefsWriteQueue, ^{
-        saved = LGPerformPreferencesTransaction(^BOOL(NSError **error) {
-            return LGCommitPreferencesLocked(values, removals, error);
-        }, &saveError);
-    });
+    NSError *saveError = nil;
+    BOOL saved = LGPerformPreferencesTransaction(^BOOL(NSError **error) { return LGCommitPreferencesLocked(values, removals, error); }, &saveError);
     LGLog(@"[prefs-apply] committed=%d error=%@", saved, saveError);
     if (!saved) {
-        if (completion) completion(saveError ?: [NSError errorWithDomain:NSCocoaErrorDomain
-            code:NSFileWriteUnknownError userInfo:nil]);
+        if (completion) completion(saveError ?: [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileWriteUnknownError userInfo:nil]);
         return;
     }
     [sLGPendingPreferences removeAllObjects];
     [sLGPendingPreferenceRemovals removeAllObjects];
-    [[NSNotificationCenter defaultCenter] postNotificationName:kLGPrefsPendingChangedNotification object:nil];
+    LGPost(kLGPrefsPendingChangedNotification);
+    BOOL (^changed)(NSString *) = ^BOOL(NSString *key) { return values[key] || [removals containsObject:key]; };
     notify_post(LGPrefsChangedNotificationCString);
-    if (completion) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
-        dispatch_get_main_queue(), ^{ completion(nil); });
+    if (changed(@"Global.Enabled")) notify_post("dylv.liquidassprefs/RestartAssistiveTouch");
+    if (changed(@"Renderer.SpecularType")) notify_post("dylv.liquidglass/SpecularTypeChanged");
+    if (completion) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ completion(nil); });
 }
-
 NSNumber *LGReadPreference(NSString *key, NSNumber *fallback) {
     id obj = LGReadPreferenceObject(key, fallback);
     return [obj isKindOfClass:[NSNumber class]] ? obj : fallback;
 }
-
 id LGReadPreferenceObject(NSString *key, id fallback) {
-    LGEnsurePendingPreferencesInitialized();
-    if ([sLGPendingPreferences objectForKey:key]) {
-        return sLGPendingPreferences[key];
-    }
-    if ([sLGPendingPreferenceRemovals containsObject:key]) {
-        return fallback;
-    }
+    if (sLGPendingPreferences[key]) return sLGPendingPreferences[key];
+    if ([sLGPendingPreferenceRemovals containsObject:key]) return fallback;
 #if TARGET_OS_SIMULATOR
-    id obj = [NSDictionary dictionaryWithContentsOfFile:LGPreferencesPath()][key];
+    id value = [NSDictionary dictionaryWithContentsOfFile:LGPreferencesPath()][key];
 #else
-    CFPropertyListRef value = CFPreferencesCopyAppValue((__bridge CFStringRef)key,
-                                                        (__bridge CFStringRef)LGPrefsDomain);
-    id obj = CFBridgingRelease(value);
+    id value = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)key, (__bridge CFStringRef)LGPrefsDomain));
 #endif
-    return obj ?: fallback;
+    return value ?: fallback;
 }
-
-void LGWritePreference(NSString *key, NSNumber *value) {
-    LGWritePreferenceObject(key, value);
-}
-
+// api rules remember what the user changed
 static void LGMarkCustomViewPreferenceOverride(NSString *key) {
-    NSString *rulePrefix = @"CustomViews.Rule.";
-    if (![key hasPrefix:rulePrefix]) return;
-    NSRange suffixSeparator = [key rangeOfString:@"." options:NSBackwardsSearch];
-    if (suffixSeparator.location == NSNotFound || suffixSeparator.location < rulePrefix.length) return;
-    NSString *ruleID = [key substringWithRange:
-        NSMakeRange(rulePrefix.length, suffixSeparator.location - rulePrefix.length)];
-    NSString *field = [key substringFromIndex:suffixSeparator.location + 1];
-    NSString *base = [rulePrefix stringByAppendingString:ruleID];
-    if (!ruleID.length || [field hasPrefix:@"API"] ||
-        ![LGReadPreferenceObject([base stringByAppendingString:@".APIManaged"], @NO) boolValue]) return;
+    NSArray<NSString *> *parts = [key componentsSeparatedByString:@"."];
+    if (![key hasPrefix:@"CustomViews.Rule."] || parts.count != 4 || !parts[2].length || [parts[3] hasPrefix:@"API"]) return;
+    NSString *base = [@"CustomViews.Rule." stringByAppendingString:parts[2]];
+    if (![LGReadPreferenceObject([base stringByAppendingString:@".APIManaged"], @NO) boolValue]) return;
     NSString *overridesKey = [base stringByAppendingString:@".APIUserOverrides"];
     NSMutableOrderedSet<NSString *> *overrides = [NSMutableOrderedSet orderedSet];
     for (id override in LGReadPreferenceObject(overridesKey, @[]))
         if ([override isKindOfClass:NSString.class]) [overrides addObject:override];
-    [overrides addObject:field];
+    [overrides addObject:parts[3]];
     sLGPendingPreferences[overridesKey] = overrides.array;
     [sLGPendingPreferenceRemovals removeObject:overridesKey];
 }
-
-void LGWritePreferenceObject(NSString *key, id value) {
-    if (!key.length || !value) return;
-    BOOL hadPendingPreferences = LGHasPendingPreferences();
-    LGEnsurePendingPreferencesInitialized();
-    sLGPendingPreferences[key] = value;
-    [sLGPendingPreferenceRemovals removeObject:key];
-    LGMarkCustomViewPreferenceOverride(key);
-    LGLog(@"[prefs-pending] staged %@=%@", key, value);
-    if (!hadPendingPreferences)
-        [[NSNotificationCenter defaultCenter] postNotificationName:kLGPrefsPendingChangedNotification object:nil];
-}
-
-void LGWritePreferenceAndMaybeRequireRespring(NSString *key, NSNumber *value) {
-    LGWritePreference(key, value);
-}
-
-void LGRemovePreference(NSString *key) {
+// nil = remove
+static void LGStagePreference(NSString *key, id value) {
     if (!key.length) return;
     BOOL hadPendingPreferences = LGHasPendingPreferences();
-    LGEnsurePendingPreferencesInitialized();
     LGMarkCustomViewPreferenceOverride(key);
-    [sLGPendingPreferences removeObjectForKey:key];
-    [sLGPendingPreferenceRemovals addObject:key];
-    LGLog(@"[prefs-pending] staged removal %@", key);
-    if (!hadPendingPreferences)
-        [[NSNotificationCenter defaultCenter] postNotificationName:kLGPrefsPendingChangedNotification object:nil];
+    sLGPendingPreferences[key] = value;
+    if (value) [sLGPendingPreferenceRemovals removeObject:key];
+    else [sLGPendingPreferenceRemovals addObject:key];
+    LGLog(@"[prefs-pending] staged %@=%@", key, value ?: @"(removed)");
+    if (!hadPendingPreferences) LGPost(kLGPrefsPendingChangedNotification);
+}
+void LGWritePreferenceObject(NSString *key, id value) {
+    if (value) LGStagePreference(key, value);
+}
+void LGRemovePreference(NSString *key) {
+    LGStagePreference(key, nil);
 }
 
+#pragma mark - Building items. Titles and subtitles are localization keys.
+
+static NSString *LGText(NSString *key) {
+    return key.length ? LGLocalized(key) : @"";
+}
 NSDictionary *LGSwitchSetting(NSString *key, NSString *title, NSString *subtitle, BOOL fallback) {
-    return @{
-        @"type": @"switch",
-        @"key": key,
-        @"title": title,
-        @"subtitle": subtitle ?: @"",
-        @"default": @(fallback)
-    };
+    return @{@"type" : @"switch", @"key" : key, @"title" : LGText(title), @"subtitle" : LGText(subtitle), @"default" : @(fallback)};
 }
-
 NSDictionary *LGSectionSetting(NSString *title, NSString *subtitle) {
-    return @{
-        @"type": @"section",
-        @"title": title ?: @"",
-        @"subtitle": subtitle ?: @""
-    };
+    return @{@"type" : @"section", @"title" : LGText(title), @"subtitle" : LGText(subtitle)};
 }
-
-static NSDictionary *LGSpacerSetting(CGFloat height, CGFloat afterSpacing) {
-    return @{
-        @"type": @"section",
-        @"title": @"",
-        @"subtitle": @"",
-        @"height": @(height),
-        @"after_spacing": @(afterSpacing)
-    };
+static NSDictionary *LGNavSetting(NSString *title, NSString *subtitle, NSString *action) {
+    return @{@"type" : @"nav", @"title" : LGText(title), @"subtitle" : LGText(subtitle), @"action" : action};
 }
-
-static NSDictionary *LGAboutContentSetting(void) {
-    return @{
-        @"type": @"about_content"
-    };
-}
-
-NSDictionary *LGNavSetting(NSString *title, NSString *subtitle, NSString *action) {
-    return @{
-        @"type": @"nav",
-        @"title": title ?: @"",
-        @"subtitle": subtitle ?: @"",
-        @"action": action ?: @""
-    };
-}
-
 static NSDictionary *LGKeyedNavSetting(NSString *key, NSString *title, NSString *subtitle, NSString *action) {
-    return @{
-        @"type": @"nav",
-        @"key": key ?: @"",
-        @"title": title ?: @"",
-        @"subtitle": subtitle ?: @"",
-        @"action": action ?: @"",
-        @"default": @""
-    };
+    return @{@"type" : @"nav", @"key" : key, @"title" : LGText(title), @"subtitle" : LGText(subtitle), @"action" : action, @"default" : @""};
 }
-
-NSDictionary *LGMenuSetting(NSString *key, NSString *title, NSString *subtitle, NSString *fallback, NSArray<NSDictionary *> *choices) {
-    return @{
-        @"type": @"menu",
-        @"key": key ?: @"",
-        @"title": title ?: @"",
-        @"subtitle": subtitle ?: @"",
-        @"default": fallback ?: @"",
-        @"choices": choices ?: @[]
-    };
+static NSDictionary *LGChoice(NSString *value, NSString *title) {
+    return @{@"value" : value, @"title" : LGText(title)};
 }
-
-NSDictionary *LGSliderSetting(NSString *key, NSString *title, NSString *subtitle,
-                              CGFloat fallback, CGFloat min, CGFloat max, NSInteger decimals) {
-    return @{
-        @"type": @"slider",
-        @"key": key,
-        @"title": title,
-        @"subtitle": subtitle ?: @"",
-        @"default": @(fallback),
-        @"min": @(min),
-        @"max": @(max),
-        @"decimals": @(decimals)
-    };
+NSDictionary *LGSliderSetting(NSString *key, NSString *title, NSString *subtitle, CGFloat fallback, CGFloat min, CGFloat max, NSInteger decimals) {
+    return @{@"type" : @"slider", @"key" : key, @"title" : LGText(title), @"subtitle" : LGText(subtitle), @"default" : @(fallback), @"min" : @(min), @"max" : @(max), @"decimals" : @(decimals)};
 }
-
-static NSDictionary *LGSettingControlledByKey(NSDictionary *item, NSString *enabledKey, id enabledDefault) {
+static NSDictionary *LGColorSetting(NSString *key, NSString *title, NSString *subtitle, NSString *fallback) {
+    return @{@"type" : @"color", @"key" : key, @"title" : LGText(title), @"subtitle" : LGText(subtitle), @"default" : fallback};
+}
+static NSDictionary *LGStringSetting(NSString *key, NSString *title, NSString *subtitle, NSString *placeholder) {
+    return @{@"type" : @"string", @"key" : key, @"title" : LGText(title), @"subtitle" : LGText(subtitle), @"default" : @"", @"placeholder" : placeholder};
+}
+// for settings that depend on another one
+static NSDictionary *LGItemWith(NSDictionary *item, NSDictionary *extra) {
     NSMutableDictionary *copy = [item mutableCopy];
-    if (enabledKey.length) copy[@"enabled_key"] = enabledKey;
-    if (enabledDefault) copy[@"enabled_default"] = enabledDefault;
-    return [copy copy];
+    [copy addEntriesFromDictionary:extra];
+    return copy;
 }
-
-static NSArray<NSDictionary *> *LGSettingsControlledByKey(
-    NSArray<NSDictionary *> *items, NSString *enabledKey, id enabledDefault) {
-    NSMutableArray<NSDictionary *> *controlled =
-        [NSMutableArray arrayWithCapacity:items.count];
-    for (NSDictionary *item in items) {
-        [controlled addObject:LGSettingControlledByKey(
-            item, enabledKey, enabledDefault)];
+static NSArray<NSDictionary *> *LGItemsWith(NSArray<NSDictionary *> *items, NSDictionary *extra) {
+    NSMutableArray<NSDictionary *> *copies = [NSMutableArray array];
+    for (NSDictionary *item in items) [copies addObject:LGItemWith(item, extra)];
+    return copies;
+}
+static NSDictionary *LGEnabledBy(NSString *key) {
+    return @{@"enabled_key" : key, @"enabled_default" : @YES};
+}
+// turns the rest of the panel on/off
+static NSDictionary *LGPanelSwitchSetting(NSString *key, NSString *title, NSString *subtitle, BOOL fallback) {
+    return LGItemWith(LGSwitchSetting(key, title, subtitle, fallback), @{@"controls_following_panel" : @YES});
+}
+static NSArray<NSDictionary *> *LGItemList(NSArray *parts) {
+    NSMutableArray<NSDictionary *> *items = [NSMutableArray array];
+    for (id part in parts) {
+        if ([part isKindOfClass:NSArray.class]) [items addObjectsFromArray:part];
+        else [items addObject:part];
     }
-    return [controlled copy];
+    return items;
 }
-
-NSDictionary *LGGlassEnabledSetting(NSString *key, BOOL fallback) {
-    NSMutableDictionary *item = [LGSwitchSetting(key,
-                                                 LGLocalized(@"prefs.control.enabled"),
-                                                 LGLocalized(@"prefs.subtitle.enabled"),
-                                                 fallback) mutableCopy];
-    item[@"controls_following_panel"] = @YES;
-    return [item copy];
+NSString *LGFormatSliderValue(CGFloat value, NSInteger decimals) {
+    return [NSString stringWithFormat:@"%.*f", (int)decimals, value];
 }
-
-
-static NSDictionary *LGGlassBlurSetting(NSString *key, CGFloat fallback, NSInteger decimals);
-static NSDictionary *LGGlassThicknessSetting(NSString *key, CGFloat fallback, NSInteger decimals);
-static NSDictionary *LGGlassRefractiveIndexSetting(NSString *key, CGFloat fallback, NSInteger decimals);
-static NSDictionary *LGGlassRefractionSetting(NSString *key, CGFloat fallback, NSInteger decimals);
-static NSDictionary *LGGlassSpecularSetting(NSString *key, CGFloat fallback, CGFloat min, CGFloat max, NSInteger decimals);
-static const CGFloat kLGUniversalQualityMax = 1.0f;
-static const CGFloat kLGCoverSheetCornerRadiusPoints = 64.0f;
-
-static BOOL LGDockUsesHomeButtonBorderByDefault(void) {
-    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
-        if (![scene isKindOfClass:UIWindowScene.class] ||
-            scene.activationState != UISceneActivationStateForegroundActive) continue;
-        for (UIWindow *window in ((UIWindowScene *)scene).windows) {
-            if (!window.isKeyWindow) continue;
-            return window.safeAreaInsets.top <= 20.0 && window.safeAreaInsets.bottom <= 0.0;
-        }
-    }
-    return NO;
-}
-
-static NSArray<NSDictionary *> *LGRendererItemsForHostAndPreferencePrefix(
-    NSString *hostPrefix, NSString *preferencePrefix) {
-    const LGHostDefinition *host = LGHostDefinitionForPreferencePrefix(hostPrefix.UTF8String);
-    if (!host) return @[];
-    NSString *(^key)(NSString *) = ^NSString *(NSString *field) {
-        return [preferencePrefix stringByAppendingFormat:@".%@", field];
-    };
-    NSString *lightTint = [NSString stringWithUTF8String:host->lightTintHex];
-    NSString *darkTint = [NSString stringWithUTF8String:host->darkTintHex];
-    NSArray *dispersionRange = LGGlassParameterRange(@"DispersionStrength", hostPrefix);
-    CGFloat specularDefault = host->specularOpacity;
-    if ([hostPrefix isEqualToString:@"Dock"] && LGDockUsesHomeButtonBorderByDefault())
-        specularDefault = 0.0;
-    CGFloat bezelWidthDefault = host->bezelWidthPoints;
-    BOOL enabledByDefault = ![hostPrefix isEqualToString:@"AppIcons"];
-    BOOL customScaleEnabledByDefault =
-        [hostPrefix isEqualToString:@"Clock"] ||
-        [hostPrefix isEqualToString:@"TextLoupe"] ||
-        [hostPrefix isEqualToString:@"CoverSheet"] ||
-        [hostPrefix isEqualToString:@"TabBar"] ||
-        [hostPrefix isEqualToString:@"TabBarSelection"] ||
-        [hostPrefix hasPrefix:@"Prefs"];
-    CGFloat customScaleDefault = [hostPrefix hasPrefix:@"Prefs"] ? 1.50 : 1.00;
-    NSMutableArray<NSDictionary *> *items = [NSMutableArray arrayWithArray:@[
-        LGGlassEnabledSetting(key(@"Enabled"), enabledByDefault),
-        @{
-            @"type": @"scale_override",
-            @"key": key(@"CustomScale"),
-            @"toggle_key": key(@"CustomScaleEnabled"),
-            @"keys": @[key(@"CustomScaleEnabled")],
-            @"title": LGLocalized(@"prefs.control.force_custom_scale"),
-            @"subtitle": LGLocalized(@"prefs.subtitle.force_custom_scale"),
-            @"default": @(customScaleDefault),
-            @"toggle_default": @(customScaleEnabledByDefault),
-            @"min": LGGlassParameterRange(@"CustomScale", hostPrefix)[0],
-            @"max": LGGlassParameterRange(@"CustomScale", hostPrefix)[1],
-            @"decimals": @2,
-        },
-        LGSliderSetting(key(@"BezelWidth"), LGLocalized(@"prefs.control.bezel_width"),
-                        LGLocalized(@"prefs.subtitle.bezel_width"),
-                        bezelWidthDefault, [LGGlassParameterRange(@"BezelWidth", hostPrefix)[0] doubleValue],
-                        [LGGlassParameterRange(@"BezelWidth", hostPrefix)[1] doubleValue], 1),
-        LGGlassThicknessSetting(key(@"GlassThickness"), host->glassThickness, 1),
-        LGGlassRefractionSetting(key(@"RefractionScale"), host->refractionScale, 2),
-        LGGlassRefractiveIndexSetting(key(@"RefractiveIndex"), host->refractiveIndex, 2),
-        @{
-            @"type": @"scale_override",
-            @"key": key(@"DispersionStrength"),
-            @"toggle_key": key(@"DispersionEnabled"),
-            @"keys": @[key(@"DispersionEnabled")],
-            @"title": LGLocalized(@"prefs.control.chromatic_dispersion"),
-            @"subtitle": LGLocalized(@"prefs.subtitle.chromatic_dispersion"),
-            @"default": @(host->dispersionStrength),
-            @"toggle_default": @(host->dispersionStrength > 0.001f),
-            @"min": dispersionRange[0],
-            @"max": dispersionRange[1],
-            @"decimals": @1,
-        },
-        LGGlassSpecularSetting(key(@"SpecularOpacity"), specularDefault, 0.0, 1.0, 2),
-        LGGlassBlurSetting(key(@"Blur"), host->blur, 1),
-    ]];
-    if (![hostPrefix isEqualToString:@"AssistiveTouch"]) {
-        [items addObject:@{
-            @"type": @"color", @"key": key(@"LightTintColor"),
-            @"title": LGLocalized(@"prefs.control.light_tint_color"),
-            @"subtitle": LGLocalized(@"prefs.subtitle.light_tint_color"), @"default": lightTint
-        }];
-        [items addObject:@{
-            @"type": @"color", @"key": key(@"DarkTintColor"),
-            @"title": LGLocalized(@"prefs.control.dark_tint_color"),
-            @"subtitle": LGLocalized(@"prefs.subtitle.dark_tint_color"), @"default": darkTint
-        }];
-    }
-    if ([hostPrefix isEqualToString:@"CoverSheet"]) {
-        [items insertObject:LGSliderSetting(key(@"CornerRadius"),
-                                            LGLocalized(@"prefs.control.corner_radius"),
-                                            LGLocalized(@"prefs.subtitle.corner_radius"),
-                                            LGReadPreference(key(@"CornerRadius"),
-                                                             @(kLGCoverSheetCornerRadiusPoints)).doubleValue,
-                                            0.0, 200.0, 1)
-                      atIndex:2];
-    }
-    if ([hostPrefix isEqualToString:@"Notification"]) {
-        [items addObject:LGSettingControlledByKey(
-            LGMenuSetting(key(@"LabelColor"),
-                          LGLocalized(@"prefs.notification.label_color.title"),
-                          LGLocalized(@"prefs.notification.label_color.subtitle"),
-                          @"white",
-                          @[
-                              @{ @"value": @"white", @"title": LGLocalized(@"prefs.color.white") },
-                              @{ @"value": @"black", @"title": LGLocalized(@"prefs.color.black") },
-                          ]),
-            @"Notification.Enabled", @YES)];
-    }
-    return [items copy];
-}
-
-NSArray<NSDictionary *> *LGRendererItemsForHostPrefix(NSString *prefix) {
-    return LGRendererItemsForHostAndPreferencePrefix(prefix, prefix);
-}
-
 BOOL LGPrefsItemIsVisible(NSDictionary *item) {
     NSString *visibleKey = item[@"visible_key"];
     NSArray *visibleValues = item[@"visible_values"];
     if (!visibleKey.length || visibleValues.count == 0) return YES;
-
     id fallback = item[@"visible_default"];
     id storedValue = LGReadPreferenceObject(visibleKey, fallback);
     NSString *currentValue = nil;
@@ -609,530 +256,242 @@ BOOL LGPrefsItemIsVisible(NSDictionary *item) {
     } else if ([storedValue respondsToSelector:@selector(description)]) {
         currentValue = [storedValue description];
     }
-    if (!currentValue.length && [fallback isKindOfClass:NSString.class]) {
-        currentValue = fallback;
-    }
+    if (!currentValue.length && [fallback isKindOfClass:NSString.class]) { currentValue = fallback; }
     return currentValue.length && [visibleValues containsObject:currentValue];
 }
 
-static NSArray<NSDictionary *> *LGJoinItemGroups(NSArray<NSArray<NSDictionary *> *> *groups) {
-    NSMutableArray<NSDictionary *> *items = [NSMutableArray array];
-    for (NSArray<NSDictionary *> *group in groups) [items addObjectsFromArray:group];
+#pragma mark - Glass settings for one host
+
+static BOOL LGDockDefaultsToNoSpecular(void) {
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class] || scene.activationState != UISceneActivationStateForegroundActive) continue;
+        for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+            if (!window.isKeyWindow) continue;
+            return window.safeAreaInsets.top <= 20.0 && window.safeAreaInsets.bottom <= 0.0;
+        }
+    }
+    return NO;
+}
+static NSDictionary *LGGlassSlider(NSString *prefix, NSString *field, NSString *title, NSString *subtitle, CGFloat fallback, NSInteger decimals) {
+    NSArray<NSNumber *> *range = LGGlassParameterRange(field, nil);
+    return LGSliderSetting([prefix stringByAppendingFormat:@".%@", field], title, subtitle, fallback, range[0].doubleValue, range[1].doubleValue, decimals);
+}
+// slider with its own switch
+static NSDictionary *LGGlassToggleSlider(NSDictionary *slider, NSString *toggleKey, BOOL enabled) {
+    return LGItemWith(slider, @{@"type" : @"scale_override", @"toggle_key" : toggleKey, @"keys" : @[ toggleKey ], @"toggle_default" : @(enabled)});
+}
+static NSArray<NSDictionary *> *LGRendererItemsForHostAndPreferencePrefix(NSString *hostPrefix, NSString *prefix) {
+    const LGHostDefinition *host = LGHostDefinitionForPreferencePrefix(hostPrefix.UTF8String);
+    if (!host) return @[];
+    NSString * (^key)(NSString *) = ^NSString *(NSString *field) { return [prefix stringByAppendingFormat:@".%@", field]; };
+    BOOL (^is)(NSString *) = ^BOOL(NSString *name) { return [hostPrefix isEqualToString:name]; };
+    BOOL prefsControl = [hostPrefix hasPrefix:@"Prefs"];
+    BOOL scaled = prefsControl || [@[ @"Clock", @"TextLoupe", @"CoverSheet", @"TabBar", @"TabBarSelection" ] containsObject:hostPrefix];
+    NSString *specular = is(@"CoverSheet") || (is(@"Dock") && LGDockDefaultsToNoSpecular()) ? @"none" : host->specularOpacity <= 0.001 ? @"border" : @"glass";
+    NSArray<NSNumber *> *dispersionRange = LGGlassParameterRange(@"DispersionStrength", hostPrefix);
+    NSMutableArray<NSDictionary *> *items = [NSMutableArray arrayWithArray:@[
+        LGPanelSwitchSetting(key(@"Enabled"), @"prefs.control.enabled", @"prefs.subtitle.enabled", !is(@"AppIcons")),
+        LGGlassToggleSlider(LGGlassSlider(prefix, @"CustomScale", @"prefs.control.force_custom_scale", @"prefs.subtitle.force_custom_scale", prefsControl ? 1.50 : 1.00, 2),
+                            key(@"CustomScaleEnabled"), scaled),
+        LGGlassSlider(prefix, @"BezelWidth", @"prefs.control.bezel_width", @"prefs.subtitle.bezel_width", is(@"CoverSheet") ? LGDefaultDisplayBezelWidth() : host->bezelWidthPoints, 1),
+        LGGlassSlider(prefix, @"GlassThickness", @"prefs.control.glass_thickness", @"prefs.subtitle.glass_thickness", host->glassThickness, 1),
+        LGGlassSlider(prefix, @"RefractionScale", @"prefs.control.refraction", @"prefs.subtitle.refraction", host->refractionScale, 2),
+        LGGlassSlider(prefix, @"RefractiveIndex", @"prefs.control.refractive_index", @"prefs.subtitle.refractive_index", host->refractiveIndex, 2),
+        LGGlassToggleSlider(LGSliderSetting(key(@"DispersionStrength"), @"prefs.control.chromatic_dispersion", @"prefs.subtitle.chromatic_dispersion", host->dispersionStrength,
+                                            dispersionRange[0].doubleValue, dispersionRange[1].doubleValue, 1),
+                            key(@"DispersionEnabled"), is(@"QuickActions") ? LGDefaultQuickActionsDispersionEnabled : host->dispersionStrength > 0.001f),
+        @{
+            @"type" : @"segmented",
+            @"key" : key(@"SpecularMode"),
+            @"keys" : @[ key(@"SpecularEnabled") ],
+            @"legacy_key" : key(@"SpecularEnabled"),
+            @"title" : LGLocalized(@"prefs.control.specular"),
+            @"subtitle" : LGLocalized(@"prefs.subtitle.specular"),
+            @"default" : specular,
+            @"choices" : @[ LGChoice(@"none", @"prefs.specular.none"), LGChoice(@"border", @"prefs.specular.border"), LGChoice(@"glass", @"prefs.specular.glass") ],
+        },
+        LGGlassSlider(prefix, @"Blur", @"prefs.control.blur", @"prefs.subtitle.blur", host->blur, 1),
+    ]];
+    // ios 16+ has its own color picker
+    if (!is(@"AssistiveTouch") && !(is(@"Clock") && LGOSMajorVersion() >= 16)) {
+        [items addObject:LGColorSetting(key(@"LightTintColor"), @"prefs.control.light_tint_color", @"prefs.subtitle.light_tint_color", @(host->lightTintHex))];
+        [items addObject:LGColorSetting(key(@"DarkTintColor"), @"prefs.control.dark_tint_color", @"prefs.subtitle.dark_tint_color", @(host->darkTintHex))];
+    }
+    if (is(@"CoverSheet"))
+        [items insertObject:LGSliderSetting(key(@"CornerRadius"), @"prefs.control.corner_radius", @"prefs.subtitle.corner_radius", LGReadPreference(key(@"CornerRadius"), @(LGDefaultDisplayCornerRadius())).doubleValue, 0.0, 200.0, 1) atIndex:2];
+    if (is(@"Notification"))
+        [items addObject:LGItemWith(@{
+            @"type" : @"menu",
+            @"key" : key(@"LabelColor"),
+            @"title" : LGLocalized(@"prefs.notification.label_color.title"),
+            @"subtitle" : LGLocalized(@"prefs.notification.label_color.subtitle"),
+            @"default" : @"white",
+            @"choices" : @[ LGChoice(@"white", @"prefs.color.white"), LGChoice(@"black", @"prefs.color.black") ],
+        }, LGEnabledBy(@"Notification.Enabled"))];
     return items;
 }
-
-static NSDictionary *LGGlassBlurSetting(NSString *key, CGFloat fallback, NSInteger decimals) {
-    return LGSliderSetting(key, LGLocalized(@"prefs.control.blur"), LGLocalized(@"prefs.subtitle.blur"), fallback, [LGGlassParameterRange(@"Blur", nil)[0] doubleValue], [LGGlassParameterRange(@"Blur", nil)[1] doubleValue], decimals);
+NSArray<NSDictionary *> *LGRendererItemsForHostPrefix(NSString *prefix) {
+    return LGRendererItemsForHostAndPreferencePrefix(prefix, prefix);
+}
+// skips the enable switch
+static NSArray<NSDictionary *> *LGRendererItemsWithoutSwitch(NSString *hostPrefix, NSString *prefix) {
+    NSArray<NSDictionary *> *items = LGRendererItemsForHostAndPreferencePrefix(hostPrefix, prefix);
+    return items.count ? [items subarrayWithRange:NSMakeRange(1, items.count - 1)] : items;
 }
 
-static NSDictionary *LGGlassThicknessSetting(NSString *key, CGFloat fallback, NSInteger decimals) {
-    return LGSliderSetting(key, LGLocalized(@"prefs.control.glass_thickness"), LGLocalized(@"prefs.subtitle.glass_thickness"), fallback, [LGGlassParameterRange(@"GlassThickness", nil)[0] doubleValue], [LGGlassParameterRange(@"GlassThickness", nil)[1] doubleValue], decimals);
-}
-
-static NSDictionary *LGGlassRefractiveIndexSetting(NSString *key, CGFloat fallback, NSInteger decimals) {
-    return LGSliderSetting(key, LGLocalized(@"prefs.control.refractive_index"), LGLocalized(@"prefs.subtitle.refractive_index"), fallback, [LGGlassParameterRange(@"RefractiveIndex", nil)[0] doubleValue], [LGGlassParameterRange(@"RefractiveIndex", nil)[1] doubleValue], decimals);
-}
-
-static NSDictionary *LGGlassRefractionSetting(NSString *key, CGFloat fallback, NSInteger decimals) {
-    return LGSliderSetting(key, LGLocalized(@"prefs.control.refraction"), LGLocalized(@"prefs.subtitle.refraction"), fallback, [LGGlassParameterRange(@"RefractionScale", nil)[0] doubleValue], [LGGlassParameterRange(@"RefractionScale", nil)[1] doubleValue], decimals);
-}
-
-static NSDictionary *LGGlassSpecularSetting(NSString *key, CGFloat fallback, CGFloat min, CGFloat max, NSInteger decimals) {
-    (void)min; (void)max; (void)decimals;
-
-    NSString *enabledKey = [key hasSuffix:@".SpecularOpacity"]
-        ? [[key substringToIndex:key.length - @".SpecularOpacity".length]
-           stringByAppendingString:@".SpecularEnabled"]
-        : key;
-    NSString *modeKey = [enabledKey hasSuffix:@".SpecularEnabled"]
-        ? [[enabledKey substringToIndex:enabledKey.length - @".SpecularEnabled".length]
-           stringByAppendingString:@".SpecularMode"]
-        : [enabledKey stringByAppendingString:@".Mode"];
-    return @{
-        @"type": @"segmented",
-        @"key": modeKey,
-        @"keys": @[enabledKey],
-        @"legacy_key": enabledKey,
-        @"title": LGLocalized(@"prefs.control.specular"),
-        @"subtitle": LGLocalized(@"prefs.subtitle.specular"),
-        @"default": fallback <= 0.001 ? @"border" : @"glass",
-        @"choices": @[
-            @{ @"value": @"none", @"title": LGLocalized(@"prefs.specular.none") },
-            @{ @"value": @"border", @"title": LGLocalized(@"prefs.specular.border") },
-            @{ @"value": @"glass", @"title": LGLocalized(@"prefs.specular.glass") },
-        ],
-    };
-}
-
-NSDictionary *LGGlassQualitySetting(NSString *key, CGFloat fallback, CGFloat min, CGFloat max, NSInteger decimals) {
-    return LGSliderSetting(key,
-                           LGLocalized(@"prefs.control.quality"),
-                           LGLocalized(@"prefs.subtitle.quality"),
-                           fallback,
-                           min,
-                           MIN(max, kLGUniversalQualityMax),
-                           decimals);
-}
+#pragma mark - Pages with their own list
 
 NSDictionary *LGScaleBudgetSetting(void) {
-    return LGSliderSetting(@"Global.ScaleBudget",
-                           LGLocalized(@"prefs.control.scale_budget"),
-                           LGLocalized(@"prefs.subtitle.scale_budget"),
-                           8000.0, 1000.0, 32000.0, 0);
+    return LGSliderSetting(@"Global.ScaleBudget", @"prefs.control.scale_budget", @"prefs.subtitle.scale_budget", 8000.0, 1000.0, 32000.0, 0);
 }
-
-NSString *LGFormatSliderValue(CGFloat value, NSInteger decimals) {
-    return [NSString stringWithFormat:[NSString stringWithFormat:@"%%.%ldf", (long)decimals], value];
+NSDictionary *LGLiquiditySetting(void) {
+    return LGSliderSetting(@"Global.Liquidity", @"prefs.control.liquidity", @"prefs.subtitle.liquidity", 0.7, 0.1, 2.0, 2);
 }
-
-static NSString *LGSurfaceGroupSortTitle(NSArray<NSDictionary *> *items) {
-    for (NSDictionary *item in items) {
-        if ([item[@"type"] isEqualToString:@"section"]) {
-            NSString *title = item[@"title"];
-            if (title.length) return title;
-        }
-    }
-    NSString *title = items.firstObject[@"title"];
-    return title ?: @"";
-}
-
-static NSArray<NSDictionary *> *LGSurfaceItemsBySortingSectionGroups(NSArray<NSDictionary *> *items) {
-    NSMutableArray<NSDictionary *> *leadingItems = [NSMutableArray array];
-    NSMutableArray<NSArray<NSDictionary *> *> *groups = [NSMutableArray array];
-    NSMutableArray<NSDictionary *> *currentGroup = nil;
-    for (NSDictionary *item in items) {
-        if ([item[@"type"] isEqualToString:@"section"]) {
-            NSString *title = item[@"title"];
-            NSString *subtitle = item[@"subtitle"];
-            if (!title.length && !subtitle.length) {
-                if (currentGroup) {
-                    [currentGroup addObject:item];
-                } else {
-                    [leadingItems addObject:item];
-                }
-                continue;
-            }
-            if (currentGroup.count) {
-                [groups addObject:[currentGroup copy]];
-            }
-            currentGroup = [NSMutableArray arrayWithObject:item];
-            continue;
-        }
-        if (currentGroup) {
-            [currentGroup addObject:item];
-        } else {
-            [leadingItems addObject:item];
-        }
-    }
-    if (currentGroup.count) {
-        [groups addObject:[currentGroup copy]];
-    }
-
-    NSArray<NSArray<NSDictionary *> *> *sortedGroups = [groups sortedArrayUsingComparator:^NSComparisonResult(NSArray<NSDictionary *> *lhs,
-                                                                                                               NSArray<NSDictionary *> *rhs) {
-        NSString *leftTitle = LGSurfaceGroupSortTitle(lhs);
-        NSString *rightTitle = LGSurfaceGroupSortTitle(rhs);
-        NSComparisonResult result = [leftTitle localizedCaseInsensitiveCompare:rightTitle];
-        if (result != NSOrderedSame) return result;
-        return [leftTitle compare:rightTitle];
-    }];
-    NSMutableArray<NSDictionary *> *sortedItems = [leadingItems mutableCopy];
-    for (NSArray<NSDictionary *> *group in sortedGroups) {
-        [sortedItems addObjectsFromArray:group];
-    }
-    return [sortedItems copy];
-}
-
-NSArray<NSDictionary *> *LGDockItems(void) {
-    return LGRendererItemsForHostPrefix(@"Dock");
-}
-
 NSArray<NSDictionary *> *LGKeyboardItems(void) {
-    return LGJoinItemGroups(@[
+    return LGItemList(@[
         LGRendererItemsForHostPrefix(@"Keyboard"),
-        LGSettingsControlledByKey(@[
-            LGSwitchSetting(@"Keyboard.CustomFont.Enabled",
-                            LGLocalized(@"prefs.control.keyboard_custom_font"),
-                            LGLocalized(@"prefs.subtitle.keyboard_custom_font"),
-                            YES),
-            LGSectionSetting(LGLocalized(@"prefs.section.keyboard_geometry.title"),
-                             LGLocalized(@"prefs.section.keyboard_geometry.subtitle")),
-            LGSliderSetting(@"Keyboard.CornerRadius",
-                            LGLocalized(@"prefs.control.corner_radius"),
-                            LGLocalized(@"prefs.subtitle.corner_radius"),
-                            LGKeyboardDefaultCornerRadius, 0.0, 60.0, 1),
-            LGSliderSetting(@"Keyboard.KeyRadius",
-                            LGLocalized(@"prefs.control.keyboard_key_radius"),
-                            LGLocalized(@"prefs.subtitle.keyboard_key_radius"),
-                            LGKeyboardDefaultKeyRadius, 0.0, 23.0, 1),
-            LGSliderSetting(@"Keyboard.Overhang",
-                            LGLocalized(@"prefs.control.keyboard_overhang"),
-                            LGLocalized(@"prefs.subtitle.keyboard_overhang"),
-                            LGKeyboardDefaultOverhang, 0.0, 60.0, 1),
-        ], @"Keyboard.Enabled", @YES),
+        LGItemsWith(@[
+            LGSwitchSetting(@"Keyboard.CustomFont.Enabled", @"prefs.control.keyboard_custom_font", @"prefs.subtitle.keyboard_custom_font", YES),
+            LGSectionSetting(@"prefs.section.keyboard_geometry.title", @"prefs.section.keyboard_geometry.subtitle"),
+            LGSliderSetting(@"Keyboard.CornerRadius", @"prefs.control.corner_radius", @"prefs.subtitle.corner_radius", LGKeyboardDefaultCornerRadius, 0.0, 60.0, 1),
+            LGSliderSetting(@"Keyboard.KeyRadius", @"prefs.control.keyboard_key_radius", @"prefs.subtitle.keyboard_key_radius", LGKeyboardDefaultKeyRadius, 0.0, 23.0, 1),
+            LGSliderSetting(@"Keyboard.Overhang", @"prefs.control.keyboard_overhang", @"prefs.subtitle.keyboard_overhang", LGKeyboardDefaultOverhang, 0.0, 60.0, 1),
+        ], LGEnabledBy(@"Keyboard.Enabled")),
     ]);
 }
-
-NSArray<NSDictionary *> *LGFolderItems(void) {
-    return LGJoinItemGroups(@[
-        @[
-            LGSectionSetting(LGLocalized(@"prefs.section.folder_icons.title"), nil),
-        ],
-        LGRendererItemsForHostPrefix(@"FolderIcon"),
-        @[
-            LGSectionSetting(LGLocalized(@"prefs.section.folder_open.title"), nil),
-        ],
-        LGRendererItemsForHostPrefix(@"OpenFolder"),
-    ]);
-}
-
 NSArray<NSDictionary *> *LGAppIconItems(void) {
-    return LGJoinItemGroups(@[
-        @[
-            LGSectionSetting(LGLocalized(@"prefs.section.app_icons.title"), nil),
-        ],
-        LGRendererItemsForHostPrefix(@"AppIcons"),
-    ]);
+    return LGItemList(@[ LGSectionSetting(@"prefs.section.app_icons.title", nil), LGRendererItemsForHostPrefix(@"AppIcons") ]);
 }
-
-NSArray<NSDictionary *> *LGSearchPillItems(void) {
-    return LGRendererItemsForHostPrefix(@"SearchPill");
-}
-
-NSArray<NSDictionary *> *LGContextMenuItems(void) {
-    return LGRendererItemsForHostPrefix(@"ContextMenu");
-}
-
-static NSArray<NSDictionary *> *LGControlCenterFullscreenBackdropItems(BOOL includeSection) {
-    NSMutableArray<NSDictionary *> *items = [NSMutableArray array];
-    if (includeSection) {
-        [items addObject:LGSectionSetting(LGLocalized(@"prefs.section.control_center_fullscreen.title"), nil)];
-    }
-    [items addObject:LGSettingControlledByKey(
-        LGSliderSetting(@"ControlCenter.FullscreenBackdropBlurRadius",
-                        LGLocalized(@"prefs.control_center.fullscreen_backdrop_blur_radius.title"),
-                        LGLocalized(@"prefs.control_center.fullscreen_backdrop_blur_radius.subtitle"),
-                        8.0, 0.0, 50.0, 1),
-        @"ControlCenter.Enabled", @YES)];
-    [items addObject:LGSettingControlledByKey(@{
-        @"type": @"color",
-        @"key": @"ControlCenter.FullscreenBackdropDimColor",
-        @"title": LGLocalized(@"prefs.control_center.fullscreen_backdrop_dim_color.title"),
-        @"subtitle": LGLocalized(@"prefs.control_center.fullscreen_backdrop_dim_color.subtitle"),
-        @"default": @"#00000099"
-    }, @"ControlCenter.Enabled", @YES)];
-    return [items copy];
-}
-
 NSArray<NSDictionary *> *LGControlCenterItems(void) {
-    return LGJoinItemGroups(@[
+    return LGItemList(@[
         LGRendererItemsForHostPrefix(@"ControlCenter"),
-        LGControlCenterFullscreenBackdropItems(YES),
+        LGSectionSetting(@"prefs.section.control_center_fullscreen.title", nil),
+        LGItemsWith(@[
+            LGSliderSetting(@"ControlCenter.FullscreenBackdropBlurRadius", @"prefs.control_center.fullscreen_backdrop_blur_radius.title", @"prefs.control_center.fullscreen_backdrop_blur_radius.subtitle", 8.0, 0.0, 50.0, 1),
+            LGColorSetting(@"ControlCenter.FullscreenBackdropDimColor", @"prefs.control_center.fullscreen_backdrop_dim_color.title", @"prefs.control_center.fullscreen_backdrop_dim_color.subtitle", @"#00000099"),
+        ], LGEnabledBy(@"ControlCenter.Enabled")),
     ]);
 }
-
-static NSArray<NSDictionary *> *LGClockDateFormatItems(void) {
-    NSMutableDictionary *enabled =
-        [LGSwitchSetting(@"Lockscreen.Clock.DateFormat.Enabled",
-                         LGLocalized(@"prefs.control.date_format_enabled"),
-                         LGLocalized(@"prefs.subtitle.date_format_enabled"),
-                         YES) mutableCopy];
-    enabled[@"controls_following_panel"] = @YES;
-    return @[
-        LGSectionSetting(LGLocalized(@"prefs.section.lockscreen_date_label.title"),
-                         LGLocalized(@"prefs.section.lockscreen_date_label.subtitle")),
-        enabled.copy,
-        LGSettingControlledByKey(@{
-            @"type": @"string",
-            @"key": @"Lockscreen.Clock.DateFormat.Format",
-            @"title": LGLocalized(@"prefs.control.date_format"),
-            @"subtitle": LGLocalized(@"prefs.subtitle.date_format"),
-            @"default": @"",
-            @"placeholder": @"EEE MMM d",
-        }, @"Lockscreen.Clock.DateFormat.Enabled", @YES),
-    ];
-}
-
 NSArray<NSDictionary *> *LGClockItems(void) {
-    NSInteger maximumFPS = UIScreen.mainScreen.maximumFramesPerSecond;
-    NSMutableArray<NSDictionary *> *rendererItems = [NSMutableArray array];
-    for (NSDictionary *item in LGRendererItemsForHostPrefix(@"Clock")) {
-        if (![item[@"key"] isEqualToString:@"Clock.SpecularMode"])
-            [rendererItems addObject:item];
-    }
-    [rendererItems insertObject:LGSliderSetting(@"Clock.FPS",
-                                                LGLocalized(@"prefs.control.clock_fps_limit"),
-                                                LGLocalized(@"prefs.subtitle.clock_fps_limit"),
-                                                maximumFPS, 1.0, maximumFPS, 0)
-                     atIndex:0];
-    return LGJoinItemGroups(@[
+    NSInteger maximumFPS = LGMainScreen().maximumFramesPerSecond;
+    NSMutableArray<NSDictionary *> *rendererItems = [LGRendererItemsForHostPrefix(@"Clock") mutableCopy];
+    [rendererItems filterUsingPredicate:[NSPredicate predicateWithFormat:@"key != 'Clock.SpecularMode'"]];
+    return LGItemList(@[
+        LGSliderSetting(@"Clock.FPS", @"prefs.control.clock_fps_limit", @"prefs.subtitle.clock_fps_limit", maximumFPS, 1.0, maximumFPS, 0),
         rendererItems,
-        LGClockDateFormatItems(),
+        LGSectionSetting(@"prefs.section.lockscreen_date_label.title", @"prefs.section.lockscreen_date_label.subtitle"),
+        LGPanelSwitchSetting(@"Lockscreen.Clock.DateFormat.Enabled", @"prefs.control.date_format_enabled", @"prefs.subtitle.date_format_enabled", YES),
+        LGItemWith(LGStringSetting(@"Lockscreen.Clock.DateFormat.Format", @"prefs.control.date_format", @"prefs.subtitle.date_format", @"EEE MMM d"), LGEnabledBy(@"Lockscreen.Clock.DateFormat.Enabled")),
     ]);
 }
-
 NSArray<NSDictionary *> *LGTabBarItems(void) {
-    NSMutableArray<NSDictionary *> *items = [NSMutableArray arrayWithObject:
-        LGKeyedNavSetting(@"TabBar.Exclusions",
-                          LGLocalized(@"prefs.tab_bar.exclusions.title"),
-                          LGLocalized(@"prefs.tab_bar.exclusions.subtitle"),
-                          @"editTabBarExclusions")];
-    NSArray<NSArray<NSString *> *> *groups = @[
-        @[@"TabBar", LGLocalized(@"prefs.surface.tab_bar.title")],
-        @[@"TabBarSelection", LGLocalized(@"prefs.surface.tab_bar_selection.title")],
-    ];
-    for (NSArray<NSString *> *group in groups) {
-        [items addObject:LGSectionSetting(group[1], nil)];
-        NSArray<NSDictionary *> *rendererItems = LGRendererItemsForHostPrefix(group[0]);
-        if ([group[0] isEqualToString:@"TabBarSelection"])
-            rendererItems = LGSettingsControlledByKey(rendererItems, @"TabBar.Enabled", @YES);
-        [items addObjectsFromArray:rendererItems];
-    }
-    return items.copy;
+    return LGItemList(@[
+        LGKeyedNavSetting(@"TabBar.Exclusions", @"prefs.tab_bar.exclusions.title", @"prefs.tab_bar.exclusions.subtitle", @"editTabBarExclusions"),
+        LGSectionSetting(@"prefs.surface.tab_bar.title", nil),
+        LGRendererItemsForHostPrefix(@"TabBar"),
+        LGSectionSetting(@"prefs.surface.tab_bar_selection.title", nil),
+        LGItemsWith(LGRendererItemsForHostPrefix(@"TabBarSelection"), LGEnabledBy(@"TabBar.Enabled")),
+    ]);
 }
-
 NSArray<NSDictionary *> *LGNavigationBarItems(void) {
-    return LGJoinItemGroups(@[
-        @[
-            LGKeyedNavSetting(@"NavigationBar.Exclusions",
-                              LGLocalized(@"prefs.navigation_bar.exclusions.title"),
-                              LGLocalized(@"prefs.navigation_bar.exclusions.subtitle"),
-                              @"editNavigationBarExclusions"),
-        ],
-        @[
-            LGSectionSetting(LGLocalized(@"prefs.navigation_bar.top_fade.section"), nil),
-            LGSettingControlledByKey(
-                LGSwitchSetting(@"NavigationBar.TopFade.Enabled",
-                                LGLocalized(@"prefs.navigation_bar.top_fade.title"),
-                                LGLocalized(@"prefs.navigation_bar.top_fade.subtitle"), YES),
-                @"SettingsControls.Enabled", @YES),
-        ],
-        @[
-            LGSectionSetting(LGLocalized(@"prefs.navigation_bar.text_buttons.section"),
-                             LGLocalized(@"prefs.navigation_bar.text_buttons.subtitle")),
-        ],
-        LGSettingsControlledByKey(LGRendererItemsForHostPrefix(@"PrefsButton"),
-                                  @"SettingsControls.Enabled", @YES),
+    return LGItemList(@[
+        LGKeyedNavSetting(@"NavigationBar.Exclusions", @"prefs.navigation_bar.exclusions.title", @"prefs.navigation_bar.exclusions.subtitle", @"editNavigationBarExclusions"),
+        LGSectionSetting(@"prefs.navigation_bar.top_fade.section", nil),
+        LGSwitchSetting(@"NavigationBar.TopFade.Enabled", @"prefs.navigation_bar.top_fade.title", @"prefs.navigation_bar.top_fade.subtitle", YES),
+        LGSectionSetting(@"prefs.navigation_bar.text_buttons.section", @"prefs.navigation_bar.text_buttons.subtitle"),
+        LGRendererItemsForHostPrefix(@"PrefsButton"),
     ]);
 }
-
-NSArray<NSDictionary *> *LGLockscreenItems(void) {
-    return LGJoinItemGroups(@[
-        @[
-            LGSectionSetting(LGLocalized(@"prefs.section.lockscreen_notifications.title"), nil),
-        ],
-        LGRendererItemsForHostPrefix(@"Notification"),
-        @[
-            LGSectionSetting(LGLocalized(@"prefs.section.lockscreen_quick_actions.title"), nil),
-        ],
-        LGRendererItemsForHostPrefix(@"QuickActions"),
-        @[
-            LGSectionSetting(LGLocalized(@"prefs.section.lockscreen_passcode.title"), nil),
-        ],
-        LGRendererItemsForHostPrefix(@"Passcode"),
-        @[
-            LGSectionSetting(LGLocalized(@"prefs.section.lockscreen_clock.title"), nil),
-        ],
-        LGClockItems(),
-    ]);
-}
-
-NSArray<NSDictionary *> *LGAppLibraryItems(void) {
-    return LGJoinItemGroups(@[
-        @[
-            LGSectionSetting(LGLocalized(@"prefs.section.category_pods.title"), nil),
-        ],
-        LGRendererItemsForHostPrefix(@"AppLibrary"),
-        @[
-            LGSectionSetting(LGLocalized(@"prefs.section.search_field.title"), nil),
-        ],
-        LGRendererItemsForHostPrefix(@"AppLibSearch"),
-    ]);
-}
-
 NSArray<NSDictionary *> *LGWidgetItems(void) {
-    return LGJoinItemGroups(@[
+    return LGItemList(@[
         LGRendererItemsForHostPrefix(@"Widgets"),
-        @[
-            LGKeyedNavSetting(@"RWB.ThirdPartyBundleIDs",
-                              LGLocalized(@"prefs.misc.rwb_third_party.title"),
-                              LGLocalized(@"prefs.misc.rwb_third_party.subtitle"),
-                              @"editThirdPartyAppRWB"),
-        ],
+        LGSectionSetting(@"prefs.section.widgets_rwb.title", nil),
+        LGPanelSwitchSetting(@"RWB.Enabled", @"prefs.widgets.use_rwb.title", @"prefs.widgets.use_rwb.subtitle", YES),
+        LGKeyedNavSetting(@"RWB.ThirdPartyBundleIDs", @"prefs.misc.rwb_third_party.title", @"prefs.misc.rwb_third_party.subtitle", @"editThirdPartyAppRWB"),
     ]);
 }
-
-NSArray<NSDictionary *> *LGHomescreenItems(void) {
-    NSMutableArray<NSDictionary *> *rendererItems = [NSMutableArray array];
-    [rendererItems addObject:LGSectionSetting(LGLocalized(@"prefs.section.dock.title"), nil)];
-    [rendererItems addObjectsFromArray:LGDockItems()];
-    [rendererItems addObjectsFromArray:LGFolderItems()];
-    [rendererItems addObjectsFromArray:LGAppIconItems()];
-    [rendererItems addObject:LGSectionSetting(LGLocalized(@"prefs.section.context_menu.title"), nil)];
-    [rendererItems addObjectsFromArray:LGContextMenuItems()];
-    [rendererItems addObject:LGSectionSetting(LGLocalized(@"prefs.section.alerts.title"), nil)];
-    [rendererItems addObjectsFromArray:LGRendererItemsForHostPrefix(@"Alerts")];
-    [rendererItems addObject:LGSectionSetting(LGLocalized(@"prefs.section.banner.title"), nil)];
-    [rendererItems addObjectsFromArray:LGRendererItemsForHostPrefix(@"Banner")];
-    [rendererItems addObject:LGSectionSetting(LGLocalized(@"prefs.section.control_center.title"), nil)];
-    [rendererItems addObjectsFromArray:LGRendererItemsForHostPrefix(@"ControlCenter")];
-    [rendererItems addObjectsFromArray:LGControlCenterFullscreenBackdropItems(NO)];
-    [rendererItems addObject:LGSectionSetting(LGLocalized(@"prefs.section.search_pill.title"), nil)];
-    [rendererItems addObjectsFromArray:LGSearchPillItems()];
-    [rendererItems addObject:LGSectionSetting(LGLocalized(@"prefs.section.spotlight.title"), nil)];
-    [rendererItems addObjectsFromArray:LGRendererItemsForHostPrefix(@"Spotlight")];
-    [rendererItems addObject:LGSectionSetting(LGLocalized(@"prefs.section.widgets.title"), nil)];
-    [rendererItems addObjectsFromArray:LGWidgetItems()];
-    return LGSurfaceItemsBySortingSectionGroups(rendererItems);
+static NSArray<NSDictionary *> *LGGlobalControlItems(NSString *key, NSString *host, NSString *title, NSString *subtitle) {
+    return LGItemList(@[ LGSectionSetting(title, subtitle), LGPanelSwitchSetting(key, @"prefs.control.enabled", subtitle, YES), LGRendererItemsWithoutSwitch(host, host) ]);
 }
-
-NSArray<NSDictionary *> *LGAllSurfaceItems(void) {
-    NSMutableArray<NSDictionary *> *all = [NSMutableArray array];
-    [all addObject:LGSwitchSetting(@"Global.Enabled", LGLocalized(@"prefs.control.enabled"), LGLocalized(@"prefs.subtitle.global_enabled"), NO)];
-    [all addObject:LGScaleBudgetSetting()];
-    [all addObjectsFromArray:LGHomescreenItems()];
-    [all addObjectsFromArray:LGLockscreenItems()];
-    [all addObjectsFromArray:LGAppLibraryItems()];
-    return [all copy];
+NSArray<NSDictionary *> *LGGlobalControlsItems(void) {
+    return LGItemList(@[
+        LGKeyedNavSetting(@"GlobalControls.Exclusions", @"prefs.global_controls.exclusions.title", @"prefs.global_controls.exclusions.subtitle", @"editGlobalControlsExclusions"),
+        LGGlobalControlItems(@"GlobalControls.Switches.Enabled", @"PrefsSwitch", @"prefs.global_controls.switches.title", @"prefs.global_controls.switches.subtitle"),
+        LGGlobalControlItems(@"GlobalControls.Sliders.Enabled", @"PrefsSlider", @"prefs.global_controls.sliders.title", @"prefs.global_controls.sliders.subtitle"),
+        LGGlobalControlItems(@"GlobalControls.Segmented.Enabled", @"PrefsSegment", @"prefs.global_controls.segmented.title", @"prefs.global_controls.segmented.subtitle"),
+    ]);
 }
-
 NSArray<NSDictionary *> *LGPrefsSettingsItems(void) {
     return @[
-        LGMenuSetting(kLGPrefsLanguageKey,
-                      LGLocalized(@"prefs.misc.language.title"),
-                      @"",
-                      @"en",
-                      LGAvailableLanguageChoices()),
-        LGSpacerSetting(2.0, 0.0),
-        LGAboutContentSetting(),
+        @{@"type" : @"menu", @"key" : kLGPrefsLanguageKey, @"title" : LGLocalized(@"prefs.misc.language.title"), @"subtitle" : @"", @"default" : @"en", @"choices" : LGAvailableLanguageChoices()},
+        @{@"type" : @"section", @"title" : @"", @"subtitle" : @"", @"height" : @2.0, @"after_spacing" : @0.0},
+        @{@"type" : @"about_content"},
     ];
 }
-
-NSArray<NSDictionary *> *LGGlobalControlsItems(void) {
-    NSMutableArray<NSDictionary *> *items = [NSMutableArray arrayWithObject:
-        LGKeyedNavSetting(@"GlobalControls.Exclusions",
-                          LGLocalized(@"prefs.global_controls.exclusions.title"),
-                          LGLocalized(@"prefs.global_controls.exclusions.subtitle"),
-                          @"editGlobalControlsExclusions")];
-    NSArray<NSArray<NSString *> *> *groups = @[
-        @[@"GlobalControls.Switches.Enabled", @"PrefsSwitch",
-          LGLocalized(@"prefs.global_controls.switches.title"),
-          LGLocalized(@"prefs.global_controls.switches.subtitle")],
-        @[@"GlobalControls.Sliders.Enabled", @"PrefsSlider",
-          LGLocalized(@"prefs.global_controls.sliders.title"),
-          LGLocalized(@"prefs.global_controls.sliders.subtitle")],
-        @[@"GlobalControls.Segmented.Enabled", @"PrefsSegment",
-          LGLocalized(@"prefs.global_controls.segmented.title"),
-          LGLocalized(@"prefs.global_controls.segmented.subtitle")],
-    ];
-    for (NSArray<NSString *> *group in groups) {
-        [items addObject:LGSectionSetting(group[2], group[3])];
-        NSMutableDictionary *enabled = [LGGlassEnabledSetting(group[0], YES) mutableCopy];
-        enabled[@"subtitle"] = group[3];
-        [items addObject:enabled.copy];
-        NSArray<NSDictionary *> *rendererItems = LGRendererItemsForHostPrefix(group[1]);
-        if (rendererItems.count > 1) {
-            [items addObjectsFromArray:[rendererItems subarrayWithRange:
-                NSMakeRange(1, rendererItems.count - 1)]];
-        }
-    }
-    return items.copy;
-}
-
 NSArray<NSDictionary *> *LGMoreOptionsItems(void) {
-    NSMutableArray<NSDictionary *> *items = [NSMutableArray arrayWithArray:@[
-        LGSectionSetting(LGLocalized(@"prefs.misc.options_section.title"),
-                         LGLocalized(@"prefs.misc.options_section.subtitle"))]];
-    [items addObject:@{
-        @"type": @"segmented",
-        @"key": @"Renderer.SpecularType",
-        @"title": LGLocalized(@"prefs.control.specular_type"),
-        @"default": @"ios26",
-        @"choices": @[
-            @{ @"value": @"ios26", @"title": LGLocalized(@"prefs.specular.ios26") },
-            @{ @"value": @"ios27", @"title": LGLocalized(@"prefs.specular.ios27") },
-        ],
-    }];
-    [items addObject:@{
-        @"type": @"nav",
-        @"title": LGLocalized(@"prefs.custom_views.title"),
-        @"subtitle": LGLocalized(@"prefs.custom_views.subtitle"),
-        @"surface_identifier": LGPrefsSurfaceCustomViews,
-    }];
-    [items addObject:LGSettingControlledByKey(
-        LGSwitchSetting(@"SettingsControls.Enabled",
-                        LGLocalized(@"prefs.misc.settings_controls.title"),
-                        LGLocalized(@"prefs.misc.settings_controls.subtitle"),
-                        YES),
-        @"Global.Enabled",
-        @NO)];
-    NSString *specularType = LGReadPreferenceObject(@"Renderer.SpecularType", @"ios26");
-    if (![specularType isEqualToString:@"ios27"]) {
-        [items addObject:LGSectionSetting(LGLocalized(@"prefs.section.motion_highlights.title"),
-                                          LGLocalized(@"prefs.section.motion_highlights.subtitle"))];
-        [items addObject:LGSwitchSetting(@"Specular.Motion.Enabled",
-                                         LGLocalized(@"prefs.control.motion_highlights"),
-                                         LGLocalized(@"prefs.subtitle.motion_highlights"),
-                                         NO)];
-        [items addObject:LGSliderSetting(@"Specular.Motion.Sensitivity",
-                                         LGLocalized(@"prefs.control.motion_highlights_sensitivity"),
-                                         LGLocalized(@"prefs.subtitle.motion_highlights_sensitivity"),
-                                         2.0,
-                                         0.0,
-                                         8.0,
-                                         2)];
-    }
-    [items addObject:LGSectionSetting(@"", @"")];
-    [items addObject:LGSectionSetting(LGLocalized(@"prefs.misc.import_export_section.title"),
-                                      LGLocalized(@"prefs.misc.import_export_section.subtitle"))];
-    [items addObject:LGNavSetting(LGLocalized(@"prefs.misc.export_prefs.title"),
-                                  LGLocalized(@"prefs.misc.export_prefs.subtitle"),
-                                  @"exportPreferences")];
-    [items addObject:LGNavSetting(LGLocalized(@"prefs.misc.import_prefs.title"),
-                                  LGLocalized(@"prefs.misc.import_prefs.subtitle"),
-                                  @"importPreferences")];
-    [items addObject:LGSectionSetting(@"", @"")];
-    [items addObject:LGSwitchSetting(@"Debug.Logging.Enabled",
-                                     LGLocalized(@"prefs.misc.debug_logging.title"),
-                                     LGLocalized(@"prefs.misc.debug_logging.subtitle"),
-                                     NO)];
-    [items addObject:LGNavSetting(LGLocalized(@"prefs.misc.export_logs.title"),
-                                  @"",
-                                  @"exportLogs")];
-
-    return [items copy];
+    return LGItemList(@[
+        LGSectionSetting(@"prefs.misc.options_section.title", @"prefs.misc.options_section.subtitle"),
+        @{
+            @"type" : @"segmented",
+            @"key" : @"Renderer.SpecularType",
+            @"reload_on_change" : @YES,
+            @"title" : LGLocalized(@"prefs.control.specular_type"),
+            @"default" : LGDefaultSpecularType,
+            @"choices" : @[ LGChoice(@"ios26", @"prefs.specular.ios26"), LGChoice(@"ios27", @"prefs.specular.ios27") ],
+        },
+        LGSliderSetting(@"Specular.Brightness", @"prefs.control.specular_brightness", @"prefs.subtitle.specular_brightness", 1.0, 0.0, 2.0, 2),
+        @{
+            @"type" : @"segmented",
+            @"key" : @"Battery.IconStyle",
+            @"title" : LGLocalized(@"prefs.control.battery_icon"),
+            @"default" : @"ios26",
+            @"choices" : @[ LGChoice(@"stock", @"prefs.battery.stock"), LGChoice(@"ios26", @"iOS 26"), LGChoice(@"ios27", @"iOS 27") ],
+        },
+        @{@"type" : @"nav", @"title" : LGLocalized(@"prefs.custom_views.title"), @"subtitle" : LGLocalized(@"prefs.custom_views.subtitle"), @"surface_identifier" : LGPrefsSurfaceCustomViews},
+        LGItemWith(LGSwitchSetting(@"SettingsControls.Enabled", @"prefs.misc.settings_controls.title", @"prefs.misc.settings_controls.subtitle", YES), LGEnabledBy(@"Global.Enabled")),
+        LGItemsWith(@[
+            LGSectionSetting(@"prefs.section.motion_highlights.title", @"prefs.section.motion_highlights.subtitle"),
+            LGSwitchSetting(@"Specular.Motion.Enabled", @"prefs.control.motion_highlights", @"prefs.subtitle.motion_highlights", NO),
+            LGSliderSetting(@"Specular.Motion.Sensitivity", @"prefs.control.motion_highlights_sensitivity", @"prefs.subtitle.motion_highlights_sensitivity", 2.0, 0.0, 8.0, 2),
+        ], @{@"visible_key" : @"Renderer.SpecularType", @"visible_values" : @[ @"ios26" ], @"visible_default" : LGDefaultSpecularType}),
+        LGSectionSetting(nil, nil),
+        LGSectionSetting(@"prefs.misc.import_export_section.title", @"prefs.misc.import_export_section.subtitle"),
+        LGNavSetting(@"prefs.misc.export_prefs.title", @"prefs.misc.export_prefs.subtitle", @"exportPreferences"),
+        LGNavSetting(@"prefs.misc.import_prefs.title", @"prefs.misc.import_prefs.subtitle", @"importPreferences"),
+        LGSectionSetting(@"prefs.misc.logging_section.title", nil),
+        LGSwitchSetting(@"Debug.Logging.Enabled", @"prefs.misc.debug_logging.title", @"prefs.misc.debug_logging.subtitle", NO),
+        LGNavSetting(@"prefs.misc.export_logs.title", nil, @"exportLogs:"),
+    ]);
 }
 
+#pragma mark - Custom view rules
+
+static NSString *LGRuleKey(NSString *ruleID, NSString *field) {
+    return [NSString stringWithFormat:@"CustomViews.Rule.%@.%@", ruleID ?: @"", field];
+}
 NSArray<NSDictionary *> *LGCustomViewsItems(void) {
     NSMutableArray<NSDictionary *> *items = [NSMutableArray arrayWithArray:@[
-        LGSectionSetting(LGLocalized(@"prefs.custom_views.general.title"),
-                         LGLocalized(@"prefs.custom_views.general.subtitle")),
-        LGSwitchSetting(@"CustomViews.Enabled", LGLocalized(@"prefs.control.enabled"),
-                        LGLocalized(@"prefs.custom_views.enabled.subtitle"), NO),
-        LGSectionSetting(@"", @""),
-        @{ @"type": @"nav", @"title": LGLocalized(@"prefs.custom_views.add_rule.title"),
-           @"subtitle": LGLocalized(@"prefs.custom_views.add_rule.subtitle"),
-           @"action": @"addCustomViewRule:" },
+        LGSectionSetting(@"prefs.custom_views.general.title", @"prefs.custom_views.general.subtitle"),
+        LGSwitchSetting(@"CustomViews.Enabled", @"prefs.control.enabled", @"prefs.custom_views.enabled.subtitle", NO),
+        LGSectionSetting(nil, nil),
+        LGNavSetting(@"prefs.custom_views.add_rule.title", @"prefs.custom_views.add_rule.subtitle", @"addCustomViewRule:"),
     ]];
-    NSArray<NSString *> *ruleIDs = LGCustomViewRuleIDs();
-    NSUInteger visibleIndex = 0;
-    for (NSString *ruleID in ruleIDs) {
-        NSString *prefix = [@"CustomViews.Rule." stringByAppendingString:ruleID];
-        if ([LGReadPreferenceObject([prefix stringByAppendingString:@".APIHiddenFromPrefs"], @NO) boolValue]) continue;
-        visibleIndex++;
-        NSString *name = LGReadPreferenceObject([prefix stringByAppendingString:@".Name"], @"");
-        NSString *target = LGReadPreferenceObject([prefix stringByAppendingString:@".TargetClass"], @"");
+    long index = 0;
+    for (NSString *ruleID in LGCustomViewRuleIDs()) {
+        if ([LGReadPreferenceObject(LGRuleKey(ruleID, @"APIHiddenFromPrefs"), @NO) boolValue]) continue;
+        index++;
+        NSString *name = LGReadPreferenceObject(LGRuleKey(ruleID, @"Name"), @"");
+        NSString *target = LGReadPreferenceObject(LGRuleKey(ruleID, @"TargetClass"), @"");
         [items addObject:@{
-            @"type": @"nav",
-            @"title": name.length ? name : [NSString stringWithFormat:LGLocalized(@"prefs.custom_views.rule_format"), (long)visibleIndex],
-            @"subtitle": target.length ? target : LGLocalized(@"prefs.custom_views.rule_empty.subtitle"),
-            @"action": @"openCustomViewRule:",
-            @"rule_id": ruleID,
+            @"type" : @"nav",
+            @"title" : name.length ? name : [NSString stringWithFormat:LGLocalized(@"prefs.custom_views.rule_format"), index],
+            @"subtitle" : target.length ? target : LGLocalized(@"prefs.custom_views.rule_empty.subtitle"),
+            @"action" : @"openCustomViewRule:",
+            @"rule_id" : ruleID,
         }];
     }
     return items;
 }
-
 NSArray<NSString *> *LGCustomViewRuleIDs(void) {
     id stored = LGReadPreferenceObject(@"CustomViews.RuleIDs", @[]);
     if (![stored isKindOfClass:NSArray.class]) return @[];
@@ -1144,127 +503,68 @@ NSArray<NSString *> *LGCustomViewRuleIDs(void) {
     }
     return ids.array;
 }
-
 NSString *LGCreateCustomViewRule(void) {
     NSString *ruleID = NSUUID.UUID.UUIDString.lowercaseString;
-    NSMutableArray<NSString *> *ids = [LGCustomViewRuleIDs() mutableCopy];
-    [ids addObject:ruleID];
+    NSArray<NSString *> *ids = [LGCustomViewRuleIDs() arrayByAddingObject:ruleID];
     LGWritePreferenceObject(@"CustomViews.RuleIDs", ids);
-    NSString *prefix = [@"CustomViews.Rule." stringByAppendingString:ruleID];
-    LGWritePreferenceObject([prefix stringByAppendingString:@".Enabled"], @YES);
-    LGWritePreferenceObject([prefix stringByAppendingString:@".Name"],
-                            [NSString stringWithFormat:LGLocalized(@"prefs.custom_views.rule_format"), (long)ids.count]);
+    LGWritePreferenceObject(LGRuleKey(ruleID, @"Enabled"), @YES);
+    LGWritePreferenceObject(LGRuleKey(ruleID, @"Name"), [NSString stringWithFormat:LGLocalized(@"prefs.custom_views.rule_format"), (long)ids.count]);
     return ruleID;
 }
-
 void LGDeleteCustomViewRule(NSString *ruleID) {
-    if (!ruleID.length) return;
-    NSString *nonRemovableKey = [NSString stringWithFormat:@"CustomViews.Rule.%@.APINonRemovable", ruleID];
-    if ([LGReadPreferenceObject(nonRemovableKey, @NO) boolValue]) return;
+    if (!ruleID.length || [LGReadPreferenceObject(LGRuleKey(ruleID, @"APINonRemovable"), @NO) boolValue]) return;
     NSMutableArray<NSString *> *ids = [LGCustomViewRuleIDs() mutableCopy];
     [ids removeObject:ruleID];
     LGWritePreferenceObject(@"CustomViews.RuleIDs", ids);
     for (NSString *key in LGCustomViewRuleKeys(ruleID)) LGRemovePreference(key);
-    LGRemovePreference([[@"CustomViews.Rule." stringByAppendingString:ruleID]
-        stringByAppendingString:@".CornerRadius"]);
 }
-
 NSArray<NSString *> *LGAllCustomViewPreferenceKeys(void) {
-    NSMutableArray<NSString *> *keys = [NSMutableArray arrayWithObjects:
-        @"CustomViews.Enabled", @"CustomViews.RuleIDs", nil];
-    for (NSString *ruleID in LGCustomViewRuleIDs())
-        [keys addObjectsFromArray:LGCustomViewRuleKeys(ruleID)];
+    NSMutableArray<NSString *> *keys = [NSMutableArray arrayWithObjects:@"CustomViews.Enabled", @"CustomViews.RuleIDs", nil];
+    for (NSString *ruleID in LGCustomViewRuleIDs()) [keys addObjectsFromArray:LGCustomViewRuleKeys(ruleID)];
     return keys;
 }
-
 NSArray<NSDictionary *> *LGCustomViewRuleItems(NSString *ruleID) {
     NSString *prefix = [@"CustomViews.Rule." stringByAppendingString:ruleID ?: @""];
-    NSString *(^key)(NSString *) = ^NSString *(NSString *suffix) {
-        return [NSString stringWithFormat:@"%@.%@", prefix, suffix];
-    };
-    NSMutableArray<NSDictionary *> *items = [NSMutableArray arrayWithArray:@[
-        @{ @"type": @"string", @"key": key(@"Name"),
-           @"title": LGLocalized(@"prefs.custom_views.rule_name.title"),
-           @"subtitle": LGLocalized(@"prefs.custom_views.rule_name.subtitle"),
-           @"default": @"", @"placeholder": LGLocalized(@"prefs.custom_views.rule_name.placeholder") },
-        LGSwitchSetting(key(@"Enabled"), LGLocalized(@"prefs.control.enabled"),
-                        LGLocalized(@"prefs.custom_views.rule_enabled.subtitle"), YES),
-        LGSectionSetting(LGLocalized(@"prefs.custom_views.class_filters.title"),
-                         LGLocalized(@"prefs.custom_views.class_filters.subtitle")),
-    ]];
-    NSArray<NSArray<NSString *> *> *fields = @[
-        @[@"TargetClass", @"prefs.custom_views.target_class.title", @"MTMaterialView"],
-        @[@"ParentClass", @"prefs.custom_views.parent_class.title", @""],
-        @[@"GrandparentClass", @"prefs.custom_views.grandparent_class.title", @""],
-        @[@"AncestorClass", @"prefs.custom_views.ancestor_class.title", @""],
-        @[@"ChildClass", @"prefs.custom_views.child_class.title", @""],
-        @[@"GrandchildClass", @"prefs.custom_views.grandchild_class.title", @""],
-        @[@"DescendantClass", @"prefs.custom_views.descendant_class.title", @""],
-        @[@"SiblingClass", @"prefs.custom_views.sibling_class.title", @""],
-    ];
-    for (NSArray<NSString *> *field in fields) {
-        [items addObject:@{
-            @"type": @"string", @"key": key(field[0]),
-            @"title": LGLocalized(field[1]), @"subtitle": @"",
-            @"default": @"", @"placeholder": field[2],
-        }];
-    }
-    [items addObjectsFromArray:@[
-        LGSwitchSetting(key(@"ClearBackground"),
-                        LGLocalized(@"prefs.custom_views.clear_background.title"),
-                        LGLocalized(@"prefs.custom_views.clear_background.subtitle"), YES),
-        LGSectionSetting(LGLocalized(@"prefs.custom_views.appearance.title"),
-                         LGLocalized(@"prefs.custom_views.appearance.subtitle")),
-    ]];
-    NSArray<NSDictionary *> *rendererItems =
-        LGRendererItemsForHostAndPreferencePrefix(@"CustomViews", prefix);
-    if (rendererItems.count > 1) {
-        NSArray<NSDictionary *> *sharedItems = [rendererItems subarrayWithRange:
-            NSMakeRange(1, rendererItems.count - 1)];
-        [items addObjectsFromArray:sharedItems];
-    }
-    NSString *nonRemovableKey = key(@"APINonRemovable");
-    if (![LGReadPreferenceObject(nonRemovableKey, @NO) boolValue]) {
-        [items addObjectsFromArray:@[
-            LGSectionSetting(@"", @""),
-            LGNavSetting(LGLocalized(@"prefs.custom_views.delete_rule.title"),
-                         LGLocalized(@"prefs.custom_views.delete_rule.subtitle"),
-                         @"deleteCustomViewRule"),
-        ]];
-    }
-    return items;
+    BOOL removable = ![LGReadPreferenceObject(LGRuleKey(ruleID, @"APINonRemovable"), @NO) boolValue];
+    return LGItemList(@[
+        LGStringSetting(LGRuleKey(ruleID, @"Name"), @"prefs.custom_views.rule_name.title", @"prefs.custom_views.rule_name.subtitle", LGLocalized(@"prefs.custom_views.rule_name.placeholder")),
+        LGSwitchSetting(LGRuleKey(ruleID, @"Enabled"), @"prefs.control.enabled", @"prefs.custom_views.rule_enabled.subtitle", YES),
+        LGSectionSetting(@"prefs.custom_views.class_filters.title", @"prefs.custom_views.class_filters.subtitle"),
+        LGStringSetting(LGRuleKey(ruleID, @"TargetClass"), @"prefs.custom_views.target_class.title", nil, @"MTMaterialView"),
+        LGStringSetting(LGRuleKey(ruleID, @"ParentClass"), @"prefs.custom_views.parent_class.title", nil, @""),
+        LGStringSetting(LGRuleKey(ruleID, @"GrandparentClass"), @"prefs.custom_views.grandparent_class.title", nil, @""),
+        LGStringSetting(LGRuleKey(ruleID, @"AncestorClass"), @"prefs.custom_views.ancestor_class.title", nil, @""),
+        LGStringSetting(LGRuleKey(ruleID, @"ChildClass"), @"prefs.custom_views.child_class.title", nil, @""),
+        LGStringSetting(LGRuleKey(ruleID, @"GrandchildClass"), @"prefs.custom_views.grandchild_class.title", nil, @""),
+        LGStringSetting(LGRuleKey(ruleID, @"DescendantClass"), @"prefs.custom_views.descendant_class.title", nil, @""),
+        LGStringSetting(LGRuleKey(ruleID, @"SiblingClass"), @"prefs.custom_views.sibling_class.title", nil, @""),
+        LGSwitchSetting(LGRuleKey(ruleID, @"ClearBackground"), @"prefs.custom_views.clear_background.title", @"prefs.custom_views.clear_background.subtitle", YES),
+        LGSectionSetting(@"prefs.custom_views.appearance.title", @"prefs.custom_views.appearance.subtitle"),
+        LGRendererItemsWithoutSwitch(@"CustomViews", prefix),
+        removable ? @[ LGSectionSetting(nil, nil), LGNavSetting(@"prefs.custom_views.delete_rule.title", @"prefs.custom_views.delete_rule.subtitle", @"deleteCustomViewRule") ] : @[],
+    ]);
 }
+
+#pragma mark - Export, import, reset
 
 NSString *LGExportPreferencesJSONString(void) {
     NSMutableDictionary *preferences = [NSMutableDictionary dictionary];
-    for (NSString *key in LGExportablePreferenceKeys()) {
-        id value = LGReadPreferenceObject(key, nil);
-        if (!value) continue;
-        preferences[key] = value;
+    NSMutableArray<NSString *> *keys = [LGAllCustomViewPreferenceKeys() mutableCopy];
+    for (NSDictionary *item in LGItemList(@[ LGAllSurfaceItems(), LGMoreOptionsItems(), LGPrefsSettingsItems() ])) {
+        if (item[@"key"]) [keys addObject:item[@"key"]];
+        [keys addObjectsFromArray:item[@"keys"] ?: @[]];
     }
-
-    NSMutableDictionary *payload = [NSMutableDictionary dictionary];
-    payload[@"format"] = @"liquidass-prefs";
-    payload[@"version"] = @"1";
-    payload[@"preferences"] = preferences;
-    NSString *languageCode = LGCurrentPrefsLanguageCode();
-    if (languageCode.length) {
-        payload[@"ui_language"] = languageCode;
-    }
-
-    NSData *data = [NSJSONSerialization dataWithJSONObject:payload
-                                                   options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys
-                                                     error:nil];
-    if (!data) return nil;
-    return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    for (NSString *key in keys) preferences[key] = LGReadPreferenceObject(key, nil);
+    NSDictionary *payload = @{@"format" : @"liquidass-prefs", @"version" : @"1", @"preferences" : preferences, @"ui_language" : LGCurrentPrefsLanguageCode()};
+    NSData *data = [NSJSONSerialization dataWithJSONObject:payload options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys error:nil];
+    return data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
 }
-
 static BOOL LGImportRuleIDsValid(id value) {
     if (![value isKindOfClass:NSArray.class]) return NO;
-    for (id identifier in value) if (!LGCustomViewIdentifierIsValid(identifier)) return NO;
+    for (id identifier in value)
+        if (!LGCustomViewIdentifierIsValid(identifier)) return NO;
     return YES;
 }
-
 static BOOL LGImportValueValid(id value, NSDictionary *item) {
     if (value == NSNull.null) return YES;
     NSString *type = item[@"type"];
@@ -1272,7 +572,8 @@ static BOOL LGImportValueValid(id value, NSDictionary *item) {
     if ([type isEqual:@"list"] || [type isEqual:@"string_array"]) {
         if ([type isEqual:@"list"] && [value isKindOfClass:NSString.class]) return YES;
         if (![value isKindOfClass:NSArray.class]) return NO;
-        for (id entry in value) if (![entry isKindOfClass:NSString.class]) return NO;
+        for (id entry in value)
+            if (![entry isKindOfClass:NSString.class]) return NO;
         return YES;
     }
     if ([type isEqual:@"dictionary"]) {
@@ -1284,8 +585,7 @@ static BOOL LGImportValueValid(id value, NSDictionary *item) {
         double number = [value doubleValue];
         if ([type isEqual:@"switch"]) return number == 0 || number == 1;
         if ([value isEqual:item[@"default"]]) return YES;
-        return (!item[@"min"] || number >= [item[@"min"] doubleValue]) &&
-               (!item[@"max"] || number <= [item[@"max"] doubleValue]);
+        return (!item[@"min"] || number >= [item[@"min"] doubleValue]) && (!item[@"max"] || number <= [item[@"max"] doubleValue]);
     }
     if (![value isKindOfClass:NSString.class]) return NO;
     if ([type isEqual:@"color"]) {
@@ -1295,184 +595,89 @@ static BOOL LGImportValueValid(id value, NSDictionary *item) {
     }
     if (item[@"values"]) return [item[@"values"] containsObject:value];
     if (item[@"choices"]) {
-        for (NSDictionary *choice in item[@"choices"]) if ([choice[@"value"] isEqual:value]) return YES;
+        for (NSDictionary *choice in item[@"choices"])
+            if ([choice[@"value"] isEqual:value]) return YES;
         return NO;
     }
     return YES;
 }
-
+// known keys only
 static NSDictionary *LGImportPreferenceSchema(NSArray<NSString *> *incomingRuleIDs) {
     NSMutableDictionary *schema = [NSMutableDictionary dictionary];
-    for (NSArray *items in @[LGAllSurfaceItems(), LGMoreOptionsItems(), LGPrefsSettingsItems()]) {
+    void (^add)(NSArray<NSDictionary *> *) = ^(NSArray<NSDictionary *> *items) {
         for (NSDictionary *item in items) {
             NSString *key = item[@"key"];
-            if (key.length) schema[key] = [key hasSuffix:@".Exclusions"] ? @{@"type": @"list"} : item;
-            for (NSString *extra in item[@"keys"] ?: @[])
-                schema[extra] = @{@"type": @"switch", @"default": @YES};
+            if (key) schema[key] = [key hasSuffix:@".Exclusions"] ? @{@"type" : @"list"} : item;
+            for (NSString *extra in item[@"keys"]) schema[extra] = @{@"type" : @"switch", @"default" : @YES};
         }
-    }
-    schema[@"CustomViews.Enabled"] = @{@"type": @"switch", @"default": @NO};
-    schema[@"Global.Liquidity"] = LGSliderSetting(@"Global.Liquidity",
-        LGLocalized(@"prefs.control.liquidity"), LGLocalized(@"prefs.subtitle.liquidity"), 1.0, 0.1, 2.0, 2);
-    schema[@"CustomViews.RuleIDs"] = @{@"type": @"rule_ids"};
-    NSMutableOrderedSet *ids = [NSMutableOrderedSet orderedSetWithArray:LGCustomViewRuleIDs()];
+    };
+    add(LGItemList(@[ LGAllSurfaceItems(), LGMoreOptionsItems(), LGPrefsSettingsItems() ]));
+    schema[@"CustomViews.Enabled"] = @{@"type" : @"switch", @"default" : @NO};
+    schema[@"CustomViews.RuleIDs"] = @{@"type" : @"rule_ids"};
+    NSMutableOrderedSet<NSString *> *ids = [NSMutableOrderedSet orderedSetWithArray:LGCustomViewRuleIDs()];
     [ids addObjectsFromArray:incomingRuleIDs ?: @[]];
-    for (NSString *identifier in ids) {
-        NSString *prefix = [@"CustomViews.Rule." stringByAppendingString:identifier];
-        for (NSDictionary *item in LGRendererItemsForHostAndPreferencePrefix(@"CustomViews", prefix)) {
-            NSString *key = item[@"key"];
-            if (key) schema[key] = item;
-            for (NSString *extra in item[@"keys"] ?: @[]) schema[extra] = @{@"type": @"switch", @"default": @YES};
-        }
-        for (NSString *suffix in LGCustomViewDefaultConfiguration(@"").allKeys)
-            schema[[prefix stringByAppendingFormat:@".%@", suffix]] = LGCustomViewFieldMetadata(suffix);
-        for (NSString *suffix in @[@"APIManaged", @"APINonRemovable", @"APIHiddenFromPrefs", @"SpecularEnabled"])
-            schema[[prefix stringByAppendingFormat:@".%@", suffix]] = @{@"type": @"switch", @"default": @NO};
-        schema[[prefix stringByAppendingString:@".APIUserOverrides"]] = @{@"type": @"string_array"};
-        schema[[prefix stringByAppendingString:@".APIDefaults"]] = @{@"type": @"dictionary"};
-        schema[[prefix stringByAppendingString:@".Quality"]] = @{@"type": @"slider", @"default": @1, @"min": @0.1, @"max": @1.5};
+    for (NSString *ruleID in ids) {
+        add(LGRendererItemsForHostAndPreferencePrefix(@"CustomViews", [@"CustomViews.Rule." stringByAppendingString:ruleID]));
+        for (NSString *field in LGCustomViewDefaultConfiguration(@"")) schema[LGRuleKey(ruleID, field)] = LGCustomViewFieldMetadata(field);
+        for (NSString *field in @[ @"APIManaged", @"APINonRemovable", @"APIHiddenFromPrefs", @"SpecularEnabled" ]) schema[LGRuleKey(ruleID, field)] = @{@"type" : @"switch", @"default" : @NO};
+        schema[LGRuleKey(ruleID, @"APIUserOverrides")] = @{@"type" : @"string_array"};
+        schema[LGRuleKey(ruleID, @"APIDefaults")] = @{@"type" : @"dictionary"};
+        schema[LGRuleKey(ruleID, @"Quality")] = @{@"type" : @"slider", @"default" : @1, @"min" : @0.1, @"max" : @1.5};
     }
     return schema;
 }
-
+static BOOL LGImportFailed(NSError **error, NSInteger code, NSString *message) {
+    if (error) *error = [NSError errorWithDomain:@"dylv.liquidass.prefs" code:code userInfo:@{NSLocalizedDescriptionKey : message}];
+    return NO;
+}
 BOOL LGImportPreferencesJSONString(NSString *jsonString, NSError **error) {
-    if (!jsonString.length) {
-        if (error) {
-            *error = [NSError errorWithDomain:@"dylv.liquidass.prefs"
-                                         code:1
-                                     userInfo:@{NSLocalizedDescriptionKey: LGLocalized(@"prefs.import_prefs.error_empty")}];
-        }
-        return NO;
-    }
-
+    NSString *empty = LGLocalized(@"prefs.import_prefs.error_empty"), *invalid = LGLocalized(@"prefs.import_prefs.error_invalid");
+    if (!jsonString.length) return LGImportFailed(error, 1, empty);
     NSData *data = [jsonString dataUsingEncoding:NSUTF8StringEncoding];
-    if (!data) {
-        if (error) {
-            *error = [NSError errorWithDomain:@"dylv.liquidass.prefs"
-                                         code:2
-                                     userInfo:@{NSLocalizedDescriptionKey: LGLocalized(@"prefs.import_prefs.error_invalid")}];
-        }
-        return NO;
-    }
-
+    if (!data) return LGImportFailed(error, 2, invalid);
     NSDictionary *payload = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-    if (![payload isKindOfClass:[NSDictionary class]]) {
-        if (error) {
-            *error = [NSError errorWithDomain:@"dylv.liquidass.prefs"
-                                         code:3
-                                     userInfo:@{NSLocalizedDescriptionKey: LGLocalized(@"prefs.import_prefs.error_invalid")}];
-        }
-        return NO;
-    }
-
-    NSString *format = payload[@"format"];
-    NSString *version = payload[@"version"];
-    if (![format isKindOfClass:[NSString class]] ||
-        ![format isEqualToString:@"liquidass-prefs"] ||
-        ![version isKindOfClass:[NSString class]] ||
-        ![version isEqualToString:@"1"]) {
-        if (error) {
-            *error = [NSError errorWithDomain:@"dylv.liquidass.prefs"
-                                         code:6
-                                     userInfo:@{NSLocalizedDescriptionKey: LGLocalized(@"prefs.import_prefs.error_invalid")}];
-        }
-        return NO;
-    }
-
+    if (![payload isKindOfClass:NSDictionary.class]) return LGImportFailed(error, 3, invalid);
+    if (![payload[@"format"] isEqual:@"liquidass-prefs"] || ![payload[@"version"] isEqual:@"1"]) return LGImportFailed(error, 6, invalid);
     NSDictionary *preferences = payload[@"preferences"];
-    if (![preferences isKindOfClass:[NSDictionary class]]) {
-        if (error) {
-            *error = [NSError errorWithDomain:@"dylv.liquidass.prefs"
-                                         code:4
-                                     userInfo:@{NSLocalizedDescriptionKey: LGLocalized(@"prefs.import_prefs.error_invalid")}];
-        }
-        return NO;
-    }
-
+    if (![preferences isKindOfClass:NSDictionary.class]) return LGImportFailed(error, 4, invalid);
     id ruleIDs = preferences[@"CustomViews.RuleIDs"];
-    if (ruleIDs && ruleIDs != NSNull.null && !LGImportRuleIDsValid(ruleIDs)) {
-        if (error) *error = [NSError errorWithDomain:@"dylv.liquidass.prefs" code:7
-            userInfo:@{NSLocalizedDescriptionKey: LGLocalized(@"prefs.import_prefs.error_invalid")}];
-        return NO;
-    }
+    if (ruleIDs && ruleIDs != NSNull.null && !LGImportRuleIDsValid(ruleIDs)) return LGImportFailed(error, 7, invalid);
     NSDictionary *schema = LGImportPreferenceSchema([ruleIDs isKindOfClass:NSArray.class] ? ruleIDs : nil);
+    NSMutableArray<NSString *> *known = [NSMutableArray array];
     for (NSString *key in preferences) {
         if (!schema[key]) continue;
-        if (!LGImportValueValid(preferences[key], schema[key])) {
-            if (error) *error = [NSError errorWithDomain:@"dylv.liquidass.prefs" code:7
-                userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithFormat:@"%@: %@",
-                    key, LGLocalized(@"prefs.import_prefs.error_invalid")]}];
-            return NO;
-        }
+        if (!LGImportValueValid(preferences[key], schema[key])) return LGImportFailed(error, 7, [NSString stringWithFormat:@"%@: %@", key, invalid]);
+        [known addObject:key];
     }
-    NSSet<NSString *> *allowedKeys = [NSSet setWithArray:schema.allKeys];
-    __block NSUInteger importedCount = 0;
-    [preferences enumerateKeysAndObjectsUsingBlock:^(id key, id obj, BOOL *stop) {
-        (void)stop;
-        if (![key isKindOfClass:[NSString class]]) return;
-        if (![allowedKeys containsObject:key]) return;
-        if (!obj || obj == [NSNull null]) {
-            LGRemovePreference(key);
-        } else {
-            LGWritePreferenceObject(key, obj);
-        }
-        importedCount += 1;
-    }];
-
-    if (importedCount == 0) {
-        if (error) {
-            *error = [NSError errorWithDomain:@"dylv.liquidass.prefs"
-                                         code:5
-                                     userInfo:@{NSLocalizedDescriptionKey: LGLocalized(@"prefs.import_prefs.error_empty")}];
-        }
-        return NO;
-    }
+    if (!known.count) return LGImportFailed(error, 5, empty);
+    for (NSString *key in known) LGStagePreference(key, preferences[key] == NSNull.null ? nil : preferences[key]);
     NSString *languageCode = payload[@"ui_language"];
-    if ([languageCode isKindOfClass:[NSString class]] && languageCode.length) {
-        LGSetCurrentPrefsLanguageCode(languageCode);
-    }
-
-    [[NSNotificationCenter defaultCenter] postNotificationName:kLGPrefsUIRefreshNotification object:nil];
-    [[NSNotificationCenter defaultCenter] postNotificationName:kLGPrefsLanguageChangedNotification object:nil];
+    if ([languageCode isKindOfClass:NSString.class] && languageCode.length) LGSetCurrentPrefsLanguageCode(languageCode);
+    LGPost(kLGPrefsUIRefreshNotification);
+    LGPost(kLGPrefsLanguageChangedNotification);
     return YES;
 }
-
+static BOOL LGRemoveResettablePreferences(NSArray *keys) {
+    BOOL removed = NO;
+    for (id key in keys) {
+        if (![key isKindOfClass:NSString.class] || ![key length] || [key isEqualToString:@"Global.Enabled"] || [key hasPrefix:kLGDynamicDefaultPrefix]) continue;
+        LGRemovePreference(key);
+        removed = YES;
+    }
+    return removed;
+}
 void LGResetAllPreferences(void) {
 #if TARGET_OS_SIMULATOR
     NSArray *keys = [NSDictionary dictionaryWithContentsOfFile:LGPreferencesPath()].allKeys;
 #else
-    CFArrayRef allKeys = CFPreferencesCopyKeyList((__bridge CFStringRef)LGPrefsDomain,
-                                                  kCFPreferencesCurrentUser,
-                                                  kCFPreferencesAnyHost);
-    NSArray *keys = CFBridgingRelease(allKeys);
+    NSArray *keys = CFBridgingRelease(CFPreferencesCopyKeyList((__bridge CFStringRef)LGPrefsDomain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost));
 #endif
-    for (id key in keys) {
-        if (![key isKindOfClass:[NSString class]]) continue;
-        if ([(NSString *)key isEqualToString:@"Global.Enabled"]) continue;
-        if ([(NSString *)key hasPrefix:kLGDynamicDefaultPrefix]) continue;
-        LGRemovePreference((NSString *)key);
-    }
-    [LGPrefsUIStateDefaults() removeObjectForKey:kLGPrefsLanguageKey];
-    LGSynchronizeSurfaceStateDefaults();
-    [[NSNotificationCenter defaultCenter] postNotificationName:kLGPrefsUIRefreshNotification object:nil];
-    [[NSNotificationCenter defaultCenter] postNotificationName:kLGPrefsLanguageChangedNotification object:nil];
+    LGRemoveResettablePreferences(keys);
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:kLGPrefsLanguageKey];
+    [NSUserDefaults.standardUserDefaults synchronize];
+    LGPost(kLGPrefsUIRefreshNotification);
+    LGPost(kLGPrefsLanguageChangedNotification);
 }
-
 void LGResetPreferencesForKeys(NSArray<NSString *> *keys) {
-    if (![keys isKindOfClass:[NSArray class]] || keys.count == 0) return;
-
-    NSMutableOrderedSet<NSString *> *uniqueKeys = [NSMutableOrderedSet orderedSet];
-    for (id key in keys) {
-        if (![key isKindOfClass:[NSString class]]) continue;
-        if (![(NSString *)key length]) continue;
-        if ([(NSString *)key isEqualToString:@"Global.Enabled"]) continue;
-        if ([(NSString *)key hasPrefix:kLGDynamicDefaultPrefix]) continue;
-        [uniqueKeys addObject:(NSString *)key];
-    }
-    if (uniqueKeys.count == 0) return;
-
-    for (NSString *key in uniqueKeys) {
-        LGRemovePreference(key);
-    }
-    [[NSNotificationCenter defaultCenter] postNotificationName:kLGPrefsUIRefreshNotification object:nil];
+    if (LGRemoveResettablePreferences(keys)) LGPost(kLGPrefsUIRefreshNotification);
 }

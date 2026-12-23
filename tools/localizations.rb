@@ -8,9 +8,10 @@ ROOT = File.expand_path("..", __dir__)
 RESOURCES = File.join(ROOT, "LiquidAssPrefs", "Resources")
 ENGLISH = File.join(RESOURCES, "Localizable.strings")
 LOCALES = ([ENGLISH] + Dir.glob(File.join(RESOURCES, "*.lproj", "Localizable.strings"))).sort.freeze
-SOURCE_GLOBS = %w[**/*.h **/*.m **/*.mm **/*.x **/*.xm].freeze
+SOURCE_GLOBS = %w[**/*.h **/*.m **/*.mm **/*.x **/*.xm **/*.inc].freeze
 ENTRY_PATTERN = /^\s*"((?:\\.|[^"])*)"\s*=\s*"((?:\\.|[^"])*)"\s*;\s*(?:\/\/.*)?$/
-REFERENCE_PATTERN = /LGLocalized\s*\(\s*@"((?:\\.|[^"])*)"\s*\)/m
+SOURCE_TOKEN_PATTERN = %r{//[^\r\n]*|/\*.*?\*/|'(?:\\.|[^'\\\r\n])*'|"((?:\\.|[^"\\\r\n])*)"}m
+SOURCE_KEY_PATTERN = /\A(?:prefs|alert)\.[\w.-]+\z/
 
 Entry = Struct.new(:key, :value, :line_number)
 
@@ -40,8 +41,8 @@ def source_references
     Dir.glob(File.join(ROOT, pattern)).each do |path|
       next if path.include?("/.theos/")
 
-      File.read(path, encoding: "UTF-8").scan(REFERENCE_PATTERN) do |match|
-        references << match.first
+      File.read(path, encoding: "UTF-8").scan(SOURCE_TOKEN_PATTERN) do |literal,|
+        references << literal if literal && SOURCE_KEY_PATTERN.match?(literal)
       end
     end
   end
@@ -75,7 +76,7 @@ def validate(verbose: true)
 
   unless missing_english.empty?
     failed = true
-    missing_english.sort.each { |key| warn "ERROR missimg english key: #{key}" }
+    missing_english.sort.each { |key| warn "ERROR missing english key: #{key}" }
   end
 
   unless dead_english.empty?
@@ -120,14 +121,14 @@ def clean_file(path, allowed_keys)
     should_remove
   end
 
-  contents = output.join.gsub(/\n{3,}/, "\n\n")
-  contents << "\n" unless contents.end_with?("\n")
+  return removed if removed.empty?
+
   temporary = "#{path}.tmp.#{$$}"
-  File.write(temporary, contents, mode: "w", encoding: "UTF-8")
+  File.write(temporary, output.join, mode: "w", encoding: "UTF-8")
   File.rename(temporary, path)
   removed
 ensure
-  FileUtils.rm_f(temporary) if defined?(temporary)
+  FileUtils.rm_f(temporary) if temporary
 end
 
 def clean
@@ -137,10 +138,8 @@ def clean
   removed_total += removed.length
   puts "#{relative(ENGLISH)}: removed #{removed.length} dead keys"
 
-  english_entries, = parse_strings(ENGLISH)
-  english_keys = english_entries.map(&:key).to_set
   LOCALES.drop(1).each do |path|
-    removed = clean_file(path, english_keys)
+    removed = clean_file(path, references)
     removed_total += removed.length
     puts "#{relative(path)}: removed #{removed.length} obsolete keys"
   end
@@ -200,8 +199,8 @@ def usage
   <<~TEXT
     Usage: tools/localizations.rb COMMAND [PATH]
 
-      validate                 see if stuff are correct
-      clean                    remove unused english keys and translated keys
+      validate                 check localization keys against source
+      clean                    remove keys absent from source
       sync                     add missing locale keys using english values
       export-template [PATH]   export active english strings to PATH, or stdout
   TEXT

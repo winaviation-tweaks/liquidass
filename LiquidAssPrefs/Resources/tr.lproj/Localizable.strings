@@ -10,7 +10,6 @@
 "prefs.control.refraction" = "Kırılma";
 "prefs.control.chromatic_dispersion" = "Kromatik Sapma";
 "prefs.control.specular" = "Yansıma Vurgusu";
-"prefs.control.quality" = "Kalite";
 "prefs.control.motion_highlights" = "Hareket Vurguları";
 "prefs.control.motion_highlights_sensitivity" = "Hareket Hassasiyeti";
 "prefs.notification.label_color.title" = "Etiket Rengi";
@@ -28,7 +27,6 @@
 "prefs.subtitle.refraction" = "Cam görünümünün arkasındaki arka plan bükülmesi.";
 "prefs.subtitle.chromatic_dispersion" = "Bu yüzeydeki kırılan ışığı hafif kırmızı, yeşil ve mavi efektlere ayırır.";
 "prefs.subtitle.specular" = "Bu cam yüzeyinde dinamik kenar vurgularını gösterir.";
-"prefs.subtitle.quality" = "Cam görünümü için doku ölçeklendirmesi. Düşük değerler performansı artırır ancak görsel kaliteyi düşürür.";
 "prefs.subtitle.motion_highlights" = "Cam kenarını cihaz pusulasına göre döndürün.";
 "prefs.subtitle.motion_highlights_sensitivity" = "Cihaz pusulasının vurguyu ne kadar güçlü yönlendireceği.";
 "prefs.subtitle.global_enabled" = "Tüm yüzeyler için ana anahtar.";
@@ -56,7 +54,6 @@
 "prefs.app_icons_warning.title" = "Uygulama Simgeleri Etkinleştirilsin mi?";
 "prefs.app_icons_warning.body" = "Uygulama simgelerini etkinleştirmenin ÇOK FAZLA kasmaya (lag) neden olabileceğini unutmayın. Bu yüzey etkinken kasma sorunlarından şikayet etmeyin, teşekkürler.\n\nAyrıca bu yüzey yalnızca şeffaf simge paketleriyle (örneğin timbovill imzalı Liquid glAss) birlikte kullanılmak üzere tasarlanmıştır, aktif bir simge paketiniz yoksa bu yüzeyi etkinleştirmeyin.";
 "prefs.app_icons_warning.confirm" = "Etkinleştir";
-"prefs.button.more" = "Daha Fazla";
 "prefs.button.respring" = "Respring";
 "prefs.button.later" = "Daha Sonra";
 "prefs.button.reopen_settings" = "Yeniden Aç";
@@ -69,7 +66,7 @@
 "prefs.reset_confirm.surface_body_format" = "Bu işlem %@ ögesine ait tüm ayarları varsayılana sıfırlayacaktır. Devam etmek istiyor musunuz?";
 "prefs.respring_confirm.title" = "Respring'i Onayla";
 "prefs.respring_confirm.body" = "Şimdi respring yapmak istiyor musunuz? Devam ederseniz çalışan arka plan uygulamaları veya işlemleri kapanabilir.";
-"prefs.import_prefs.error_invalid" = "Pano geçerli bir LiquidAss tercih verisi içermiyor.";
+"prefs.import_prefs.error_invalid" = "Pano geçerli bir Liquid (Gl)ass tercih verisi içermiyor.";
 "prefs.import_prefs.error_empty" = "İçe aktarılan tercih verisi boş.";
 "prefs.import_prefs.error_read" = "Seçilen tercih dosyası okunamadı.";
 "prefs.import_prefs.success" = "Tercihler içe aktarıldı. Bazı değişiklikler için hâlâ respring gerekebilir.";
@@ -83,17 +80,11 @@
 
 "prefs.hero.eyebrow" = "Bundan daha kötüsü yok...";
 "prefs.hero.subtitle" = "Şimdiye kadar yapılmış en absürt tweak.";
-"prefs.surface.homescreen.title" = "Ana Ekran";
-"prefs.surface.homescreen.subtitle" = "Ana ekranla ilgili yüzeyler için cam denetimleri.";
-"prefs.surface.lockscreen.title" = "Kilit Ekranı";
-"prefs.surface.lockscreen.subtitle" = "Kilit ekranıyla ilgili yüzeyler için cam denetimleri.";
 "prefs.section.lockscreen_notifications.title" = "Bildirimler";
 "prefs.section.banner.title" = "Banner'lar";
 "prefs.section.lockscreen_quick_actions.title" = "Hızlı Eylemler";
 "prefs.section.lockscreen_passcode.title" = "Parola";
 "prefs.section.lockscreen_clock.title" = "Saat";
-"prefs.surface.app_library.title" = "Uygulama Arşivi";
-"prefs.surface.app_library.subtitle" = "Uygulama Arşivi ile ilgili yüzeyler için cam denetimleri.";
 "prefs.surface.surfaces.title" = "Yüzeyler";
 "prefs.surface.surfaces.subtitle" = "Tüm Liquid Glass yüzeylerine göz atın ve ayarlayın.";
 "prefs.surface.group.home.title" = "Ana Ekran";
@@ -109,11 +100,8 @@
 "prefs.surface.tab_bar.title" = "Sekme Çubuğu";
 "prefs.surface.tab_bar_selection.title" = "Seçim Merceği";
 "prefs.surface.assistive_touch.title" = "AssistiveTouch";
-"prefs.surface.assistive_touch.subtitle" = "AssistiveTouch likit cam düğmesini özelleştirin";
 "prefs.surface.volume_hud.title" = "Ses Seviyesi HUD'ı";
-"prefs.surface.volume_hud.subtitle" = "Yan çubuk esnek ses kaydırıcısı";
 "prefs.surface.pill_hud.title" = "Kapsül HUD'ları";
-"prefs.surface.pill_hud.subtitle" = "Sessiz, zil sesi ve Rahatsız Etme uyarısı kapsülleri";
 "prefs.misc.respring.title" = "Respring";
 "prefs.misc.respring.subtitle" = "SpringBoard'u yeniden başlatın";
 "prefs.misc.exit_safe_mode.title" = "Güvenli Moddan Çık";
@@ -123,6 +111,9 @@
 "prefs.misc.about.title" = "Daha Fazla Seçenek";
 "prefs.misc.about.subtitle" = "Ek denetimler ve gelişmiş tercihler.";
 "prefs.misc.prefs_settings.title" = "Hakkında";
+"prefs.about.credits.title" = "Emeği Geçenler";
+"prefs.about.credits.author" = "Yazar";
+"prefs.about.credits.contributors" = "Katkıda Bulunanlar";
 "prefs.misc.prefs_settings.subtitle" = "Dil, sürüm detayları, bağış vb.";
 "prefs.misc.options_section.title" = "Ekstralar";
 "prefs.misc.options_section.subtitle" = "Deneysel özellikler ve diğer şeyler.";
@@ -163,8 +154,9 @@
 "prefs.subtitle.keyboard_key_radius" = "Klavye tuşları işlenirken kullanılan köşe yarıçapı.";
 "prefs.control.keyboard_overhang" = "Çıkıntı";
 "prefs.subtitle.keyboard_overhang" = "Tahmin çubuğu gizlendiğinde klavyenin üzerinde ayrılan ekstra yükseklik.";
+"prefs.misc.logging_section.title" = "Günlük Kaydı";
 "prefs.misc.debug_logging.title" = "Hata Ayıklama Günlüğü";
-"prefs.misc.debug_logging.subtitle" = "liquidglass.log dosyasına ayrıntılı teşhis verileri yazar. Bir sorunu çözmeye çalışmıyorsanız kapalı bırakın.";
+"prefs.misc.debug_logging.subtitle" = "/var/mobile/Library/Accessibility/lg-*.log dosyasına ayrıntılı teşhis verileri yazar. Bir sorunu çözmeye çalışmıyorsanız kapalı bırakın.";
 "prefs.misc.export_logs.title" = "Günlükleri Dışa Aktar";
 "prefs.export_logs.none" = "Kaydedilmiş günlük bulunamadı.";
 "prefs.control.bezel_width" = "Çerçeve Genişliği";
@@ -219,6 +211,14 @@
 "prefs.custom_views.rule_enabled.subtitle" = "Enable this match rule.";
 "prefs.custom_views.class_filters.title" = "Class Filters";
 "prefs.custom_views.class_filters.subtitle" = "Target a view, then filter by its view or view controller hierarchy.";
+"prefs.custom_views.target_class.title" = "Hedef sınıf";
+"prefs.custom_views.parent_class.title" = "Üst öğe sınıfı";
+"prefs.custom_views.grandparent_class.title" = "Üst öğe sınıfı (2. düzey)";
+"prefs.custom_views.ancestor_class.title" = "Ata öğe sınıfı";
+"prefs.custom_views.child_class.title" = "Alt öğe sınıfı";
+"prefs.custom_views.grandchild_class.title" = "Alt öğe sınıfı (2. düzey)";
+"prefs.custom_views.descendant_class.title" = "Alt soy öğe sınıfı";
+"prefs.custom_views.sibling_class.title" = "Kardeş öğe sınıfı";
 "prefs.custom_views.clear_background.title" = "Suppress Target";
 "prefs.custom_views.clear_background.subtitle" = "Hide the matched view and replace it with glass.";
 "prefs.custom_views.appearance.title" = "Appearance";
@@ -233,7 +233,25 @@
 "prefs.misc.support.warning.title" = "Warning";
 "prefs.misc.support.warning.body" = "Don't join if you're too sensitive, this is an unfiltered server with barely any rules.";
 "prefs.surface.text_loupe.title" = "Text Loupe";
-"prefs.surface.text_loupe.subtitle" = "Glass for the text cursor magnifier";
 "prefs.app_list.search" = "Search";
 "prefs.app_list.unavailable" = "Could not load installed apps. Existing selections are still available.";
 "prefs.save.error.title" = "Could not save changes";
+
+/* TODO: Translate synced English fallback strings. */
+"prefs.control.battery_icon" = "Battery Icon";
+"prefs.battery.stock" = "Stock";
+"prefs.section.widgets_rwb.title" = "Remove Widget Background";
+"prefs.widgets.use_rwb.title" = "Use RWB";
+"prefs.widgets.use_rwb.subtitle" = "Strip the widget\'s own background so the glass shows through.";
+"prefs.control.specular_brightness" = "Specular Brightness";
+"prefs.subtitle.specular_brightness" = "Scales how bright the specular rim is on every glass surface. 1 is the default.";
+"prefs.export_logs.report.title" = "Report on GitHub";
+"prefs.export_logs.report.message" = "Would you like to submit an issue report on Liquid (Gl)ass GitHub with the log attached?";
+"prefs.export_logs.report.open" = "Report";
+"prefs.export_logs.report.cancel" = "Not Now";
+"prefs.clock_editor.color_footer" = "For color options, navigate to Clock surface, tint options in Liquid (Gl)ass preferences.";
+"alert.ok" = "OK";
+"alert.safe_mode.title" = "Liquid (Gl)ass Safe Mode";
+"alert.safe_mode.message" = "Liquid (Gl)ass has detected a backboardd crash loop and disabled the core tweak. Touch and hold this notification to export the crash logs or exit safe mode.";
+"alert.glass_broken.title" = "Glass Isn't Rendering";
+"alert.glass_broken.message" = "The render server hasn't rendered any Liquid (Gl)ass view in 20s so glass may look missing or broken. If you have Debug Logging enabled, touch and hold this notification to export the logs.";

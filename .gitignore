@@ -5,3 +5,7 @@ packages/
 *.log
 *.txt
 install.exp
+deploy.sh
+devbuild.sh
+docs/
+vendor/LiquidAssBackboardd/simulator/

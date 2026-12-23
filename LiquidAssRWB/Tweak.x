@@ -1,58 +1,10 @@
-// Portion based on widget background removal logic by OwnGoal Studio (MIT License, see NOTICES.md)
+// Adapted from Remove Widget Background (MIT License); see NOTICES.md in project root
 // Combined work licensed under CC BY-NC 4.0
 
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
-#import "Shared/LGSharedSupport.h"
-
-static BOOL kIsEnabled = YES;
-static BOOL kIsEnabledForSystemWidgets = YES;
-static BOOL kIsEnabledForMaterialView = NO;
-static BOOL kForceDarkMode = YES;
-static CGFloat kMaxWidgetWidth = 140.0;
-static CGFloat kMaxWidgetHeight = 140.0;
-static NSSet<NSString *> *kWidgetBundleIdentifiers = nil;
-
-static NSArray<NSString *> *RWBParseThirdPartyBundleIDs(NSString *rawText) {
-    if (![rawText isKindOfClass:[NSString class]] || rawText.length == 0) return @[];
-    NSMutableOrderedSet<NSString *> *bundleIDs = [NSMutableOrderedSet orderedSet];
-    [[rawText componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]] enumerateObjectsUsingBlock:^(NSString *rawLine, NSUInteger idx, BOOL *stop) {
-        (void)idx;
-        (void)stop;
-        NSString *line = [rawLine stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-        if (!line.length) return;
-        [bundleIDs addObject:line];
-    }];
-    return bundleIDs.array;
-}
-
-static void ReloadPrefs(void) {
-    LGReloadPreferences();
-    kIsEnabled = LG_globalEnabled() && LG_prefBool(@"Widgets.Enabled", YES);
-    kIsEnabledForSystemWidgets = YES;
-    kIsEnabledForMaterialView = NO;
-    kForceDarkMode = YES;
-    kMaxWidgetWidth = 140.0;
-    kMaxWidgetHeight = 140.0;
-
-    NSString *configuredBundleIDs =
-        LGHasExplicitPreferenceValue(@"RWB.ThirdPartyBundleIDs")
-            ? LG_prefString(@"RWB.ThirdPartyBundleIDs", @"")
-            : LGRWBDefaultWidgetBundleIDsText();
-    NSMutableOrderedSet<NSString *> *bundleIDs =
-        [NSMutableOrderedSet orderedSetWithArray:
-            RWBParseThirdPartyBundleIDs(configuredBundleIDs)];
-    kWidgetBundleIdentifiers = [NSSet setWithArray:bundleIDs.array];
-}
-
-static void RWBReloadPrefsCallback(CFNotificationCenterRef __unused center,
-                                   void * __unused observer,
-                                   CFStringRef __unused name,
-                                   const void * __unused object,
-                                   CFDictionaryRef __unused userInfo) {
-    ReloadPrefs();
-}
+#import "Shared/LGSharedDefs.h"
 
 @interface CHSWidget : NSObject
 @property (nonatomic, copy, readonly) NSString *extensionBundleIdentifier;
@@ -60,14 +12,6 @@ static void RWBReloadPrefsCallback(CFNotificationCenterRef __unused center,
 
 @interface CHUISWidgetScene : UIWindowScene
 @property (nonatomic, copy, readonly) CHSWidget *widget;
-@end
-
-@interface CHUISAvocadoWindowScene : UIWindowScene
-@property (nonatomic, copy, readonly) CHSWidget *widget;
-@end
-
-@interface UIWindow (LiquidAssRWB)
-@property (nonatomic, strong) NSNumber *rwb_shouldHideBackground;
 @end
 
 @interface RBLayer : CALayer
@@ -81,36 +25,40 @@ static void RWBReloadPrefsCallback(CFNotificationCenterRef __unused center,
 @property (nonatomic, copy) CHSWidget *widget;
 @end
 
-@interface SBHWidgetStackViewController : UIViewController
-@end
+static BOOL sEnabled = YES;
+static NSSet<NSString *> *sWidgetBundleIdentifiers;
+// widget being drawn on this thread
+static __thread BOOL tHidesBackground;
+static __thread int tLargeRects;
 
-@interface WGWidgetListItemViewController : UIViewController
-@end
-
-@interface CHSMutableScreenshotPresentationAttributes : NSObject
-@end
-
-@interface CHSScreenshotPresentationAttributes : NSObject
-@end
-
-static BOOL ShouldHandleWidget(NSString *bundleIdentifier) {
-    return kIsEnabled && bundleIdentifier.length > 0 && [kWidgetBundleIdentifiers containsObject:bundleIdentifier];
+static void RWBReloadPreferences(void) {
+    LGReloadPreferences();
+    sEnabled = LG_globalEnabled() && LG_prefBool(@"Widgets.Enabled", YES) && LG_prefBool(@"RWB.Enabled", YES);
+    NSString *text = LGHasExplicitPreferenceValue(@"RWB.ThirdPartyBundleIDs")
+        ? LG_prefString(@"RWB.ThirdPartyBundleIDs", @"") : LGRWBDefaultWidgetBundleIDsText();
+    NSMutableSet<NSString *> *identifiers = [NSMutableSet set];
+    for (NSString *line in [text componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet])
+        [identifiers addObject:[line stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]];
+    [identifiers removeObject:@""];
+    sWidgetBundleIdentifiers = identifiers;
 }
 
-static NSString *RWBWidgetIdentifierForWindow(UIWindow *window) {
+static BOOL RWBHandlesWidget(CHSWidget *widget) {
+    NSString *identifier = widget.extensionBundleIdentifier;
+    return sEnabled && identifier && [sWidgetBundleIdentifiers containsObject:identifier];
+}
+
+static CHSWidget *RWBWidgetForWindow(UIWindow *window) {
     UIWindowScene *scene = window.windowScene;
-    if ([scene isKindOfClass:NSClassFromString(@"CHUISAvocadoWindowScene")])
-        return ((CHUISAvocadoWindowScene *)scene).widget.extensionBundleIdentifier;
-    if ([scene isKindOfClass:NSClassFromString(@"CHUISWidgetScene")])
-        return ((CHUISWidgetScene *)scene).widget.extensionBundleIdentifier;
+    if ([scene isKindOfClass:NSClassFromString(@"CHUISAvocadoWindowScene")] ||
+        [scene isKindOfClass:NSClassFromString(@"CHUISWidgetScene")]) return ((CHUISWidgetScene *)scene).widget;
     return nil;
 }
 
 static BOOL RWBHostOmitsBackground(UIView *view) {
     @try {
         id scene = view.window.windowScene;
-        SEL schemeGetter = NSSelectorFromString(@"renderScheme");
-        SEL policyGetter = NSSelectorFromString(@"backgroundViewPolicy");
+        SEL schemeGetter = NSSelectorFromString(@"renderScheme"), policyGetter = NSSelectorFromString(@"backgroundViewPolicy");
         if (![scene respondsToSelector:schemeGetter]) return NO;
         id scheme = ((id (*)(id, SEL))objc_msgSend)(scene, schemeGetter);
         return [scheme respondsToSelector:policyGetter] &&
@@ -120,101 +68,42 @@ static BOOL RWBHostOmitsBackground(UIView *view) {
     }
 }
 
-static void RWBWithDrawContext(BOOL removeBackground, dispatch_block_t draw) {
-    NSMutableDictionary *thread = NSThread.currentThread.threadDictionary;
-    NSArray *keys = @[@"rwb_shouldHideBackground", @"rwb_didSkipFirst", @"rwb_didSkipFirstN"];
-    NSMutableDictionary *saved = [NSMutableDictionary dictionary];
-    for (NSString *key in keys) {
-        if (thread[key]) saved[key] = thread[key];
-        [thread removeObjectForKey:key];
-    }
-    if (removeBackground) thread[@"rwb_shouldHideBackground"] = @YES;
-    @try {
-        draw();
-    } @finally {
-        for (NSString *key in keys) {
-            if (saved[key]) thread[key] = saved[key];
-            else [thread removeObjectForKey:key];
-        }
-    }
+// which rect is the background depends on the ios version
+static BOOL RWBIsBackgroundRect(CGRect rect) {
+    if (!sEnabled || !tHidesBackground || rect.size.width <= 140.0 || rect.size.height <= 140.0) return NO;
+    int index = tLargeRects++;
+    if (@available(iOS 17, *)) return index != 0 && index != 2;
+    if (@available(iOS 16, *)) return index != 0;
+    return YES;
 }
 
 %group RWBSpringBoard
 
 %hook CHUISAvocadoHostViewController
-
 - (void)_updateBackgroundMaterialAndColor {
-    CHSWidget *widget = self.widget;
-    if (ShouldHandleWidget(widget.extensionBundleIdentifier)) return;
-    %orig;
+    if (!RWBHandlesWidget(self.widget)) %orig;
 }
-
 - (id)screenshotManager {
-    CHSWidget *widget = self.widget;
-    if (ShouldHandleWidget(widget.extensionBundleIdentifier)) return nil;
-    return %orig;
+    return RWBHandlesWidget(self.widget) ? nil : %orig;
 }
-
 %end
 
 %hook CHUISWidgetHostViewController
-
 - (unsigned long long)colorScheme {
-    if (kIsEnabled && kForceDarkMode) return 2;
-    return %orig;
+    return sEnabled ? 2 : %orig;
 }
-
 - (void)_updateBackgroundMaterialAndColor {
-    CHSWidget *widget = self.widget;
-    if (ShouldHandleWidget(widget.extensionBundleIdentifier)) return;
-    %orig;
+    if (!RWBHandlesWidget(self.widget)) %orig;
 }
-
 - (void)_updatePersistedSnapshotContent {
-    CHSWidget *widget = self.widget;
-    if (ShouldHandleWidget(widget.extensionBundleIdentifier)) return;
-    %orig;
+    if (!RWBHandlesWidget(self.widget)) %orig;
 }
-
 - (void)_updatePersistedSnapshotContentIfNecessary {
-    CHSWidget *widget = self.widget;
-    if (ShouldHandleWidget(widget.extensionBundleIdentifier)) return;
-    %orig;
+    if (!RWBHandlesWidget(self.widget)) %orig;
 }
-
-- (id)_snapshotImageFromURL:(id)arg1 {
-    CHSWidget *widget = self.widget;
-    if (ShouldHandleWidget(widget.extensionBundleIdentifier)) return nil;
-    return %orig;
+- (id)_snapshotImageFromURL:(id)url {
+    return RWBHandlesWidget(self.widget) ? nil : %orig;
 }
-
-%end
-
-%hook SBHWidgetStackViewController
-
-- (void)viewWillAppear:(BOOL)animated {
-    %orig;
-    if (!kIsEnabledForMaterialView) return;
-    UIView *firstChild = ((UIViewController *)self).view.subviews.firstObject;
-    firstChild = firstChild.subviews.firstObject;
-    if ([NSStringFromClass(firstChild.class) isEqualToString:@"MTMaterialView"]) {
-        firstChild.alpha = 0.0;
-    }
-}
-
-%end
-
-%hook WGWidgetListItemViewController
-
-- (void)viewWillAppear:(BOOL)animated {
-    %orig;
-    if (!kIsEnabledForMaterialView) return;
-    UIView *firstChild = ((UIViewController *)self).view.subviews.firstObject;
-    if ([NSStringFromClass(firstChild.class) isEqualToString:@"MTMaterialView"]) {
-        firstChild.alpha = 0.0;
-    }
-}
-
 %end
 
 %end
@@ -222,185 +111,88 @@ static void RWBWithDrawContext(BOOL removeBackground, dispatch_block_t draw) {
 %group RWB
 
 %hook UIWindow
-
-%property (nonatomic, strong) NSNumber *rwb_shouldHideBackground;
-
 - (UIWindow *)initWithWindowScene:(UIWindowScene *)scene {
     UIWindow *window = %orig;
-    if (window) window.rwb_shouldHideBackground = @(ShouldHandleWidget(RWBWidgetIdentifierForWindow(window)));
-    if (window && kIsEnabled && kForceDarkMode) {
-        [window setOverrideUserInterfaceStyle:UIUserInterfaceStyleDark];
-    }
+    if (sEnabled) window.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     return window;
 }
-
 %end
 
 %hook CHUISWidgetScene
-
 - (unsigned long long)colorScheme {
-    if (kIsEnabled && kForceDarkMode) return 2;
-    return %orig;
+    return sEnabled ? 2 : %orig;
 }
-
 %end
 
 %hook CHSMutableScreenshotPresentationAttributes
-
 - (long long)colorScheme {
-    if (kIsEnabled && kForceDarkMode) return 2;
-    return %orig;
+    return sEnabled ? 2 : %orig;
 }
-
 %end
 
 %hook CHSScreenshotPresentationAttributes
-
 - (long long)colorScheme {
-    if (kIsEnabled && kForceDarkMode) return 2;
-    return %orig;
+    return sEnabled ? 2 : %orig;
 }
-
 %end
 
 %hook UIView
-
 - (void)layoutSubviews {
     %orig;
-    if (!kIsEnabled) return;
-    if (![NSStringFromClass([self class]) containsString:@"UIHostingView"]) {
-        self.backgroundColor = UIColor.clearColor;
-    }
+    if (sEnabled && ![NSStringFromClass(self.class) containsString:@"UIHostingView"]) self.backgroundColor = UIColor.clearColor;
 }
-
 %end
 
 %hook RBLayer
-
 - (void)display {
     UIView *view = (UIView *)self.delegate;
     BOOL isView = [view isKindOfClass:UIView.class];
     BOOL omitsBackground = isView && RWBHostOmitsBackground(view);
-    BOOL removeBackground = kIsEnabled && isView && !omitsBackground &&
-        ShouldHandleWidget(RWBWidgetIdentifierForWindow(view.window));
-    if (removeBackground || (omitsBackground && NSThread.currentThread.threadDictionary[@"rwb_shouldHideBackground"])) {
-        RWBWithDrawContext(removeBackground, ^{
-            if (removeBackground) {
-                if (@available(iOS 17, *)) {
-                    if (self.opaque) self.opaque = NO;
-                }
-            }
-            %orig;
-        });
+    BOOL removesBackground = isView && !omitsBackground && RWBHandlesWidget(RWBWidgetForWindow(view.window));
+    if (!removesBackground && !(omitsBackground && tHidesBackground)) {
+        %orig;
         return;
     }
-
-    %orig;
+    if (@available(iOS 17, *)) {
+        if (removesBackground && self.opaque) self.opaque = NO;
+    }
+    BOOL previousHides = tHidesBackground;
+    int previousRects = tLargeRects;
+    tHidesBackground = removesBackground;
+    tLargeRects = 0;
+    @try {
+        %orig;
+    } @finally {
+        tHidesBackground = previousHides;
+        tLargeRects = previousRects;
+    }
 }
+%end
 
+%hook RBShape
+- (void)setRect:(CGRect)rect {
+    %orig(RWBIsBackgroundRect(rect) ? CGRectZero : rect);
+}
 %end
 
 %end
 
 %group RWB_15
-
-%hook RBShape
-
-- (void)setRect:(CGRect)rect {
-    if (kIsEnabled && [NSThread currentThread].threadDictionary[@"rwb_shouldHideBackground"]) {
-        if (rect.size.width > kMaxWidgetWidth && rect.size.height > kMaxWidgetHeight) {
-            %orig(CGRectZero);
-            return;
-        }
-    }
-    %orig;
-}
-
-%end
-
 %hook UISCurrentUserInterfaceStyleValue
-
 - (long long)userInterfaceStyle {
-    if (kIsEnabled && kForceDarkMode) return 2;
-    return %orig;
+    return sEnabled ? 2 : %orig;
 }
-
 %end
-
-%end
-
-%group RWB_16
-
-%hook RBShape
-
-- (void)setRect:(CGRect)rect {
-    NSMutableDictionary *threadDict = [NSThread currentThread].threadDictionary;
-    if (kIsEnabled && threadDict[@"rwb_shouldHideBackground"]) {
-        if (rect.size.width > kMaxWidgetWidth && rect.size.height > kMaxWidgetHeight) {
-            if ([threadDict[@"rwb_didSkipFirst"] boolValue]) {
-                %orig(CGRectZero);
-                return;
-            }
-            threadDict[@"rwb_didSkipFirst"] = @YES;
-        }
-    }
-    %orig;
-}
-
-%end
-
-%end
-
-%group RWB_17
-
-%hook RBShape
-
-- (void)setRect:(CGRect)rect {
-    NSMutableDictionary *threadDict = [NSThread currentThread].threadDictionary;
-    if (kIsEnabled && threadDict[@"rwb_shouldHideBackground"]) {
-        if (rect.size.width > kMaxWidgetWidth && rect.size.height > kMaxWidgetHeight) {
-            NSNumber *firstN = threadDict[@"rwb_didSkipFirstN"];
-            if ([firstN intValue] > 1) {
-                %orig(CGRectZero);
-                return;
-            }
-            int newN = firstN ? [firstN intValue] + 1 : 0;
-            threadDict[@"rwb_didSkipFirstN"] = @(newN);
-            if (newN == 1) {
-                %orig(CGRectZero);
-                return;
-            }
-        }
-    }
-    %orig;
-}
-
-%end
-
 %end
 
 %ctor {
-    ReloadPrefs();
-
-    CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
-                                    NULL,
-                                    RWBReloadPrefsCallback,
-                                    CFSTR("dylv.liquidassprefs/Reload"),
-                                    NULL,
-                                    CFNotificationSuspensionBehaviorCoalesce);
-
-    NSString *bundleIdentifier = NSBundle.mainBundle.bundleIdentifier ?: @"";
-    if ([bundleIdentifier isEqualToString:@"com.apple.springboard"]) {
+    RWBReloadPreferences();
+    LGObserveDarwin(CFSTR("dylv.liquidassprefs/Reload"), ^{ RWBReloadPreferences(); });
+    NSString *bundle = NSBundle.mainBundle.bundleIdentifier;
+    if ([bundle isEqualToString:@"com.apple.springboard"]) {
         %init(RWBSpringBoard);
-    } else if ([bundleIdentifier isEqualToString:@"com.apple.chronod"] ||
-               [bundleIdentifier hasPrefix:@"com.apple.chrono.WidgetRenderer-"]) {
+    } else if ([bundle isEqualToString:@"com.apple.chronod"] || [bundle hasPrefix:@"com.apple.chrono.WidgetRenderer-"]) {
         %init(RWB);
-        if (@available(iOS 17, *)) {
-            %init(RWB_17);
-        } else if (@available(iOS 16, *)) {
-            %init(RWB_16);
-        } else {
-            %init(RWB_15);
-        }
+        if (@available(iOS 16, *)) {} else { %init(RWB_15); }
     }
 }

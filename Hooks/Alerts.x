@@ -1,7 +1,5 @@
-#import "../Shared/LGSharedSupport.h"
-#import "../Shared/LGGlassKit.h"
-#import "../Shared/LGLiveBackdropView.h"
-#import "../Shared/LGFramework.h"
+#import "../Shared/LGSharedDefs.h"
+#import "../Shared/LGSharedUI.h"
 #import <objc/runtime.h>
 
 static void *kLGAlertGlassKey = &kLGAlertGlassKey;
@@ -15,11 +13,9 @@ static void *kLGAlertActionHighlightedKey = &kLGAlertActionHighlightedKey;
 static void *kLGAlertActionLabelWidthKey = &kLGAlertActionLabelWidthKey;
 static void *kLGAlertActionDestructiveKey = &kLGAlertActionDestructiveKey;
 static void *kLGAlertActionBaseFontKey = &kLGAlertActionBaseFontKey;
-static void *kLGAlertHeaderLogSignatureKey = &kLGAlertHeaderLogSignatureKey;
 static void *kLGAlertHeaderLayoutPendingKey = &kLGAlertHeaderLayoutPendingKey;
 static void *kLGAlertHeaderRightInsetKey = &kLGAlertHeaderRightInsetKey;
 static void *kLGAlertDescriptionBaseFontKey = &kLGAlertDescriptionBaseFontKey;
-static void *kLGAlertActionLogSignatureKey = &kLGAlertActionLogSignatureKey;
 static void *kLGAlertHierarchyProbeKey = &kLGAlertHierarchyProbeKey;
 
 static BOOL LGAlertsEnabled(void) {
@@ -52,41 +48,32 @@ static void LGUpdateAlertTransitionDim(UIView *view) {
     }
 }
 
-static BOOL LGAlertViewUsesAlertStyle(UIView *view) {
-    for (UIResponder *responder = view; responder; responder = responder.nextResponder) {
-        if ([responder isKindOfClass:UIAlertController.class])
-            return ((UIAlertController *)responder).preferredStyle == UIAlertControllerStyleAlert;
-    }
-    return NO;
+// alerts only, not action sheets
+static BOOL LGAlertViewIsStyled(UIView *view) {
+    if (!LGAlertsEnabled()) return NO;
+    UIResponder *responder = view;
+    while (responder && ![responder isKindOfClass:UIAlertController.class]) responder = responder.nextResponder;
+    return responder && ((UIAlertController *)responder).preferredStyle == UIAlertControllerStyleAlert;
 }
 
-static UIView *LGAlertFindViewWithClassPrefix(UIView *view, NSString *prefix) {
-    if (!view) return nil;
-    NSString *className = NSStringFromClass(view.class);
-    if ([className hasPrefix:prefix]) return view;
-    for (UIView *subview in view.subviews) {
-        UIView *match = LGAlertFindViewWithClassPrefix(subview, prefix);
-        if (match) return match;
-    }
-    return nil;
+static BOOL LGAlertIsChrome(UIView *view) {
+    return [NSStringFromClass(view.class) hasPrefix:@"_UIAlertControllerPhoneTVMacView"];
+}
+
+static BOOL LGAlertIsActionGroup(UIView *view) {
+    return [NSStringFromClass(view.class) hasPrefix:@"_UIAlertControllerInterfaceActionGroupView"];
 }
 
 static UIView *LGAlertStockChromeView(UIView *view) {
-
-    UIView *chrome = LGAlertFindViewWithClassPrefix(
-        view, @"_UIAlertControllerPhoneTVMacView");
-    if (chrome) return chrome;
-
-    return LGAlertFindViewWithClassPrefix(
-        view, @"_UIAlertControllerInterfaceActionGroupView");
+    if (LGAlertIsChrome(view)) return view;
+    UIView *chrome = LGFindDescendant(view, ^BOOL(UIView *child) { return LGAlertIsChrome(child); });
+    if (chrome || LGAlertIsActionGroup(view)) return chrome ?: view;
+    return LGFindDescendant(view, ^BOOL(UIView *child) { return LGAlertIsActionGroup(child); });
 }
 
 static BOOL LGAlertViewHasBackdropAncestor(UIView *view, UIView *chrome) {
-    for (UIView *ancestor = view.superview; ancestor && ancestor != chrome;
-         ancestor = ancestor.superview) {
-        if ([NSStringFromClass(ancestor.class) containsString:@"Backdrop"])
-            return YES;
-    }
+    for (view = view.superview; view && view != chrome; view = view.superview)
+        if ([NSStringFromClass(view.class) containsString:@"Backdrop"]) return YES;
     return NO;
 }
 
@@ -107,57 +94,39 @@ static void LGAlertCollectStockBackdrops(UIView *root, UIView *chrome,
     }
 }
 
-static void LGAlertSuppressStockBackdrops(UIAlertController *controller,
-                                           UIView *chrome) {
+static void LGAlertSuppressStockBackdrops(UIAlertController *controller, UIView *chrome) {
     NSMutableArray<UIView *> *matches = [NSMutableArray array];
     LGAlertCollectStockBackdrops(chrome, chrome, matches);
-
-    NSMutableArray<NSDictionary *> *states =
-        objc_getAssociatedObject(controller, kLGAlertSuppressedViewsKey);
-    if (!states) {
-        states = [NSMutableArray array];
-        objc_setAssociatedObject(controller, kLGAlertSuppressedViewsKey, states,
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSMapTable<UIView *, NSArray *> *originals = objc_getAssociatedObject(controller, kLGAlertSuppressedViewsKey);
+    if (!originals) {
+        originals = NSMapTable.strongToStrongObjectsMapTable;
+        objc_setAssociatedObject(controller, kLGAlertSuppressedViewsKey, originals, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     for (UIView *view in matches) {
-        BOOL remembered = NO;
-        for (NSDictionary *state in states) {
-            if (state[@"view"] == view) {
-                remembered = YES;
-                break;
-            }
-        }
-        if (!remembered) {
-            [states addObject:@{
-                @"view": view,
-                @"hidden": @(view.hidden),
-                @"alpha": @(view.alpha)
-            }];
-        }
+        if (![originals objectForKey:view]) [originals setObject:@[ @(view.hidden), @(view.alpha) ] forKey:view];
         view.hidden = YES;
         view.alpha = 0.0;
     }
 }
 
 static void LGAlertRestoreStockBackdrops(UIAlertController *controller) {
-    NSArray<NSDictionary *> *states =
-        objc_getAssociatedObject(controller, kLGAlertSuppressedViewsKey);
-    for (NSDictionary *state in states) {
-        UIView *view = state[@"view"];
-        if (!view) continue;
-        view.hidden = [state[@"hidden"] boolValue];
-        view.alpha = [state[@"alpha"] doubleValue];
+    NSMapTable<UIView *, NSArray *> *originals = objc_getAssociatedObject(controller, kLGAlertSuppressedViewsKey);
+    for (UIView *view in originals) {
+        NSArray *original = [originals objectForKey:view];
+        view.hidden = [original[0] boolValue];
+        view.alpha = [original[1] doubleValue];
     }
-    objc_setAssociatedObject(controller, kLGAlertSuppressedViewsKey, nil,
-                             OBJC_ASSOCIATION_ASSIGN);
+    objc_setAssociatedObject(controller, kLGAlertSuppressedViewsKey, nil, OBJC_ASSOCIATION_ASSIGN);
 }
 
 static void LGAlertRemoveNativeGlass(UIAlertController *controller) {
     LGLiveBackdropView *glass =
         objc_getAssociatedObject(controller, kLGAlertGlassKey);
-    if (glass.superview)
-        objc_setAssociatedObject(glass.superview, kLGAlertGlowKey, nil, OBJC_ASSOCIATION_ASSIGN);
-    LGRemoveSurfaceMotion(glass.superview);
+    UIView *chrome = glass.superview;
+    LGVibranceGlowView *glow = objc_getAssociatedObject(chrome, kLGAlertGlowKey);
+    [glow stopGlow];
+    if (chrome) objc_setAssociatedObject(chrome, kLGAlertGlowKey, nil, OBJC_ASSOCIATION_ASSIGN);
+    LGRemoveSurfaceMotion(chrome);
     [glass removeFromSuperview];
     objc_setAssociatedObject(controller, kLGAlertGlassKey, nil,
                              OBJC_ASSOCIATION_ASSIGN);
@@ -179,9 +148,7 @@ static void LGAlertInstallNativeGlass(UIAlertController *controller) {
     if (!glass) {
         glass = LGCreateRegisteredGlass(chrome.bounds, nil, @"Alerts");
         if (!glass) return;
-        glass.userInteractionEnabled = NO;
-        glass.autoresizingMask = UIViewAutoresizingFlexibleWidth |
-                                UIViewAutoresizingFlexibleHeight;
+        glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         objc_setAssociatedObject(controller, kLGAlertGlassKey, glass,
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
@@ -189,7 +156,7 @@ static void LGAlertInstallNativeGlass(UIAlertController *controller) {
     LGInstallSurfaceMotion(chrome, chrome, ^BOOL { return LGAlertsEnabled(); });
     glass.frame = chrome.bounds;
     glass.layer.cornerRadius = 35.0;
-    if (@available(iOS 13.0, *)) glass.layer.cornerCurve = kCACornerCurveContinuous;
+    glass.layer.cornerCurve = kCACornerCurveContinuous;
     glass.layer.masksToBounds = YES;
     LGVibranceGlowView *glow = objc_getAssociatedObject(chrome, kLGAlertGlowKey);
     if (!glow) {
@@ -200,6 +167,7 @@ static void LGAlertInstallNativeGlass(UIAlertController *controller) {
         [chrome insertSubview:glow aboveSubview:glass];
         objc_setAssociatedObject(chrome, kLGAlertGlowKey, glow, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    glow.spreadsOnRelease = YES;
     LGSetSurfaceGlow(chrome, glow);
     [glass applyFilters];
 
@@ -231,148 +199,81 @@ static BOOL LGAlertActionLabelIsDestructive(UILabel *label, UIView *representati
     return destructive;
 }
 
-static UIStackView *LGAlertHorizontalActionStack(UIView *view) {
-    for (UIView *ancestor = view.superview; ancestor; ancestor = ancestor.superview) {
-        if ([ancestor isKindOfClass:UIStackView.class]) {
-            UIStackView *stack = (UIStackView *)ancestor;
-            if (stack.axis == UILayoutConstraintAxisHorizontal) return stack;
-        }
-        if ([NSStringFromClass(ancestor.class)
-                hasPrefix:@"_UIAlertControllerPhoneTVMacView"]) break;
-    }
-    return nil;
-}
-
 static BOOL LGAlertActionUsesHorizontalSlot(UIView *view) {
-    CGFloat representationWidth = CGRectGetWidth(view.bounds);
-    if (representationWidth > 0.0 && representationWidth < 200.0) return YES;
-    if (LGAlertHorizontalActionStack(view)) return YES;
-
-    UIView *actionView = nil;
-    UIView *chrome = nil;
-    for (UIView *ancestor = view; ancestor; ancestor = ancestor.superview) {
-        NSString *className = NSStringFromClass(ancestor.class);
-        if ([className isEqualToString:@"_UIAlertControllerActionView"])
-            actionView = ancestor;
-        if ([className hasPrefix:@"_UIAlertControllerPhoneTVMacView"]) {
-            chrome = ancestor;
-            break;
-        }
-    }
-    CGFloat actionWidth = CGRectGetWidth(actionView.bounds);
-    CGFloat chromeWidth = CGRectGetWidth(chrome.bounds);
-    return actionWidth > 0.0 && chromeWidth > 0.0 &&
-           actionWidth < chromeWidth * 0.75;
-}
-
-static void LGAlertStyleActionLabels(UIView *root, UIView *representation) {
-    for (UIView *subview in root.subviews) {
-        if ([subview isKindOfClass:UILabel.class]) {
-            UILabel *label = (UILabel *)subview;
-            UIView *background = objc_getAssociatedObject(
-                representation, kLGAlertActionBackgroundKey);
-            CGFloat centerOffset = background
-                ? CGRectGetMidX(background.frame) -
-                  CGRectGetMidX(representation.bounds)
-                : 0.0;
-            label.transform = CGAffineTransformMakeTranslation(centerOffset, 0.0);
-            UIColor *textColor = LGAlertActionLabelIsDestructive(label, representation)
-                ? UIColor.systemRedColor : UIColor.labelColor;
-            label.alpha = 1.0;
-            label.tintAdjustmentMode = UIViewTintAdjustmentModeNormal;
-            label.tintColor = textColor;
-            label.textColor = textColor;
-            label.highlightedTextColor = textColor;
-            UIFont *baseFont = objc_getAssociatedObject(label,
-                                                        kLGAlertActionBaseFontKey);
-            if (!baseFont) {
-                baseFont = label.font;
-                objc_setAssociatedObject(label, kLGAlertActionBaseFontKey,
-                                         baseFont,
-                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            }
-            label.font = [UIFont systemFontOfSize:MAX(1.0,
-                baseFont.pointSize - 1.5) weight:UIFontWeightSemibold];
-            label.numberOfLines = 1;
-            label.lineBreakMode = NSLineBreakByTruncatingTail;
-            label.adjustsFontSizeToFitWidth = NO;
-            label.layer.filters = nil;
-            label.layer.compositingFilter = nil;
-            if (!objc_getAssociatedObject(label, kLGAlertActionLabelWidthKey)) {
-                CGFloat inset = LGAlertActionUsesHorizontalSlot(representation)
-                    ? 16.0 : 64.0;
-                NSLayoutConstraint *width = [label.widthAnchor
-                    constraintLessThanOrEqualToAnchor:representation.widthAnchor
-                    constant:-inset];
-                width.priority = UILayoutPriorityRequired - 1.0;
-                width.active = YES;
-                objc_setAssociatedObject(label, kLGAlertActionLabelWidthKey,
-                    width, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            }
-        }
-        LGAlertStyleActionLabels(subview, representation);
-    }
-}
-
-static void LGAlertHideActionSeparators(UIView *root) {
-    for (UIView *subview in root.subviews) {
-        if ([NSStringFromClass(subview.class)
-             isEqualToString:@"_UIInterfaceActionVibrantSeparatorView"]) {
-            subview.hidden = YES;
-            subview.alpha = 0.0;
-            continue;
-        }
-        LGAlertHideActionSeparators(subview);
-    }
-}
-
-static BOOL LGAlertViewIsInsideControllerChrome(UIView *view) {
-    for (UIView *ancestor = view; ancestor; ancestor = ancestor.superview) {
-        NSString *className = NSStringFromClass(ancestor.class);
-        if ([className hasPrefix:@"_UIAlertControllerPhoneTVMacView"] ||
-            [className isEqualToString:@"_UIAlertControllerView"] ||
-            [className isEqualToString:
-                @"_UIAlertControllerInterfaceActionGroupView"]) return YES;
+    CGFloat width = CGRectGetWidth(view.bounds);
+    if (width > 0.0 && width < 200.0) return YES;
+    CGFloat actionWidth = 0.0;
+    for (; view; view = view.superview) {
+        if ([view isKindOfClass:UIStackView.class] && ((UIStackView *)view).axis == UILayoutConstraintAxisHorizontal) return YES;
+        if (isExactClass(view, @"_UIAlertControllerActionView")) actionWidth = CGRectGetWidth(view.bounds);
+        if (LGAlertIsChrome(view)) return actionWidth > 0.0 && actionWidth < CGRectGetWidth(view.bounds) * 0.75;
     }
     return NO;
 }
 
-static void LGAlertFindNearestActionBelowY(UIView *root, UIWindow *window,
-                                           CGFloat lowerBound,
-                                           CGFloat *nearestTop,
-                                           NSMutableArray<NSString *> *diagnostics) {
-    for (UIView *subview in root.subviews) {
-        if ([NSStringFromClass(subview.class)
-                isEqualToString:@"_UIInterfaceActionCustomViewRepresentationView"] &&
-            !subview.hidden && subview.alpha > 0.0) {
-            UIView *pill = objc_getAssociatedObject(subview,
-                                                     kLGAlertActionBackgroundKey);
-            UIView *geometryView = pill ?: subview;
-            CGFloat top = CGRectGetMinY([geometryView
-                convertRect:geometryView.bounds toView:window]);
-            if (diagnostics) {
-                [diagnostics addObject:[NSString stringWithFormat:
-                    @"rep=%p repWin=%@ pill=%p pillWin=%@ selectedTop=%.2f",
-                    subview,
-                    NSStringFromCGRect([subview convertRect:subview.bounds toView:window]),
-                    pill,
-                    pill ? NSStringFromCGRect([pill convertRect:pill.bounds toView:window]) : @"nil",
-                    top]];
-            }
-            if (top >= lowerBound && top < *nearestTop) *nearestTop = top;
-        }
-        LGAlertFindNearestActionBelowY(subview, window, lowerBound, nearestTop,
-                                       diagnostics);
+static void LGAlertStyleActionLabel(UILabel *label, UIView *representation) {
+    UIView *background = objc_getAssociatedObject(representation, kLGAlertActionBackgroundKey);
+    CGFloat centerOffset = background ? CGRectGetMidX(background.frame) - CGRectGetMidX(representation.bounds) : 0.0;
+    label.transform = CGAffineTransformMakeTranslation(centerOffset, 0.0);
+    UIColor *color = LGAlertActionLabelIsDestructive(label, representation) ? UIColor.systemRedColor : UIColor.labelColor;
+    label.alpha = 1.0;
+    label.tintAdjustmentMode = UIViewTintAdjustmentModeNormal;
+    label.tintColor = label.textColor = label.highlightedTextColor = color;
+    UIFont *baseFont = objc_getAssociatedObject(label, kLGAlertActionBaseFontKey);
+    if (!baseFont) {
+        baseFont = label.font;
+        objc_setAssociatedObject(label, kLGAlertActionBaseFontKey, baseFont, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    label.font = [UIFont systemFontOfSize:MAX(1.0, baseFont.pointSize - 1.5) weight:UIFontWeightSemibold];
+    label.numberOfLines = 1;
+    label.lineBreakMode = NSLineBreakByTruncatingTail;
+    label.adjustsFontSizeToFitWidth = NO;
+    label.layer.filters = nil;
+    label.layer.compositingFilter = nil;
+    if (objc_getAssociatedObject(label, kLGAlertActionLabelWidthKey)) return;
+    NSLayoutConstraint *width = [label.widthAnchor constraintLessThanOrEqualToAnchor:representation.widthAnchor
+        constant:LGAlertActionUsesHorizontalSlot(representation) ? -16.0 : -64.0];
+    width.priority = UILayoutPriorityRequired - 1.0;
+    width.active = YES;
+    objc_setAssociatedObject(label, kLGAlertActionLabelWidthKey, width, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static void LGAlertHideActionSeparators(UIView *root) {
+    LGFindDescendant(root, ^BOOL(UIView *view) {
+        if (isExactClass(view, @"_UIInterfaceActionVibrantSeparatorView")) {
+            view.hidden = YES;
+            view.alpha = 0.0;
+        }
+        return NO;
+    });
+}
+
+static BOOL LGAlertHidesSeparator(UIView *separator) {
+    if (!LGAlertViewIsStyled(separator)) return NO;
+    for (UIView *view = separator; view; view = view.superview)
+        if (LGAlertIsChrome(view) || isExactClass(view, @"_UIAlertControllerView") ||
+            isExactClass(view, @"_UIAlertControllerInterfaceActionGroupView")) return YES;
+    return NO;
+}
+
+// top of the first pill below lowerBound, CGFLOAT_MAX if none
+static CGFloat LGAlertNearestActionBelowY(UIWindow *window, CGFloat lowerBound) {
+    __block CGFloat nearest = CGFLOAT_MAX;
+    LGFindDescendant(window, ^BOOL(UIView *view) {
+        if (!isExactClass(view, @"_UIInterfaceActionCustomViewRepresentationView") || view.hidden || view.alpha <= 0.0) return NO;
+        UIView *pill = objc_getAssociatedObject(view, kLGAlertActionBackgroundKey) ?: view;
+        CGFloat top = CGRectGetMinY([pill convertRect:pill.bounds toView:window]);
+        if (top >= lowerBound) nearest = MIN(nearest, top);
+        return NO;
+    });
+    return nearest;
 }
 
 static void LGAlertStyleHeaderLabels(UIView *headerScrollView);
 
 static void LGAlertScheduleHeaderStyle(UIView *headerScrollView) {
     if (!LGAlertsEnabled()) return;
-    if (!headerScrollView.window ||
-        [objc_getAssociatedObject(headerScrollView,
-                                  kLGAlertHeaderLayoutPendingKey) boolValue]) return;
+    if (!headerScrollView.window || objc_getAssociatedObject(headerScrollView, kLGAlertHeaderLayoutPendingKey)) return;
     objc_setAssociatedObject(headerScrollView, kLGAlertHeaderLayoutPendingKey,
                              @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
@@ -384,94 +285,51 @@ static void LGAlertScheduleHeaderStyle(UIView *headerScrollView) {
     });
 }
 
+// centers the message between the title and the first action
+static CGFloat LGAlertDescriptionShift(UILabel *title, UILabel *description, UIWindow *window) {
+    if (!window) return 0.0;
+    CGFloat actionTop = LGAlertNearestActionBelowY(window, CGRectGetMaxY([title convertRect:title.bounds toView:window]));
+    if (actionTop == CGFLOAT_MAX) return 0.0;
+    CGFloat minimumTop = CGRectGetMaxY([title convertRect:title.bounds toView:description.superview]) + 4.0;
+    CGFloat maximumBottom = [description.superview convertPoint:CGPointMake(0.0, actionTop) fromView:window].y - 8.0;
+    CGFloat halfHeight = CGRectGetHeight(description.bounds) * 0.5;
+    CGFloat center = MAX(minimumTop + halfHeight, MIN((minimumTop + maximumBottom) * 0.5, maximumBottom - halfHeight));
+    CGFloat shift = center - CGRectGetMidY(description.frame);
+    LGLog(@"[alert-layout] title=%@ description=%@ actionTop=%.2f shiftY=%.2f",
+          NSStringFromCGRect(title.frame), NSStringFromCGRect(description.frame), actionTop, shift);
+    return shift;
+}
+
 static void LGAlertStyleHeaderLabels(UIView *headerScrollView) {
-    if (!LGAlertsEnabled() || !LGAlertViewUsesAlertStyle(headerScrollView)) return;
+    if (!LGAlertViewIsStyled(headerScrollView)) return;
     for (UIView *child in headerScrollView.subviews) {
         NSMutableArray<UILabel *> *labels = [NSMutableArray array];
-        for (UIView *grandchild in child.subviews) {
-            if (![grandchild isKindOfClass:UILabel.class]) continue;
-            UILabel *label = (UILabel *)grandchild;
+        for (UILabel *label in child.subviews) {
+            if (![label isKindOfClass:UILabel.class]) continue;
             label.transform = CGAffineTransformIdentity;
             label.textAlignment = NSTextAlignmentLeft;
-            objc_setAssociatedObject(label, kLGAlertHeaderRightInsetKey,
-                                     @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(label, kLGAlertHeaderRightInsetKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             [labels addObject:label];
         }
         [labels sortUsingComparator:^NSComparisonResult(UILabel *a, UILabel *b) {
-            CGFloat ay = CGRectGetMinY(a.frame);
-            CGFloat by = CGRectGetMinY(b.frame);
-            if (ay < by) return NSOrderedAscending;
-            if (ay > by) return NSOrderedDescending;
-            return NSOrderedSame;
+            return [@(CGRectGetMinY(a.frame)) compare:@(CGRectGetMinY(b.frame))];
         }];
+        UILabel *title = labels.firstObject;
         if (labels.count >= 2) {
-            UILabel *title = labels.firstObject;
             UILabel *description = labels[1];
-            UIFont *baseDescriptionFont = objc_getAssociatedObject(
-                description, kLGAlertDescriptionBaseFontKey);
-            if (!baseDescriptionFont) {
-                baseDescriptionFont = description.font;
-                objc_setAssociatedObject(description,
-                    kLGAlertDescriptionBaseFontKey, baseDescriptionFont,
-                    OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            UIFont *baseFont = objc_getAssociatedObject(description, kLGAlertDescriptionBaseFontKey);
+            if (!baseFont) {
+                baseFont = description.font;
+                objc_setAssociatedObject(description, kLGAlertDescriptionBaseFontKey, baseFont, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             }
-            description.font = [baseDescriptionFont
-                fontWithSize:baseDescriptionFont.pointSize + 2.0];
+            description.font = [baseFont fontWithSize:baseFont.pointSize + 2.0];
             if (CGRectIsEmpty(title.bounds) || CGRectIsEmpty(description.bounds)) {
                 LGAlertScheduleHeaderStyle(headerScrollView);
                 continue;
             }
-            UIWindow *window = headerScrollView.window;
-            if (window) {
-                CGFloat titleBottom = CGRectGetMaxY([title convertRect:title.bounds
-                                                               toView:window]);
-                CGFloat actionTop = CGFLOAT_MAX;
-                NSMutableArray<NSString *> *actionDiagnostics = [NSMutableArray array];
-                LGAlertFindNearestActionBelowY(window, window, titleBottom, &actionTop,
-                                               actionDiagnostics);
-                CGFloat shiftY = 0.0;
-                if (actionTop < CGFLOAT_MAX) {
-                    CGRect titleInParent = [title convertRect:title.bounds
-                                                       toView:description.superview];
-                    CGPoint actionInParent = [description.superview
-                        convertPoint:CGPointMake(0.0, actionTop) fromView:window];
-                    CGFloat minimumTop = CGRectGetMaxY(titleInParent) + 4.0;
-                    CGFloat maximumBottom = actionInParent.y - 8.0;
-                    CGFloat height = CGRectGetHeight(description.bounds);
-                    CGFloat targetCenter = minimumTop +
-                        (maximumBottom - minimumTop) * 0.5;
-                    targetCenter = MAX(minimumTop + height * 0.5,
-                        MIN(targetCenter, maximumBottom - height * 0.5));
-                    shiftY = targetCenter - CGRectGetMidY(description.frame);
-                    description.transform = CGAffineTransformMakeTranslation(7.5, shiftY);
-                } else {
-                    description.transform = CGAffineTransformMakeTranslation(7.5, 0.0);
-                }
-                NSString *signature = [NSString stringWithFormat:
-                    @"header=%p child=%p childWin=%@ title='%@' titleFrame=%@ titleWin=%@ "
-                     "description='%@' descriptionFrame=%@ descriptionWin=%@ actionTop=%.2f "
-                     "shiftY=%.2f actions=%@",
-                    headerScrollView, child,
-                    NSStringFromCGRect([child convertRect:child.bounds toView:window]),
-                    title.text, NSStringFromCGRect(title.frame),
-                    NSStringFromCGRect([title convertRect:title.bounds toView:window]),
-                    description.text, NSStringFromCGRect(description.frame),
-                    NSStringFromCGRect([description convertRect:description.bounds toView:window]),
-                    actionTop, shiftY, actionDiagnostics];
-                NSString *previous = objc_getAssociatedObject(headerScrollView,
-                    kLGAlertHeaderLogSignatureKey);
-                if (![previous isEqualToString:signature]) {
-                    LGLog(@"[alert-layout] %@", signature);
-                    objc_setAssociatedObject(headerScrollView,
-                        kLGAlertHeaderLogSignatureKey, signature,
-                        OBJC_ASSOCIATION_COPY_NONATOMIC);
-                }
-            } else {
-                description.transform = CGAffineTransformMakeTranslation(7.5, 0.0);
-            }
+            description.transform = CGAffineTransformMakeTranslation(7.5, LGAlertDescriptionShift(title, description, headerScrollView.window));
         }
-        if (labels.count > 0)
-            labels.firstObject.transform = CGAffineTransformMakeTranslation(7.5, 0.0);
+        title.transform = CGAffineTransformMakeTranslation(7.5, 0.0);
     }
 }
 
@@ -491,8 +349,7 @@ static void LGAlertInvalidateActionHierarchy(UIView *representation) {
         [ancestor invalidateIntrinsicContentSize];
         [ancestor setNeedsUpdateConstraints];
         [ancestor setNeedsLayout];
-        if ([NSStringFromClass(ancestor.class)
-             hasPrefix:@"_UIAlertControllerPhoneTVMacView"]) {
+        if (LGAlertIsChrome(ancestor)) {
             LGAlertHideActionSeparators(ancestor);
             break;
         }
@@ -502,16 +359,12 @@ static void LGAlertInvalidateActionHierarchy(UIView *representation) {
 static void LGAlertSuppressNativeActionHighlight(UIView *root);
 
 static UIColor *LGAlertActionBackgroundColor(UIView *view, BOOL highlighted) {
-    BOOL dark = view.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
-    CGFloat white = dark ? 1.0 : 0.0;
-    CGFloat alpha = highlighted ? (dark ? 0.24 : 0.18)
-                                  : (dark ? 0.14 : 0.10);
-    return [UIColor colorWithWhite:white alpha:alpha];
+    BOOL dark = LGTraitsAreDark(view.traitCollection);
+    return [UIColor colorWithWhite:dark ? 1.0 : 0.0 alpha:highlighted ? (dark ? 0.24 : 0.18) : (dark ? 0.14 : 0.10)];
 }
 
 static void LGAlertStyleActionRepresentation(UIView *representation) {
-    if (!LGAlertsEnabled() || !representation.window ||
-        !LGAlertViewUsesAlertStyle(representation)) return;
+    if (!representation.window || !LGAlertViewIsStyled(representation)) return;
     UIView *background =
         objc_getAssociatedObject(representation, kLGAlertActionBackgroundKey);
     if (!background) {
@@ -543,67 +396,26 @@ static void LGAlertStyleActionRepresentation(UIView *representation) {
     background.alpha = 1.0;
     background.backgroundColor = LGAlertActionBackgroundColor(representation,
                                                                highlighted);
-    NSMutableArray<NSString *> *ancestry = [NSMutableArray array];
-    for (UIView *ancestor = representation; ancestor; ancestor = ancestor.superview) {
-        CGRect windowFrame = ancestor.window
-            ? [ancestor convertRect:ancestor.bounds toView:ancestor.window]
-            : CGRectZero;
-        NSString *extra = [ancestor isKindOfClass:UIStackView.class]
-            ? [NSString stringWithFormat:@" axis=%ld arranged=%lu spacing=%.2f margins=%@",
-                (long)((UIStackView *)ancestor).axis,
-                (unsigned long)((UIStackView *)ancestor).arrangedSubviews.count,
-                ((UIStackView *)ancestor).spacing,
-                NSStringFromUIEdgeInsets(((UIStackView *)ancestor).layoutMargins)]
-            : @"";
-        [ancestry addObject:[NSString stringWithFormat:
-            @"%@:%p bounds=%@ window=%@%@",
-            NSStringFromClass(ancestor.class), ancestor,
-            NSStringFromCGRect(ancestor.bounds), NSStringFromCGRect(windowFrame),
-            extra]];
-        if ([NSStringFromClass(ancestor.class)
-                hasPrefix:@"_UIAlertControllerPhoneTVMacView"]) break;
-    }
-    NSString *signature = [NSString stringWithFormat:
-        @"representation=%p horizontal=%d result=%@ ancestry=%@",
-        representation, horizontalPair, NSStringFromCGRect(background.frame),
-        ancestry];
-    NSString *previous = objc_getAssociatedObject(representation,
-                                                   kLGAlertActionLogSignatureKey);
-    if (![previous isEqualToString:signature]) {
-        LGLog(@"[alert-action-layout] %@", signature);
-        objc_setAssociatedObject(representation, kLGAlertActionLogSignatureKey,
-                                 signature, OBJC_ASSOCIATION_COPY_NONATOMIC);
-    }
+    LGLog(@"[alert-action-layout] representation=%p horizontal=%d result=%@", representation, horizontalPair, NSStringFromCGRect(background.frame));
     representation.tintAdjustmentMode = UIViewTintAdjustmentModeNormal;
     LGAlertSuppressNativeActionHighlight(representation);
-    LGAlertStyleActionLabels(representation, representation);
+    LGFindDescendant(representation, ^BOOL(UIView *view) {
+        if ([view isKindOfClass:UILabel.class]) LGAlertStyleActionLabel((UILabel *)view, representation);
+        return NO;
+    });
 }
 
-static void LGAlertAnimateActionOpacity(UIView *representation, CGFloat opacity,
-                                        NSTimeInterval duration) {
-    UIView *background = objc_getAssociatedObject(representation,
-                                                   kLGAlertActionBackgroundKey);
+static void LGAlertSetActionHighlighted(UIView *representation, BOOL highlighted, NSTimeInterval fadeOut) {
+    UIView *background = objc_getAssociatedObject(representation, kLGAlertActionBackgroundKey);
     if (!background) return;
-    BOOL highlighted = opacity < 1.0;
-    objc_setAssociatedObject(representation, kLGAlertActionHighlightedKey,
-                             @(highlighted), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    UIColor *color = LGAlertActionBackgroundColor(representation, highlighted);
-    if (duration <= 0.0) {
-        [background.layer removeAllAnimations];
-        background.alpha = 1.0;
-        background.backgroundColor = color;
-        return;
-    }
-    [UIView animateWithDuration:duration
-                          delay:0.0
-                        options:UIViewAnimationOptionBeginFromCurrentState |
-                                UIViewAnimationOptionAllowUserInteraction |
-                                UIViewAnimationOptionCurveEaseOut
-                     animations:^{
-                         background.alpha = 1.0;
-                         background.backgroundColor = color;
-                     }
-                     completion:nil];
+    objc_setAssociatedObject(representation, kLGAlertActionHighlightedKey, @(highlighted), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (highlighted) [background.layer removeAllAnimations];
+    [UIView animateWithDuration:highlighted ? 0.0 : fadeOut delay:0.0
+        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseOut
+        animations:^{
+            background.alpha = 1.0;
+            background.backgroundColor = LGAlertActionBackgroundColor(representation, highlighted);
+        } completion:nil];
 }
 
 static void LGAlertSuppressNativeActionHighlight(UIView *root) {
@@ -625,88 +437,25 @@ static void LGAlertSuppressNativeActionHighlight(UIView *root) {
     }
 }
 
-static NSString *LGAlertResponderChainDescription(UIResponder *responder) {
-    NSMutableArray<NSString *> *parts = [NSMutableArray array];
-    for (UIResponder *current = responder; current && parts.count < 32;
-         current = current.nextResponder) {
-        [parts addObject:[NSString stringWithFormat:@"%@:%p",
-            NSStringFromClass(current.class), current]];
-    }
-    return [parts componentsJoinedByString:@" -> "];
-}
-
-static void LGAlertAppendViewHierarchy(UIView *view, UIWindow *referenceWindow,
-                                       NSUInteger depth, NSUInteger *nodeCount,
-                                       NSMutableString *dump) {
-    if (!view || depth > 16 || *nodeCount >= 700) return;
-    (*nodeCount)++;
-    CGRect windowFrame = referenceWindow
-        ? [view convertRect:view.bounds toView:referenceWindow] : CGRectZero;
-    CGRect screenFrame = view.window
-        ? [view convertRect:view.bounds toView:nil] : CGRectZero;
-    UIResponder *next = view.nextResponder;
-    [dump appendFormat:@"\n%*s%@:%p frame=%@ bounds=%@ win=%@ screen=%@ "
-                        "alpha=%.3f hidden=%d opaque=%d clips=%d interaction=%d "
-                        "corner=%.2f masks=%d next=%@:%p subviews=%lu",
-        (int)(depth * 2), "", NSStringFromClass(view.class), view,
-        NSStringFromCGRect(view.frame), NSStringFromCGRect(view.bounds),
-        NSStringFromCGRect(windowFrame), NSStringFromCGRect(screenFrame),
-        view.alpha, view.hidden, view.opaque, view.clipsToBounds,
-        view.userInteractionEnabled, view.layer.cornerRadius,
-        view.layer.masksToBounds, NSStringFromClass(next.class), next,
-        (unsigned long)view.subviews.count];
-    for (UIView *subview in view.subviews)
-        LGAlertAppendViewHierarchy(subview, referenceWindow, depth + 1,
-                                   nodeCount, dump);
-}
+@interface UIView (LGAlertProbe)
+- (NSString *)recursiveDescription;
+@end
 
 static void LGAlertProbeHierarchy(UIAlertController *controller, NSString *reason) {
-    if (!controller) return;
-    if ([objc_getAssociatedObject(controller, kLGAlertHierarchyProbeKey) boolValue] &&
-        ![reason isEqualToString:@"appear"]) return;
-    objc_setAssociatedObject(controller, kLGAlertHierarchyProbeKey, @YES,
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-
+    if (!LGDebugLoggingEnabled() ||
+        (objc_getAssociatedObject(controller, kLGAlertHierarchyProbeKey) && ![reason isEqualToString:@"appear"])) return;
+    objc_setAssociatedObject(controller, kLGAlertHierarchyProbeKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     UIView *root = controller.view;
-    UIWindow *alertWindow = root.window;
-    NSMutableString *dump = [NSMutableString stringWithFormat:
-        @"[alert-probe] reason=%@ os=%@ process=%@ controller=%@:%p "
-         "style=%ld view=%@:%p frame=%@ bounds=%@ window=%@:%p level=%.2f "
-         "key=%d responder=%@ parent=%@:%p presenting=%@:%p presented=%@:%p",
-        reason, UIDevice.currentDevice.systemVersion,
-        NSProcessInfo.processInfo.processName,
-        NSStringFromClass(controller.class), controller,
-        (long)controller.preferredStyle, NSStringFromClass(root.class), root,
-        NSStringFromCGRect(root.frame), NSStringFromCGRect(root.bounds),
-        NSStringFromClass(alertWindow.class), alertWindow, alertWindow.windowLevel,
-        alertWindow.isKeyWindow, LGAlertResponderChainDescription(root),
-        NSStringFromClass(controller.parentViewController.class),
-        controller.parentViewController,
-        NSStringFromClass(controller.presentingViewController.class),
-        controller.presentingViewController,
-        NSStringFromClass(controller.presentedViewController.class),
-        controller.presentedViewController];
+    LGLog(@"[alert-probe] reason=%@ os=%@ process=%@ controller=%@ presenting=%@ window=%@ level=%.2f chrome=%@\nWINDOWS %@\n%@",
+        reason, UIDevice.currentDevice.systemVersion, NSProcessInfo.processInfo.processName, controller,
+        controller.presentingViewController, root.window, root.window.windowLevel, LGAlertStockChromeView(root),
+        UIApplication.sharedApplication.windows, [root recursiveDescription]);
+}
 
-    NSArray<UIWindow *> *windows = UIApplication.sharedApplication.windows;
-    [dump appendFormat:@"\nWINDOWS count=%lu", (unsigned long)windows.count];
-    for (UIWindow *window in windows) {
-        [dump appendFormat:@"\n  %@:%p frame=%@ bounds=%@ level=%.2f key=%d "
-                            "hidden=%d alpha=%.3f root=%@:%p",
-            NSStringFromClass(window.class), window,
-            NSStringFromCGRect(window.frame), NSStringFromCGRect(window.bounds),
-            window.windowLevel, window.isKeyWindow, window.hidden, window.alpha,
-            NSStringFromClass(window.rootViewController.class),
-            window.rootViewController];
-    }
-
-    NSUInteger nodeCount = 0;
-    [dump appendString:@"\nALERT_SUBTREE"];
-    LGAlertAppendViewHierarchy(root, alertWindow, 0, &nodeCount, dump);
-    [dump appendFormat:@"\n[alert-probe-end] nodes=%lu chrome=%@:%p",
-        (unsigned long)nodeCount,
-        NSStringFromClass(LGAlertStockChromeView(root).class),
-        LGAlertStockChromeView(root)];
-    LGLog(@"%@", dump);
+static void LGAlertHideSeparatorIfNeeded(UIView *separator) {
+    if (!LGAlertHidesSeparator(separator)) return;
+    separator.hidden = YES;
+    separator.alpha = 0.0;
 }
 
 %group LGAlertsSpringBoard
@@ -737,13 +486,13 @@ static void LGAlertProbeHierarchy(UIAlertController *controller, NSString *reaso
 
 - (CGRect)textRectForBounds:(CGRect)bounds
      limitedToNumberOfLines:(NSInteger)numberOfLines {
-    if ([objc_getAssociatedObject(self, kLGAlertHeaderRightInsetKey) boolValue])
+    if (objc_getAssociatedObject(self, kLGAlertHeaderRightInsetKey))
         bounds.size.width = MAX(0.0, bounds.size.width - 7.5);
     return %orig(bounds, numberOfLines);
 }
 
 - (void)drawTextInRect:(CGRect)rect {
-    if ([objc_getAssociatedObject(self, kLGAlertHeaderRightInsetKey) boolValue])
+    if (objc_getAssociatedObject(self, kLGAlertHeaderRightInsetKey))
         rect.size.width = MAX(0.0, rect.size.width - 7.5);
     %orig(rect);
 }
@@ -768,37 +517,33 @@ static void LGAlertProbeHierarchy(UIAlertController *controller, NSString *reaso
 
 - (CGSize)intrinsicContentSize {
     CGSize size = %orig;
-    if (LGAlertsEnabled() && LGAlertViewUsesAlertStyle((UIView *)self)) size.height = 48.0;
+    if (LGAlertViewIsStyled((UIView *)self)) size.height = 48.0;
     return size;
 }
 
 - (CGSize)sizeThatFits:(CGSize)size {
     CGSize fitted = %orig;
-    if (LGAlertsEnabled() && LGAlertViewUsesAlertStyle((UIView *)self)) fitted.height = 48.0;
+    if (LGAlertViewIsStyled((UIView *)self)) fitted.height = 48.0;
     return fitted;
 }
 
 %new
 - (void)lg_alertActionPressChanged:(UILongPressGestureRecognizer *)gesture {
-    if (!LGAlertsEnabled() || !LGAlertViewUsesAlertStyle((UIView *)self)) return;
+    if (!LGAlertViewIsStyled((UIView *)self)) return;
     UIView *view = (UIView *)self;
     CGPoint point = [gesture locationInView:view];
     BOOL active = (gesture.state == UIGestureRecognizerStateBegan ||
                    gesture.state == UIGestureRecognizerStateChanged) &&
                   CGRectContainsPoint(view.bounds, point);
     LGAlertSuppressNativeActionHighlight(view);
-    LGAlertAnimateActionOpacity(view, active ? 0.25 : 1.0,
-                                active ? 0.0 : 0.10);
+    LGAlertSetActionHighlighted(view, active, 0.10);
 }
 
 %new
 - (void)lg_alertActionHoverChanged:(UIHoverGestureRecognizer *)gesture {
-    if (!LGAlertsEnabled() || !LGAlertViewUsesAlertStyle((UIView *)self)) return;
-    CGFloat opacity = gesture.state == UIGestureRecognizerStateBegan ||
-                      gesture.state == UIGestureRecognizerStateChanged
-        ? 0.25 : 1.0;
-    LGAlertAnimateActionOpacity((UIView *)self, opacity,
-                                opacity < 1.0 ? 0.0 : 0.08);
+    if (!LGAlertViewIsStyled((UIView *)self)) return;
+    BOOL active = gesture.state == UIGestureRecognizerStateBegan || gesture.state == UIGestureRecognizerStateChanged;
+    LGAlertSetActionHighlighted((UIView *)self, active, 0.08);
 }
 
 %new
@@ -810,7 +555,7 @@ static void LGAlertProbeHierarchy(UIAlertController *controller, NSString *reaso
 - (void)didMoveToWindow {
     %orig;
     UIView *view = (UIView *)self;
-    if (!LGAlertsEnabled() || !LGAlertViewUsesAlertStyle(view)) return;
+    if (!LGAlertViewIsStyled(view)) return;
     if (view.window) {
         LGAlertInvalidateActionHierarchy(view);
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -830,14 +575,10 @@ static void LGAlertProbeHierarchy(UIAlertController *controller, NSString *reaso
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (!objc_getAssociatedObject(view, kLGAlertActionHoverGestureKey)) {
-        if (@available(iOS 13.0, *)) {
-            UIHoverGestureRecognizer *hover = [[UIHoverGestureRecognizer alloc]
-                initWithTarget:self action:@selector(lg_alertActionHoverChanged:)];
-            hover.delegate = (id<UIGestureRecognizerDelegate>)self;
-            [view addGestureRecognizer:hover];
-            objc_setAssociatedObject(view, kLGAlertActionHoverGestureKey, hover,
-                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
+        UIHoverGestureRecognizer *hover = [[UIHoverGestureRecognizer alloc] initWithTarget:self action:@selector(lg_alertActionHoverChanged:)];
+        hover.delegate = (id<UIGestureRecognizerDelegate>)self;
+        [view addGestureRecognizer:hover];
+        objc_setAssociatedObject(view, kLGAlertActionHoverGestureKey, hover, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     LGAlertStyleActionRepresentation(view);
 }
@@ -853,7 +594,7 @@ static void LGAlertProbeHierarchy(UIAlertController *controller, NSString *reaso
 
 - (void)layoutSubviews {
     %orig;
-    if (LGAlertsEnabled() && LGAlertViewUsesAlertStyle((UIView *)self))
+    if (LGAlertViewIsStyled((UIView *)self))
         LGAlertSuppressNativeActionHighlight((UIView *)self);
 }
 
@@ -863,37 +604,36 @@ static void LGAlertProbeHierarchy(UIAlertController *controller, NSString *reaso
 
 - (void)didMoveToWindow {
     %orig;
-    if (LGAlertsEnabled() && LGAlertViewUsesAlertStyle((UIView *)self) &&
-        LGAlertViewIsInsideControllerChrome((UIView *)self)) {
-        ((UIView *)self).hidden = YES;
-        ((UIView *)self).alpha = 0.0;
-    }
+    LGAlertHideSeparatorIfNeeded((UIView *)self);
 }
 
 - (void)layoutSubviews {
     %orig;
-    if (LGAlertsEnabled() && LGAlertViewUsesAlertStyle((UIView *)self) &&
-        LGAlertViewIsInsideControllerChrome((UIView *)self)) {
-        ((UIView *)self).hidden = YES;
-        ((UIView *)self).alpha = 0.0;
-    }
+    LGAlertHideSeparatorIfNeeded((UIView *)self);
 }
 
 - (void)setHidden:(BOOL)hidden {
-    if (LGAlertsEnabled() && LGAlertViewUsesAlertStyle((UIView *)self) &&
-        LGAlertViewIsInsideControllerChrome((UIView *)self)) hidden = YES;
+    if (LGAlertHidesSeparator((UIView *)self)) hidden = YES;
     %orig(hidden);
 }
 
 - (void)setAlpha:(CGFloat)alpha {
-    if (LGAlertsEnabled() && LGAlertViewUsesAlertStyle((UIView *)self) &&
-        LGAlertViewIsInsideControllerChrome((UIView *)self)) alpha = 0.0;
+    if (LGAlertHidesSeparator((UIView *)self)) alpha = 0.0;
     %orig(alpha);
 }
 
 %end
 
 %hook UIAlertController
+
+- (void)viewWillDisappear:(BOOL)animated {
+    if (self.preferredStyle == UIAlertControllerStyleAlert) {
+        LGLiveBackdropView *glass = objc_getAssociatedObject(self, kLGAlertGlassKey);
+        LGVibranceGlowView *glow = objc_getAssociatedObject(glass.superview, kLGAlertGlowKey);
+        [glow stopGlow];
+    }
+    %orig;
+}
 
 - (void)viewDidAppear:(BOOL)animated {
     %orig;

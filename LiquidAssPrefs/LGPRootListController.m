@@ -1,387 +1,191 @@
-#import "LGPRootListController.h"
-#import "../Shared/LGLegacyCompat.h"
-#import "LGPSurfaceController.h"
-#import "LGPrefsSurfaceCatalog.h"
-#import "LGPrefsDataSupport.h"
-#import "LGPrefsUIHelpers.h"
-#import "../Shared/LGSharedSupport.h"
+#import "LGPrefs.h"
+#import "../Shared/LGSharedUI.h"
+#import "../Shared/LGSharedDefs.h"
 #import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
 #import <notify.h>
-
 @interface LGPRootListController () <UIScrollViewDelegate>
-@property (nonatomic, strong) UIScrollView *lg_scrollView;
-@property (nonatomic, strong) UIStackView *lg_stackView;
-@property (nonatomic, strong) NSArray<UIButton *> *lg_menuButtons;
-@property (nonatomic, strong) UIView *lg_applyBar;
-@property (nonatomic, strong) UISwitch *lg_globalToggle;
-@property (nonatomic, strong) LGPSurfaceController *lg_liquidityControls;
-@property (nonatomic, strong) UIButton *lg_safeModeButton;
-@property (nonatomic, assign) CFTimeInterval lg_lastFloatingGlassScrollRefreshTime;
+@property(nonatomic, strong) UIScrollView *lg_scrollView;
+@property(nonatomic, strong) UIStackView *lg_stackView;
+@property(nonatomic, strong) UIButton *lg_surfacesButton;
+@property(nonatomic, strong) LGApplyBar *lg_applyBar;
+@property(nonatomic, strong) UISwitch *lg_globalToggle;
+@property(nonatomic, strong) LGPSurfaceController *lg_liquidityControls;
+@property(nonatomic, strong) UIButton *lg_safeModeButton;
+@property(nonatomic, assign) CFTimeInterval lg_lastFloatingGlassScrollRefreshTime;
 @end
-
 @implementation LGPRootListController
-
 - (void)reloadRootLocalizedContent {
     for (UIView *subview in [self.lg_stackView.arrangedSubviews copy]) {
         [self.lg_stackView removeArrangedSubview:subview];
         [subview removeFromSuperview];
     }
-
     self.title = LGPrefsAppName();
     [self.lg_stackView addArrangedSubview:[self heroCard]];
     [self.lg_stackView addArrangedSubview:LGMakeSectionDivider()];
-    UIView *mainSection = [self rootSectionViewWithTitle:LGLocalized(@"prefs.section.main.title")
-                                                subtitle:nil];
-    UIButton *surfacesButton = (UIButton *)[self navCardWithTitle:LGPrefsSurfaceTitle(LGPrefsSurfaceSurfaces) subtitle:LGPrefsSurfaceSubtitle(LGPrefsSurfaceSurfaces) color:LGPrefsSurfaceTintColor(LGPrefsSurfaceSurfaces) symbolName:LGPrefsSurfaceSymbolName(LGPrefsSurfaceSurfaces) action:@selector(openSurfaces)];
-    UIButton *moreOptionsButton = (UIButton *)[self navCardWithTitle:LGPrefsSurfaceTitle(LGPrefsSurfaceMoreOptions) subtitle:LGPrefsSurfaceSubtitle(LGPrefsSurfaceMoreOptions) color:LGPrefsSurfaceTintColor(LGPrefsSurfaceMoreOptions) symbolName:LGPrefsSurfaceSymbolName(LGPrefsSurfaceMoreOptions) action:@selector(handleAboutPressed)];
-    UIView *miscSection = [self rootSectionViewWithTitle:LGLocalized(@"prefs.section.misc.title")
-                                                subtitle:nil];
-    UIButton *respringButton = (UIButton *)[self navCardWithTitle:LGLocalized(@"prefs.misc.respring.title") subtitle:LGLocalized(@"prefs.misc.respring.subtitle") color:[UIColor systemOrangeColor] symbolName:@"arrow.counterclockwise.circle.fill" action:@selector(handleRespringPressed)];
-    UIButton *safeModeButton = (UIButton *)[self navCardWithTitle:LGLocalized(@"prefs.misc.exit_safe_mode.title") subtitle:LGLocalized(@"prefs.misc.exit_safe_mode.subtitle") color:[UIColor systemRedColor] symbolName:@"exclamationmark.circle.fill" action:@selector(handleExitSafeModePressed)];
-    self.lg_safeModeButton = safeModeButton;
-    UIButton *aboutButton = (UIButton *)[self navCardWithTitle:LGPrefsSurfaceTitle(LGPrefsSurfaceSettings) subtitle:LGPrefsSurfaceSubtitle(LGPrefsSurfaceSettings) color:LGPrefsSurfaceTintColor(LGPrefsSurfaceSettings) symbolName:LGPrefsSurfaceSymbolName(LGPrefsSurfaceSettings) action:@selector(openPrefsSettings)];
-    UIButton *supportButton = (UIButton *)[self navCardWithTitle:LGLocalized(@"prefs.misc.support.title") subtitle:LGLocalized(@"prefs.misc.support.subtitle") color:[UIColor colorWithRed:0.345 green:0.396 blue:0.949 alpha:1.0] image:[self discordIcon] action:@selector(handleSupportPressed)];
-    self.lg_menuButtons = @[surfacesButton];
-    [self.lg_stackView addArrangedSubview:mainSection];
-    [self.lg_stackView addArrangedSubview:[self globalToggleCard]];
-    surfacesButton.backgroundColor = UIColor.clearColor;
-    surfacesButton.layer.cornerRadius = 0.0;
-    [self.lg_stackView addArrangedSubview:LGMakeGroupedPanel(@[[self liquidityControl], surfacesButton])];
-    [self.lg_stackView addArrangedSubview:miscSection];
-    [self.lg_stackView addArrangedSubview:[self groupedRootNavPanelForButtons:@[moreOptionsButton, respringButton, safeModeButton, aboutButton]]];
-    [self.lg_stackView addArrangedSubview:[self groupedRootNavPanelForButtons:@[supportButton]]];
+    self.lg_surfacesButton = [self navRowForSurface:LGPrefsSurfaceSurfaces symbolName:@"square.grid.2x2.fill" color:UIColor.systemBlueColor action:@selector(openSurfaces)];
+    self.lg_safeModeButton = [self navRowWithTitle:LGLocalized(@"prefs.misc.exit_safe_mode.title") subtitle:LGLocalized(@"prefs.misc.exit_safe_mode.subtitle")
+        color:UIColor.systemRedColor symbolName:@"exclamationmark.circle.fill" image:nil action:@selector(handleExitSafeModePressed)];
+    NSArray<UIView *> *views = @[
+        LGMakeSectionHeader(LGLocalized(@"prefs.section.main.title"), nil),
+        [self globalToggleCard],
+        LGMakeGroupedPanel(@[ [self liquidityControl], self.lg_surfacesButton ]),
+        LGMakeSectionHeader(LGLocalized(@"prefs.section.misc.title"), nil),
+        LGMakeGroupedPanel(@[
+            [self navRowForSurface:LGPrefsSurfaceMoreOptions symbolName:@"ellipsis.circle.fill" color:UIColor.systemIndigoColor action:@selector(openMoreOptions)],
+            [self navRowWithTitle:LGLocalized(@"prefs.misc.respring.title") subtitle:LGLocalized(@"prefs.misc.respring.subtitle")
+                color:UIColor.systemOrangeColor symbolName:@"arrow.counterclockwise.circle.fill" image:nil action:@selector(handleRespringPressed)],
+            self.lg_safeModeButton,
+            [self navRowForSurface:LGPrefsSurfaceSettings symbolName:@"info.circle.fill" color:UIColor.systemGrayColor action:@selector(openPrefsSettings)],
+        ]),
+        LGMakeGroupedPanel(@[ [self navRowWithTitle:LGLocalized(@"prefs.misc.support.title") subtitle:LGLocalized(@"prefs.misc.support.subtitle")
+            color:[UIColor colorWithRed:0.345 green:0.396 blue:0.949 alpha:1.0] symbolName:nil image:[self discordIcon] action:@selector(handleSupportPressed)] ]),
+    ];
+    for (UIView *view in views) [self.lg_stackView addArrangedSubview:view];
     [self updateMenuAvailability];
     [self updateSafeModeAvailability];
 }
-
 - (NSArray *)specifiers {
     return @[];
 }
-
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = LGPrefsAppName();
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
     if ([self respondsToSelector:@selector(table)] && self.table) self.table.hidden = YES;
-    self.navigationItem.rightBarButtonItem = LGMakeMenuItem(self, @selector(handleRespringPressed),
-                                                                      @selector(handleResetPressed),
-                                                                      LGLocalized(@"prefs.button.reset"));
-    [self applyNavigationBarStyle];
+    self.navigationItem.rightBarButtonItems = LGMakeMenuItems(self);
+    LGApplyNavigationBarAppearance(self.navigationItem);
     LGInstallScrollableStack(self, 32.0, 14.0, &_lg_scrollView, &_lg_stackView);
     self.lg_scrollView.delegate = self;
-    LGInstallBottomApplyBar(self, &_lg_applyBar);
+    self.lg_applyBar = [LGApplyBar installInController:self];
     [self reloadRootLocalizedContent];
     LGObservePrefsNotifications(self);
-    [[NSNotificationCenter defaultCenter] addObserver:self
-                                             selector:@selector(handleLanguageChanged:)
-                                                 name:kLGPrefsLanguageChangedNotification
-                                               object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(handleLanguageChanged:) name:kLGPrefsLanguageChangedNotification object:nil];
     [self updateApplyBarAnimated:NO];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    [self applyNavigationBarStyle];
+    LGApplyNavigationBarAppearance(self.navigationItem);
 }
-
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
     [self.lg_globalToggle setOn:[self isGlobalEnabled] animated:NO];
     [self updateMenuAvailability];
     [self updateSafeModeAvailability];
     [self updateApplyBarAnimated:NO];
-    LGScheduleApplyBarGlassRefresh(self.lg_applyBar);
+    [self.lg_applyBar scheduleGlassRefresh];
 }
-
-- (void)handleBackPressed {
-    if (self.navigationController && self.navigationController.topViewController != self) return;
-    [self.navigationController popViewControllerAnimated:YES];
-}
-
-- (void)performAnimatedPreferenceReset {
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.67 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        LGResetAllPreferences();
-    });
-}
-
 - (BOOL)isGlobalEnabled {
-    return [LGReadPreference(@"Global.Enabled", @NO) boolValue];
+    return [LGReadPreference(@"Global.Enabled", @(LGDefaultGlobalEnabled)) boolValue];
 }
-
-- (void)handleSliderValueLabelTapped:(UITapGestureRecognizer *)gesture {
-    LGPresentSliderValuePrompt(self, (UILabel *)gesture.view, nil);
-}
-
-- (void)handleSliderInfoPressed:(UIButton *)sender {
-    NSString *controlTitle = objc_getAssociatedObject(sender, kLGControlTitleKey);
-    NSString *subtitle = objc_getAssociatedObject(sender, kLGControlSubtitleKey);
-
-    LGPresentInfoSheet(self, (controlTitle.length ? controlTitle : LGLocalized(@"prefs.info.title")), subtitle);
-}
-
 - (void)updateMenuAvailability {
     BOOL enabled = [self isGlobalEnabled];
-    for (UIButton *button in self.lg_menuButtons) {
-        button.alpha = enabled ? 1.0 : 0.42;
-        button.userInteractionEnabled = enabled;
-    }
+    self.lg_surfacesButton.alpha = enabled ? 1.0 : 0.42;
+    self.lg_surfacesButton.userInteractionEnabled = enabled;
 }
-
 - (void)updateSafeModeAvailability {
     BOOL active = LGBackboardSafeModeActive();
     self.lg_safeModeButton.enabled = active;
     self.lg_safeModeButton.userInteractionEnabled = active;
     self.lg_safeModeButton.alpha = active ? 1.0 : 0.42;
 }
-
 - (void)handlePrefsUIRefresh:(NSNotification *)notification {
-    (void)notification;
     if (!self.isViewLoaded) return;
     BOOL enabled = [self isGlobalEnabled];
     [self.lg_globalToggle setOn:enabled animated:YES];
     [self updateMenuAvailability];
     [self updateApplyBarAnimated:YES];
 }
-
 - (void)handlePendingPreferencesChanged:(NSNotification *)notification {
-    (void)notification;
     [self updateApplyBarAnimated:YES];
 }
-
 - (void)handlePendingPreferencesDiscarded:(NSNotification *)notification {
-    (void)notification;
     if (!self.isViewLoaded) return;
-    [self.lg_globalToggle setOn:[self isGlobalEnabled] animated:YES];
-    [self updateMenuAvailability];
+    [self reloadRootLocalizedContent];
 }
-
 - (void)handleLanguageChanged:(NSNotification *)notification {
-    (void)notification;
     if (!self.isViewLoaded) return;
     [self reloadRootLocalizedContent];
     [self updateApplyBarAnimated:NO];
 }
-
 - (void)updateApplyBarAnimated:(BOOL)animated {
-    LGUpdateApplyBarVisibility(self.lg_applyBar, LGHasPendingPreferences(), animated, self.view);
+    [self.lg_applyBar setVisible:LGHasPendingPreferences() animated:animated];
 }
-
 - (void)scrollViewDidScroll:(UIScrollView *)scrollView {
-    if (scrollView != self.lg_scrollView) return;
     CFTimeInterval now = CACurrentMediaTime();
     if (now - self.lg_lastFloatingGlassScrollRefreshTime < (1.0 / 30.0)) return;
     self.lg_lastFloatingGlassScrollRefreshTime = now;
-    LGRefreshApplyBarGlass(self.lg_applyBar);
+    [self.lg_applyBar refreshGlass];
 }
-
 - (void)scrollViewDidEndDragging:(UIScrollView *)scrollView willDecelerate:(BOOL)decelerate {
-    if (scrollView == self.lg_scrollView && !decelerate) {
-        LGRefreshApplyBarGlass(self.lg_applyBar);
-    }
+    if (!decelerate) [self.lg_applyBar refreshGlass];
 }
-
 - (void)scrollViewDidEndDecelerating:(UIScrollView *)scrollView {
-    if (scrollView == self.lg_scrollView) {
-        LGRefreshApplyBarGlass(self.lg_applyBar);
-    }
+    [self.lg_applyBar refreshGlass];
 }
-
 - (UIView *)globalToggleCard {
-    UIView *card = [[UIView alloc] initWithFrame:CGRectZero];
-    card.backgroundColor = LGSubpageCardBackgroundColor();
-    card.layer.cornerRadius = 23.25;
-    card.layer.cornerCurve = kCACornerCurveContinuous;
-
-    UIStackView *stack = [[UIStackView alloc] initWithFrame:CGRectZero];
-    stack.axis = UILayoutConstraintAxisVertical;
-    stack.spacing = 9.0;
-    stack.translatesAutoresizingMaskIntoConstraints = NO;
-    [card addSubview:stack];
-
-    UILabel *titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    titleLabel.text = LGLocalized(@"prefs.control.enabled");
-    titleLabel.font = [UIFont systemFontOfSize:17.0 weight:UIFontWeightSemibold];
-
-    UILabel *subtitleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    subtitleLabel.text = LGLocalized(@"prefs.subtitle.global_enabled");
-    subtitleLabel.numberOfLines = 0;
-    subtitleLabel.textColor = [UIColor secondaryLabelColor];
-    subtitleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightRegular];
-
     UISwitch *toggle = [[LGPrefsSwitchClass() alloc] initWithFrame:CGRectZero];
-    toggle.onTintColor = [UIColor systemBlueColor];
+    toggle.onTintColor = UIColor.systemBlueColor;
     toggle.on = [self isGlobalEnabled];
     self.lg_globalToggle = toggle;
-    LGAddControlHandler(toggle, UIControlEventValueChanged, ^(__kindof UIControl * _Nonnull action) {
-        UISwitch *sender = (UISwitch *)action;
-        LGWritePreferenceAndMaybeRequireRespring(@"Global.Enabled", @(sender.isOn));
+    LGAddControlHandler(toggle, UIControlEventValueChanged, ^(UISwitch *sender) {
+        LGWritePreferenceObject(@"Global.Enabled", @(sender.isOn));
         [self updateMenuAvailability];
         [self updateApplyBarAnimated:YES];
     });
-
-    UIView *headerRow = [[UIView alloc] initWithFrame:CGRectZero];
-    headerRow.translatesAutoresizingMaskIntoConstraints = NO;
-    [headerRow addSubview:titleLabel];
-    [headerRow addSubview:toggle];
-    titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    toggle.translatesAutoresizingMaskIntoConstraints = NO;
-    [NSLayoutConstraint activateConstraints:@[
-        [titleLabel.leadingAnchor constraintEqualToAnchor:headerRow.leadingAnchor],
-        [titleLabel.topAnchor constraintEqualToAnchor:headerRow.topAnchor],
-        [titleLabel.bottomAnchor constraintEqualToAnchor:headerRow.bottomAnchor],
-        [titleLabel.trailingAnchor constraintLessThanOrEqualToAnchor:toggle.leadingAnchor constant:-12.0],
-        [toggle.trailingAnchor constraintEqualToAnchor:headerRow.trailingAnchor],
-        [toggle.centerYAnchor constraintEqualToAnchor:titleLabel.centerYAnchor],
-        [toggle.leadingAnchor constraintGreaterThanOrEqualToAnchor:titleLabel.trailingAnchor constant:12.0]
-    ]];
-    [stack addArrangedSubview:headerRow];
-    [stack addArrangedSubview:subtitleLabel];
-
-    [NSLayoutConstraint activateConstraints:@[
-        [stack.topAnchor constraintEqualToAnchor:card.topAnchor constant:13.0],
-        [stack.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:14.0],
-        [stack.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-14.0],
-        [stack.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-13.0],
-    ]];
-    return card;
+    return LGMakeGroupedPanel(@[ LGMakeControlBody(@[
+        LGMakeControlHeader(LGLocalized(@"prefs.control.enabled"), @[ toggle ], 12.0),
+        LGMakeControlSubtitle(LGLocalized(@"prefs.subtitle.global_enabled")),
+    ]) ]);
 }
-
-- (void)applyNavigationBarStyle {
-    LGApplyNavigationBarAppearance(self.navigationItem);
-}
-
 - (UIView *)heroCard {
-    UIView *card = [[UIView alloc] initWithFrame:CGRectZero];
-    card.backgroundColor = UIColor.clearColor;
-
-    UILabel *eyebrow = [[UILabel alloc] initWithFrame:CGRectZero];
-    eyebrow.text = LGLocalized(@"prefs.hero.eyebrow");
-    eyebrow.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
-    eyebrow.textColor = [UIColor secondaryLabelColor];
-    eyebrow.translatesAutoresizingMaskIntoConstraints = NO;
-
-    UILabel *titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    titleLabel.text = LGPrefsAppName();
-    titleLabel.font = [UIFont systemFontOfSize:34.0 weight:UIFontWeightBlack];
-    titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
-
-    UILabel *subtitleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    subtitleLabel.text = LGLocalized(@"prefs.hero.subtitle");
-    subtitleLabel.numberOfLines = 0;
-    subtitleLabel.textColor = [UIColor secondaryLabelColor];
-    subtitleLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightMedium];
-    subtitleLabel.translatesAutoresizingMaskIntoConstraints = NO;
-
-    [card addSubview:eyebrow];
-    [card addSubview:titleLabel];
-    [card addSubview:subtitleLabel];
-    [NSLayoutConstraint activateConstraints:@[
-        [eyebrow.topAnchor constraintEqualToAnchor:card.topAnchor constant:22.0],
-        [eyebrow.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:20.0],
-        [eyebrow.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-20.0],
-        [titleLabel.topAnchor constraintEqualToAnchor:eyebrow.bottomAnchor constant:10.0],
-        [titleLabel.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:20.0],
-        [titleLabel.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-20.0],
-        [subtitleLabel.topAnchor constraintEqualToAnchor:titleLabel.bottomAnchor constant:12.0],
-        [subtitleLabel.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:20.0],
-        [subtitleLabel.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-20.0],
-        [subtitleLabel.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-22.0],
-    ]];
+    UILabel *eyebrow = LGMakeLabel(LGLocalized(@"prefs.hero.eyebrow"), 13.0, UIFontWeightSemibold, UIColor.secondaryLabelColor, 1);
+    UILabel *title = LGMakeLabel(LGPrefsAppName(), 34.0, UIFontWeightBlack, UIColor.labelColor, 1);
+    UILabel *subtitle = LGMakeLabel(LGLocalized(@"prefs.hero.subtitle"), 15.0, UIFontWeightMedium, UIColor.secondaryLabelColor, 0);
+    UIStackView *stack = LGMakeStack(UILayoutConstraintAxisVertical, 10.0, @[ eyebrow, title, subtitle ]);
+    [stack setCustomSpacing:12.0 afterView:title];
+    UIView *card = [UIView new];
+    LGPin(stack, card, 22.0, 20.0, 22.0);
     return card;
 }
-
-- (UIView *)rootSectionViewWithTitle:(NSString *)title subtitle:(NSString *)subtitle {
-    return LGMakeSectionHeader(title, subtitle);
-}
-
 - (UIView *)liquidityControl {
-    NSDictionary *item = LGSliderSetting(@"Global.Liquidity", LGLocalized(@"prefs.control.liquidity"),
-        LGLocalized(@"prefs.subtitle.liquidity"), 1.0, 0.1, 2.0, 2);
-    self.lg_liquidityControls = [[LGPSurfaceController alloc] initWithTitle:@"" subtitle:@""
-        tintColor:LGPrefsSurfaceTintColor(LGPrefsSurfaceSurfaces) identifier:@"" items:@[item]];
+    NSDictionary *item = LGLiquiditySetting();
+    self.lg_liquidityControls = [[LGPSurfaceController alloc] initWithTitle:@"" subtitle:@"" identifier:@"" items:@[ item ]];
     self.lg_liquidityControls.controlPresenter = self;
     return [self.lg_liquidityControls controlBodyForItem:item];
 }
-
-- (UIView *)groupedRootNavPanelForButtons:(NSArray<UIButton *> *)buttons {
-    for (UIButton *button in buttons) {
-        button.backgroundColor = UIColor.clearColor;
-        button.layer.cornerRadius = 0.0;
-    }
-    return LGMakeGroupedPanel(buttons);
+- (UIButton *)navRowForSurface:(NSString *)surface symbolName:(NSString *)symbolName color:(UIColor *)color action:(SEL)action {
+    return [self navRowWithTitle:LGPrefsSurfaceTitle(surface) subtitle:LGPrefsSurfaceSubtitle(surface) color:color
+                      symbolName:symbolName image:nil action:action];
 }
-
-- (UIView *)navCardWithTitle:(NSString *)title subtitle:(NSString *)subtitle color:(UIColor *)color symbolName:(NSString *)symbolName action:(SEL)action {
-    return [self navCardWithTitle:title subtitle:subtitle color:color
-                            image:nil symbolName:symbolName action:action];
-}
-
-- (UIView *)navCardWithTitle:(NSString *)title subtitle:(NSString *)subtitle color:(UIColor *)color image:(UIImage *)image action:(SEL)action {
-    return [self navCardWithTitle:title subtitle:subtitle color:color
-                            image:image symbolName:nil action:action];
-}
-
-- (UIView *)navCardWithTitle:(NSString *)title subtitle:(NSString *)subtitle color:(UIColor *)color image:(UIImage *)image symbolName:(NSString *)symbolName action:(SEL)action {
+- (UIButton *)navRowWithTitle:(NSString *)title subtitle:(NSString *)subtitle color:(UIColor *)color symbolName:(NSString *)symbolName image:(UIImage *)image action:(SEL)action {
     UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
-    button.backgroundColor = LGSubpageCardBackgroundColor();
-    button.layer.cornerRadius = 23.25;
-    button.layer.cornerCurve = kCACornerCurveContinuous;
-    button.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
-    if (action) {
-        [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
-    }
-
-    UIView *chip = [[UIView alloc] initWithFrame:CGRectZero];
+    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    UIView *chip = [UIView new];
     chip.translatesAutoresizingMaskIntoConstraints = NO;
     chip.backgroundColor = [color colorWithAlphaComponent:0.14];
     chip.layer.cornerRadius = 18.0;
     chip.layer.cornerCurve = kCACornerCurveContinuous;
-
-    UIView *glyph = image ? [[UIImageView alloc] initWithImage:image]
-                          : LGMakeNavCardGlyphView(symbolName, color);
+    UIView *glyph = image ? [[UIImageView alloc] initWithImage:image] : LGMakeNavCardGlyphView(symbolName, color);
     if (image) {
         glyph.translatesAutoresizingMaskIntoConstraints = NO;
-        ((UIImageView *)glyph).contentMode = UIViewContentModeScaleAspectFit;
+        glyph.contentMode = UIViewContentModeScaleAspectFit;
         glyph.layer.cornerRadius = 4.0;
         glyph.layer.masksToBounds = YES;
-        [NSLayoutConstraint activateConstraints:@[
-            [glyph.widthAnchor constraintEqualToConstant:20.0],
-            [glyph.heightAnchor constraintEqualToConstant:20.0],
-        ]];
+        LGSize(glyph, 20.0, 20.0);
     }
     [chip addSubview:glyph];
-
-    UILabel *titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    titleLabel.text = title;
-    titleLabel.font = [UIFont systemFontOfSize:18.0 weight:UIFontWeightSemibold];
-    titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
-
-    UILabel *subtitleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    subtitleLabel.text = subtitle;
-    subtitleLabel.numberOfLines = 0;
-    subtitleLabel.textColor = [UIColor secondaryLabelColor];
-    subtitleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightRegular];
-    subtitleLabel.translatesAutoresizingMaskIntoConstraints = NO;
-
-    UIImageView *chevron = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.right"]];
-    chevron.translatesAutoresizingMaskIntoConstraints = NO;
-    chevron.tintColor = [UIColor tertiaryLabelColor];
-    chevron.contentMode = UIViewContentModeScaleAspectFit;
-    [chevron setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
-    [chevron setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
-
-    UIStackView *textStack = [[UIStackView alloc] initWithArrangedSubviews:@[titleLabel, subtitleLabel]];
-    textStack.axis = UILayoutConstraintAxisVertical;
-    textStack.spacing = 3.0;
+    UIImageView *chevron = LGMakeSymbol(@"chevron.right", nil, UIColor.tertiaryLabelColor);
+    UIStackView *textStack = LGMakeStack(UILayoutConstraintAxisVertical, 3.0, @[
+        LGMakeLabel(title, 18.0, UIFontWeightSemibold, UIColor.labelColor, 1),
+        LGMakeLabel(subtitle, 13.0, UIFontWeightRegular, UIColor.secondaryLabelColor, 0),
+    ]);
     textStack.userInteractionEnabled = NO;
-    textStack.translatesAutoresizingMaskIntoConstraints = NO;
-
     [button addSubview:chip];
     [button addSubview:textStack];
     [button addSubview:chevron];
-
     [NSLayoutConstraint activateConstraints:@[
         [button.heightAnchor constraintGreaterThanOrEqualToConstant:82.0],
         [chip.leadingAnchor constraintEqualToAnchor:button.leadingAnchor constant:14.0],
@@ -402,59 +206,47 @@
     ]];
     return button;
 }
-
 - (UIImage *)discordIcon {
     SEL selector = NSSelectorFromString(@"_applicationIconImageForBundleIdentifier:format:scale:");
     UIApplication *application = UIApplication.sharedApplication;
-    UIImage *icon = [application respondsToSelector:selector]
-        ? ((UIImage *(*)(id, SEL, NSString *, NSInteger, CGFloat))objc_msgSend)(
-              application, selector, @"com.hammerandchisel.discord", 2,
-              UIScreen.mainScreen.scale)
-        : nil;
+    UIImage *icon = [application respondsToSelector:selector] ? ((UIImage * (*)(id, SEL, NSString *, NSInteger, CGFloat)) objc_msgSend)(application, selector, @"com.hammerandchisel.discord", 2, LGMainScreen().scale) : nil;
     NSBundle *bundle = [NSBundle bundleForClass:self.class];
-    return icon ?: [UIImage imageNamed:@"discord" inBundle:bundle
-                 compatibleWithTraitCollection:nil];
+    return icon ?: [UIImage imageNamed:@"discord" inBundle:bundle compatibleWithTraitCollection:nil];
 }
-
 - (void)pushSurfaceWithIdentifier:(NSString *)identifier {
-    LGPSurfaceController *controller = [[LGPSurfaceController alloc] initWithTitle:LGPrefsSurfaceTitle(identifier)
-                                                                          subtitle:LGPrefsSurfaceSubtitle(identifier)
-                                                                         tintColor:LGPrefsSurfaceTintColor(identifier)
-                                                                        identifier:identifier
-                                                                             items:LGPrefsSurfaceItems(identifier)];
+    LGPSurfaceController *controller = [[LGPSurfaceController alloc] initWithTitle:LGPrefsSurfaceTitle(identifier) subtitle:LGPrefsSurfaceSubtitle(identifier) identifier:identifier items:LGPrefsSurfaceItems(identifier)];
     [self.navigationController pushViewController:controller animated:YES];
 }
-
-- (void)openHomescreen { [self pushSurfaceWithIdentifier:LGPrefsSurfaceHomescreen]; }
-- (void)openLockscreen { [self pushSurfaceWithIdentifier:LGPrefsSurfaceLockscreen]; }
-- (void)openAppLibrary { [self pushSurfaceWithIdentifier:LGPrefsSurfaceAppLibrary]; }
-- (void)openSurfaces { [self pushSurfaceWithIdentifier:LGPrefsSurfaceSurfaces]; }
-- (void)openPrefsSettings { [self pushSurfaceWithIdentifier:LGPrefsSurfaceSettings]; }
-- (void)openMoreOptions { [self pushSurfaceWithIdentifier:LGPrefsSurfaceMoreOptions]; }
-- (void)handleAboutPressed { [self openMoreOptions]; }
-
-- (void)handleResetPressed {
-    LGPresentResetConfirmation(self);
+- (void)openSurfaces {
+    [self pushSurfaceWithIdentifier:LGPrefsSurfaceSurfaces];
 }
-
+- (void)openPrefsSettings {
+    [self pushSurfaceWithIdentifier:LGPrefsSurfaceSettings];
+}
+- (void)openMoreOptions {
+    [self pushSurfaceWithIdentifier:LGPrefsSurfaceMoreOptions];
+}
+- (void)handleResetPressed {
+    LGPresentResetConfirmation(self, LGLocalized(@"prefs.reset_confirm.body"), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.67 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ LGResetAllPreferences(); });
+    });
+}
 - (void)handleApplyPressed {
     LGLog(@"[prefs-apply-ui] root Yes tapped");
-    LGApplyBarBeginSaving(self.lg_applyBar);
+    [self.lg_applyBar setSaving:YES animated:YES];
     __weak typeof(self) weakSelf = self;
     LGForceSynchronizePreferencesWithCompletion(^(NSError *error) {
         __strong typeof(weakSelf) strongSelf = weakSelf;
-        if (!strongSelf || !LGApplyBarIsSaving(strongSelf.lg_applyBar)) return;
-        LGApplyBarFinishSaving(strongSelf.lg_applyBar);
+        if (!strongSelf.lg_applyBar.saving) return;
+        [strongSelf.lg_applyBar setSaving:NO animated:NO];
         [strongSelf updateApplyBarAnimated:YES];
         if (error) LGPresentInfoSheet(strongSelf, LGLocalized(@"prefs.save.error.title"), error.localizedDescription);
     });
 }
-
 - (void)handleRespringPressed {
     LGLog(@"[prefs-respring] menu activated");
     LGPresentRespringConfirmation(self);
 }
-
 - (void)handleExitSafeModePressed {
     if (!LGBackboardSafeModeActive()) {
         [self updateSafeModeAvailability];
@@ -463,30 +255,16 @@
     LGClearBackboardSafeMode();
     notify_post(LGPrefsRespringNotificationCString);
 }
-
 - (void)handleSupportPressed {
     if (!self.view.window || self.presentedViewController) return;
-    UIAlertController *alert = [UIAlertController
-        alertControllerWithTitle:LGLocalized(@"prefs.misc.support.warning.title")
-                         message:LGLocalized(@"prefs.misc.support.warning.body")
-                  preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:LGLocalized(@"prefs.button.cancel")
-                                            style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:LGLocalized(@"prefs.button.ok")
-                                            style:UIAlertActionStyleDefault
-                                          handler:^(__unused UIAlertAction *action) {
-        NSURL *url = [NSURL URLWithString:@"https://discord.gg/YWp5DVb4kC"];
-        [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
-    }]];
-    [self presentViewController:alert animated:YES completion:nil];
+    LGPresentConfirmation(self, LGLocalized(@"prefs.misc.support.warning.title"), LGLocalized(@"prefs.misc.support.warning.body"), LGLocalized(@"prefs.button.cancel"), LGLocalized(@"prefs.button.ok"), NO, ^{
+        [UIApplication.sharedApplication openURL:[NSURL URLWithString:@"https://discord.gg/YWp5DVb4kC"] options:@{} completionHandler:nil];
+    });
 }
-
 - (void)handleDiscardPressed {
     LGDiscardPendingPreferences();
 }
-
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
-
 @end

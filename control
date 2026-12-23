@@ -1,12 +1,12 @@
 Package: dylv.liquidass
 Name: Liquid (Gl)ass
-Version: 0.1.2t
+Version: 0.1.2b
 Architecture: iphoneos-arm
 Description: next level diarrhea
 Maintainer: dylv
 Author: dylv
 Section: Tweaks
-Depends: mobilesubstrate (>= 0.9.5000), firmware (>= 13.0), firmware (< 26.0), preferenceloader, com.opa334.libsandy (>= 1.1.6)
+Depends: mobilesubstrate (>= 0.9.5000), firmware (>= 13.0), firmware (<< 26.0), preferenceloader, com.opa334.libsandy (>= 1.1.6)
 Icon: https://winaviation.github.io/repo/depictions/dylv.liquidass/icon.png
-Replaces: dylv.blurless, com.ngkhoi.liquidass27
-Conflicts: dylv.blurless, com.ngkhoi.liquidass27
+Replaces: dylv.blurless, com.ngkhoi.liquidass27, iya.banana.liquidglass27
+Conflicts: dylv.blurless, com.ngkhoi.liquidass27, iya.banana.liquidglass27
