@@ -41,6 +41,9 @@ jobs:
       matrix:
         scheme: ${{ fromJson(needs.setup.outputs.matrix) }}
       fail-fast: false
+    env:
+      VARIANT: ${{ matrix.scheme == 'rootful' && 'legacy' || 'modern' }}
+      SDK_VERSION: ${{ matrix.scheme == 'rootful' && '13.7' || '16.5' }}
 
     steps:
       - name: checkout
@@ -60,15 +63,15 @@ jobs:
         uses: actions/cache@v4
         with:
           path: theos/sdks
-          key: theos-sdks-16.5
+          key: theos-sdks-${{ env.SDK_VERSION }}
 
-      - name: download sdks
+      - name: download sdk (${{ env.SDK_VERSION }})
         if: steps.cache-sdks.outputs.cache-hit != 'true'
         run: |
           git clone --depth=1 --filter=blob:none --sparse https://github.com/theos/sdks.git sdks-tmp
-          git -C sdks-tmp sparse-checkout set iPhoneOS16.5.sdk
+          git -C sdks-tmp sparse-checkout set "iPhoneOS${SDK_VERSION}.sdk"
           mkdir -p theos/sdks
-          mv sdks-tmp/iPhoneOS16.5.sdk theos/sdks/
+          mv "sdks-tmp/iPhoneOS${SDK_VERSION}.sdk" theos/sdks/
           rm -rf sdks-tmp
 
       - name: set THEOS env var
@@ -81,13 +84,13 @@ jobs:
 
       - name: build (${{ matrix.scheme }})
         run: |
-          ./release.sh modern "${{ matrix.scheme }}" a3 c1
+          ./release.sh "$VARIANT" "${{ matrix.scheme }}" a3 c1
 
       - name: upload package (${{ matrix.scheme }})
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.scheme }}-package
-          path: packages/modern/*.deb
+          path: packages/${{ env.VARIANT }}/*.deb
 
   release:
     needs: build
