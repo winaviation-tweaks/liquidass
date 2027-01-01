@@ -1,6 +1,6 @@
-source_commit=8095d56
+source_commit=local
 toolchain=legacy
 mode=device
 arch=arm64 arm64e
-built=2026-12-23T17:30:55Z
-sha256=60259d8b69c4eb295e6cb69aa8cb3dea1da3d6a294947e6407bd414f34b7a489
+built=2027-01-01T15:02:14Z
+sha256=ba4541d54dee2637a1a7ab6aecc23425604f85169988fe8fb73376ccb66f60da
